@@ -12,6 +12,7 @@ agent-wiki is also evolving into the reference implementation of **Open Knowledg
 [![CI](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml)
 [![Node](https://img.shields.io/badge/node-%3E%3D20-brightgreen)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/protocol-MCP-blue)](https://modelcontextprotocol.io)
+[![OKF BundleDex](https://bundledex.net/static-badge.svg)](https://bundledex.net)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
 ### agent-wiki's built-in 3D graph view

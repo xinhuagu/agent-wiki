@@ -23,7 +23,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, createWriteStream, appendFileSync } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import { join, relative, resolve, basename, extname, dirname } from "node:path";
+import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
 import yaml from "js-yaml";
@@ -158,7 +158,11 @@ export function describeSourceDrift(d: Pick<SourceDriftEntry, "reason" | "newerV
 function rawPathOfSource(source: string): string | null {
   const t = source.trim();
   if (t === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return null;
-  return t.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^raw\//, "");
+  // Collapse "./" and "x/../" so that a citation written as raw/./report.md or
+  // raw/sub/../report.md names the same file the raw/ scan lists as report.md.
+  const rel = posix.normalize(t.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^raw\//, ""));
+  if (rel === "." || rel === ".." || rel.startsWith("../") || rel.startsWith("/")) return null;
+  return rel;
 }
 
 /** Split "dir/report_v3.xlsx" into its version chain ("dir/report" + ".xlsx") and number. */

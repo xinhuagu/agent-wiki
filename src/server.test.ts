@@ -2827,6 +2827,30 @@ describe("source drift: sources_sha sealing + search envelope", () => {
     expect(again.issues.filter((i: { category: string }) => i.category === "source-drift")).toEqual([]);
   });
 
+  it("a citation written with ./ or ../ names the same file and is not reported as missing", async () => {
+    const wiki = seed();
+    wiki.rawAdd("sub/deep.md", { content: "deep" });
+    wiki.write("odd-paths.md", "---\ntitle: Odd Paths\ntype: concept\nsources: [raw/./report.md, raw/sub/../report.md, ./raw/sub/deep.md, \"raw/../../outside.md\"]\n---\nBody.");
+    const sha = shaOf(wiki, "report.md");
+    expect(wiki.read("odd-paths.md")!.frontmatter.sources_sha).toEqual({
+      "raw/./report.md": sha,
+      "raw/sub/../report.md": sha,
+      "./raw/sub/deep.md": shaOf(wiki, "sub/deep.md"),
+    });
+    const clean = await admin(wiki, { action: "lint" });
+    expect(clean.issues.filter((i: { category: string }) => i.category === "source-drift")).toEqual([]);
+
+    // and when that file really does get a newer version, both spellings see it
+    await new Promise((res) => setTimeout(res, 15));
+    wiki.rawAdd("report.md", { content: "v2", autoVersion: true });
+    const lint = await admin(wiki, { action: "lint" });
+    const drift = lint.issues.filter((i: { category: string; page: string }) => i.category === "source-drift" && i.page === "odd-paths.md");
+    expect(drift.map((i: { message: string }) => i.message).sort()).toEqual([
+      "Cited source raw/./report.md has a newer version (raw/report_v2.md) added after this page was written",
+      "Cited source raw/sub/../report.md has a newer version (raw/report_v2.md) added after this page was written",
+    ]);
+  });
+
   it("a cited source that is gone is reported as missing", async () => {
     const wiki = seed();
     rmSync(join(wiki.config.rawDir, "report.md"));

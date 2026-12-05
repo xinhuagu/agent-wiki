@@ -347,7 +347,7 @@ agent-wiki call wiki_admin '{"action":"reconcile","page_a":"yolo-origin.md","pag
 agent-wiki call wiki_admin '{"action":"reconcile","page_a":"yolo-origin.md","page_b":"yolo-history.md","winner":"yolo-origin.md","note":"The original paper is dated 2015."}'
 ```
 
-Step 2 writes `reconciliation-<a>-vs-<b>.md`, a `type: synthesis` page that quotes both claims, lists both pages' sources and states which was kept and why. Its frontmatter carries the state: `reconciles: [a, b]`, `reconciled_claims: [...]`, `winner`, `superseded`. Neither of the two pages is edited.
+Step 2 writes `reconciliation-<a>-vs-<b>-<hash>.md`, a `type: synthesis` page that quotes both claims, lists both pages' sources and states which was kept and why. The hash is of the exact page pair, so `a/b.md` and `a-b.md` never share a file. Its frontmatter carries the state: `reconciles: [a, b]`, `reconciled_claims: [...]`, and `decisions`, one record per claim with its own `winner`, `superseded`, both excerpts, `note` and `decided_at`. Reconciling a later disagreement between the same pair adds a decision and keeps the earlier ones, which may have gone the other way. Neither of the two pages is edited.
 
 A contradiction counts as settled only when a reconciliation page names the same two pages **and** the same claim, so a new disagreement between the pair is reported again. Settled contradictions leave the index and the `contradictions` list of `lint`, which reports their number as `reconciledContradictions`. Delete the reconciliation page to reopen the question.
 

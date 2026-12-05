@@ -2616,10 +2616,17 @@ describe("contradictions: search envelope + wiki_admin reconcile", () => {
       type: "synthesis",
       reconciles: ["yolo-history.md", "yolo-origin.md"],
       reconciled_claims: ["released in year"],
-      winner: "yolo-origin.md",
-      superseded: "yolo-history.md",
+      decisions: [{
+        claim: "released in year",
+        winner: "yolo-origin.md",
+        superseded: "yolo-history.md",
+        kept_excerpt: "released in 2015",
+        superseded_excerpt: "released in 2018",
+        note: "The original paper is dated 2015.",
+      }],
       sources: ["raw/redmon.pdf", "raw/blog.md"],
     });
+    expect(r.resolution_page).toMatch(/^reconciliation-yolo-history-vs-yolo-origin-[0-9a-f]{8}\.md$/);
     expect(page.content).toContain("released in 2015");
     expect(page.content).toContain("released in 2018");
     expect(page.content).toContain("The original paper is dated 2015.");
@@ -2647,6 +2654,61 @@ describe("contradictions: search envelope + wiki_admin reconcile", () => {
     const lint = await admin(wiki, { action: "lint" });
     expect(lint.contradictions.map((c: { claim: string }) => c.claim)).toEqual(["announced in year"]);
     expect(lint.reconciledContradictions).toBe(1);
+  });
+
+  it("a second reconciliation of the pair keeps the first decision, its evidence and its reason", async () => {
+    const wiki = seed();
+    const first = await admin(wiki, {
+      action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-history.md",
+      winner: "yolo-origin.md", note: "The original paper is dated 2015.",
+    });
+    wiki.write("yolo-origin.md", "---\ntitle: YOLO Origin\ntype: concept\ntags: [yolo]\nsources: [raw/redmon.pdf]\n---\nZebrafish notes. YOLO was released in 2015. It was announced in 2014.");
+    wiki.write("yolo-history.md", "---\ntitle: YOLO History\ntype: concept\ntags: [yolo]\nsources: [raw/blog.md]\n---\nA timeline. YOLO was released in 2018. It was announced in 2016.");
+    // the second claim goes the other way
+    const second = await admin(wiki, {
+      action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-history.md",
+      winner: "yolo-history.md", note: "The blog cites the announcement talk.",
+    });
+    expect(second.resolution_page).toBe(first.resolution_page);
+    expect(second.reconciled_claims).toEqual(["announced in year"]);
+
+    const page = wiki.read(second.resolution_page)!;
+    expect(page.frontmatter.reconciled_claims).toEqual(["released in year", "announced in year"]);
+    expect(page.frontmatter.decisions).toMatchObject([
+      { claim: "released in year", winner: "yolo-origin.md", superseded: "yolo-history.md", note: "The original paper is dated 2015.", kept_excerpt: "released in 2015" },
+      { claim: "announced in year", winner: "yolo-history.md", superseded: "yolo-origin.md", note: "The blog cites the announcement talk.", kept_excerpt: "announced in 2016" },
+    ]);
+    expect(page.content).toContain("The original paper is dated 2015.");
+    expect(page.content).toContain('Kept — [[yolo-origin]]: "released in 2015"');
+    expect(page.content).toContain('Kept — [[yolo-history]]: "announced in 2016"');
+
+    const lint = await admin(wiki, { action: "lint" });
+    expect(lint.contradictions).toHaveLength(0);
+    expect(lint.reconciledContradictions).toBe(2);
+  });
+
+  it("pairs whose names flatten alike get different pages, and a foreign page is never overwritten", async () => {
+    const wiki = freshWiki();
+    const fm = (title: string) => `---\ntitle: ${title}\ntype: concept\ntags: [yolo]\nsources: [raw/x.md]\n---\n`;
+    wiki.write("a/b.md", fm("Nested") + "YOLO was released in 2015.");
+    wiki.write("a-b.md", fm("Flat") + "YOLO was released in 2016.");
+    wiki.write("c.md", fm("Other") + "YOLO was released in 2018.");
+    const nested = await admin(wiki, { action: "reconcile", page_a: "a/b.md", page_b: "c.md", winner: "c.md", note: "nested" });
+    const flat = await admin(wiki, { action: "reconcile", page_a: "a-b.md", page_b: "c.md", winner: "a-b.md", note: "flat" });
+    expect(nested.resolution_page).not.toBe(flat.resolution_page);
+    expect(wiki.read(nested.resolution_page)!.frontmatter).toMatchObject({ reconciles: ["a/b.md", "c.md"], decisions: [{ winner: "c.md", note: "nested" }] });
+    expect(wiki.read(flat.resolution_page)!.frontmatter).toMatchObject({ reconciles: ["a-b.md", "c.md"], decisions: [{ winner: "a-b.md", note: "flat" }] });
+
+    // a page that sits at the destination but belongs to another pair is left alone
+    wiki.write("d.md", fm("Dee") + "YOLO was released in 2019.");
+    const probe = await admin(wiki, { action: "reconcile", page_a: "c.md", page_b: "d.md", winner: "d.md" });
+    const squatter = "---\ntitle: Squatter\ntype: synthesis\nreconciles: [x.md, y.md]\nreconciled_claims: []\n---\nNot yours.";
+    wiki.write(probe.resolution_page, squatter);
+    wiki.write("d.md", fm("Dee") + "YOLO was released in 2019. It was announced in 2012.");
+    wiki.write("c.md", fm("Other") + "YOLO was released in 2018. It was announced in 2013.");
+    await expect(admin(wiki, { action: "reconcile", page_a: "c.md", page_b: "d.md", winner: "d.md" }))
+      .rejects.toThrow(/does not belong to c\.md \/ d\.md/);
+    expect(wiki.read(probe.resolution_page)!.content).toContain("Not yours.");
   });
 
   it("reconcile rejects bad input and abstains when the pair does not conflict", async () => {

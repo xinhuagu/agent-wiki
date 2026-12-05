@@ -279,7 +279,7 @@ Returns: `{ pagesChecked, rawChecked, issues: [...], contradictions: [...], reco
 
 **action: reconcile** — Settle a contradiction between two pages. You decide; the tool records.
 - Without `winner`: `{ page_a, page_b, contradictions: [{ claim, severity, a: { page, title, excerpt, sources }, b: {...} }], already_reconciled, next, evidence }`
-- With `winner`: writes `reconciliation-<a>-vs-<b>.md` and returns `{ ok, resolution_page, winner, superseded, reconciled_claims, still_disputed, evidence }`
+- With `winner`: writes `reconciliation-<a>-vs-<b>-<hash>.md` (one decision record per claim; earlier decisions for the pair are kept) and returns `{ ok, resolution_page, winner, superseded, reconciled_claims, still_disputed, evidence }`
 
 Neither page is edited. `evidence.basis` is always `inferred`. After reconciling, `wiki_search` stops flagging that claim as disputed.
 

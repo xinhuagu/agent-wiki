@@ -24,6 +24,7 @@ import { migrateExistingPagesForEvidence } from "./evidence-migration.js";
 import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from "./evidence.js";
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
+import { createHash } from "node:crypto";
 import { Wiki, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
@@ -1883,56 +1884,98 @@ function reconcilePages(
   const winner = winnerPath === a.path ? a : b;
   const loser = winner === a ? b : a;
   const note = typeof args.note === "string" ? args.note.trim() : "";
-  const slugOf = (p: WikiPage) => p.path.replace(/\.md$/, "");
+  const slugOf = (p: WikiPage | string) => (typeof p === "string" ? p : p.path).replace(/\.md$/, "");
   const [first, second] = [a, b].sort((x, y) => x.path.localeCompare(y.path));
-  const resolutionPath = `reconciliation-${slugOf(first!).replace(/\//g, "-")}-vs-${slugOf(second!).replace(/\//g, "-")}.md`;
+  const pair = [first!.path, second!.path];
+  // The readable part of the name can be the same for different pairs (a/b.md and a-b.md
+  // both flatten to "a-b"), so the name also carries a hash of the exact pair.
+  const pairHash = createHash("sha256").update(pair.join("\u0000")).digest("hex").slice(0, 8);
+  const flat = (p: WikiPage) => slugOf(p).replace(/\//g, "-");
+  const resolutionPath = `reconciliation-${flat(first!)}-vs-${flat(second!)}-${pairHash}.md`;
 
-  // Claims an earlier reconciliation of this pair settled stay settled.
+  // Decisions an earlier reconciliation of this pair recorded are carried over whole:
+  // each claim keeps its own winner, quoted evidence and reason.
+  type Decision = {
+    claim: string;
+    winner: string;
+    superseded: string;
+    kept_excerpt: string;
+    superseded_excerpt: string;
+    note: string;
+    decided_at: string;
+  };
   const earlier = wiki.read(resolutionPath);
-  const earlierClaims = Array.isArray(earlier?.frontmatter.reconciled_claims)
-    ? (earlier!.frontmatter.reconciled_claims as unknown[]).map(String)
-    : [];
-  const claims = [...new Set([...earlierClaims, ...open.map((c) => c.claim)])];
+  let earlierDecisions: Decision[] = [];
+  if (earlier) {
+    const earlierPair = Array.isArray(earlier.frontmatter.reconciles)
+      ? (earlier.frontmatter.reconciles as unknown[]).map(String)
+      : [];
+    if (earlierPair.length !== 2 || earlierPair[0] !== pair[0] || earlierPair[1] !== pair[1]) {
+      throw new Error(
+        `wiki_admin reconcile: ${resolutionPath} exists and does not belong to ${pair[0]} / ${pair[1]}; not overwriting it`,
+      );
+    }
+    if (Array.isArray(earlier.frontmatter.decisions)) {
+      earlierDecisions = (earlier.frontmatter.decisions as Array<Record<string, unknown>>)
+        .filter((d) => d && typeof d.claim === "string")
+        .map((d) => ({
+          claim: String(d.claim),
+          winner: String(d.winner ?? ""),
+          superseded: String(d.superseded ?? ""),
+          kept_excerpt: String(d.kept_excerpt ?? ""),
+          superseded_excerpt: String(d.superseded_excerpt ?? ""),
+          note: String(d.note ?? ""),
+          decided_at: String(d.decided_at ?? ""),
+        }));
+    }
+  }
   const excerptOf = (c: (typeof open)[number], page: WikiPage) => (c.pageA === page.path ? c.excerptA : c.excerptB);
+  const decidedAt = new Date().toISOString();
+  const newDecisions: Decision[] = open.map((c) => ({
+    claim: c.claim,
+    winner: winner.path,
+    superseded: loser.path,
+    kept_excerpt: excerptOf(c, winner),
+    superseded_excerpt: excerptOf(c, loser),
+    note,
+    decided_at: decidedAt,
+  }));
+  const newClaims = new Set(newDecisions.map((d) => d.claim));
+  const decisions = [...earlierDecisions.filter((d) => !newClaims.has(d.claim)), ...newDecisions];
   const sourcesLine = (p: WikiPage) => (p.sources.length > 0 ? p.sources.join(", ") : "none listed");
 
   const frontmatter = {
-    title: `Reconciliation: ${winner.title} vs ${loser.title}`,
+    title: `Reconciliation: ${first!.title} vs ${second!.title}`,
     type: "synthesis",
     synthesis: true,
-    reconciles: [first!.path, second!.path],
-    reconciled_claims: claims,
-    winner: winner.path,
-    superseded: loser.path,
-    derived_from: [first!.path, second!.path],
+    reconciles: pair,
+    reconciled_claims: decisions.map((d) => d.claim),
+    decisions,
+    derived_from: pair,
     sources: [...new Set([...a.sources, ...b.sources])],
     tags: ["reconciliation"],
   };
   const body = [
-    `# Reconciliation: ${winner.title} vs ${loser.title}`,
+    `# Reconciliation: ${first!.title} vs ${second!.title}`,
     "",
-    `[[${slugOf(winner)}]] and [[${slugOf(loser)}]] disagree. This page records which claim was kept. ` +
-      `It is a judgement by the agent that wrote it, not a fact from a source: both claims and their sources are kept below so it can be checked.`,
+    `[[${slugOf(first!)}]] and [[${slugOf(second!)}]] disagree. This page records, claim by claim, which side was kept. ` +
+      `Each decision is a judgement by the agent that made it, not a fact from a source: both claims and their sources are kept below so it can be checked.`,
     "",
-    "## Decision",
+    "## Decisions",
     "",
-    `- Kept: [[${slugOf(winner)}]]`,
-    `- Superseded: [[${slugOf(loser)}]]`,
-    `- Reason: ${note || "none given"}`,
-    "",
-    "## Claims",
-    "",
-    ...open.flatMap((c) => [
-      `### ${c.claim}`,
+    ...decisions.flatMap((d) => [
+      `### ${d.claim}`,
       "",
-      `- Kept — [[${slugOf(winner)}]]: "${excerptOf(c, winner)}"`,
-      `- Superseded — [[${slugOf(loser)}]]: "${excerptOf(c, loser)}"`,
+      `- Kept — [[${slugOf(d.winner)}]]: "${d.kept_excerpt}"`,
+      `- Superseded — [[${slugOf(d.superseded)}]]: "${d.superseded_excerpt}"`,
+      `- Reason: ${d.note || "none given"}`,
+      ...(d.decided_at ? [`- Decided: ${d.decided_at.slice(0, 10)}`] : []),
       "",
     ]),
     "## Sources",
     "",
-    `- [[${slugOf(winner)}]]: ${sourcesLine(winner)}`,
-    `- [[${slugOf(loser)}]]: ${sourcesLine(loser)}`,
+    `- [[${slugOf(first!)}]]: ${sourcesLine(first!)}`,
+    `- [[${slugOf(second!)}]]: ${sourcesLine(second!)}`,
     "",
   ].join("\n");
   wiki.write(resolutionPath, matter.stringify(body, frontmatter), "reconcile");

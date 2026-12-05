@@ -74,6 +74,8 @@ export interface LintReport {
   rawChecked: number;
   issues: LintIssue[];
   contradictions: Contradiction[];
+  /** Detected contradictions that a reconciliation page settles; not listed above. */
+  reconciledContradictions?: number;
 }
 
 export interface Contradiction {
@@ -83,6 +85,43 @@ export interface Contradiction {
   pageB: string;         // conflicting page
   excerptB: string;      // text from page B
   severity: "error" | "warning";
+}
+
+/** One open contradiction as seen from one of its two pages. */
+export interface ContradictionIndexEntry {
+  /** The page that says something else, relative to wiki/. */
+  page: string;
+  claim: string;
+  /** What this page says. */
+  excerpt: string;
+  /** What the other page says. */
+  counterExcerpt: string;
+  severity: "error" | "warning";
+}
+
+/**
+ * On-disk shape of .contradiction-index.json: for each disputed page, the pages it
+ * disagrees with. Written by lint, rebuild and reconcile so that search can look a page
+ * up without running detection. Reconciled contradictions are left out.
+ */
+export interface ContradictionIndex {
+  version: 1;
+  builtAt: string;
+  pages: Record<string, ContradictionIndexEntry[]>;
+  /** How many detected contradictions a reconciliation page already settles. */
+  reconciled: number;
+}
+
+export const CONTRADICTION_INDEX_FILE = ".contradiction-index.json";
+
+/** True for a page written by `wiki_admin` `reconcile`: it quotes both sides of a
+ *  contradiction and must not be read as a third claim. */
+export function isReconciliationPage(page: Pick<WikiPage, "frontmatter">): boolean {
+  return Array.isArray(page.frontmatter.reconciles);
+}
+
+function contradictionPairKey(a: string, b: string): string {
+  return [a, b].sort().join("\u0000");
 }
 
 /** Per-file cache entry for raw integrity verification. */
@@ -459,9 +498,9 @@ _Chronological view of all knowledge in this wiki._
     writeDefaultSchemas(schemasDir);
 
     // .gitignore in workspace (if separate, also add one there)
-    writeFileSync(join(configRoot, ".gitignore"), "node_modules/\ndist/\n.env\n.lint-cache.json\n");
+    writeFileSync(join(configRoot, ".gitignore"), "node_modules/\ndist/\n.env\n.lint-cache.json\n.contradiction-index.json\n");
     if (workspace && wsRoot !== configRoot) {
-      writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n");
+      writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n");
     }
 
     return new Wiki(configRoot, workspace);
@@ -2016,8 +2055,12 @@ _Chronological view of all knowledge in this wiki._
 
     // ── Cross-page contradiction detection ──
     if (this.config.lint.checkContradictions) {
-      const contradictions = this.detectContradictions(pageMap);
+      // Contradictions a reconciliation page already settles are not reported again.
+      const state = this.contradictionState(pageMap);
+      const contradictions = state.active;
       report.contradictions = contradictions;
+      if (state.reconciled.length > 0) report.reconciledContradictions = state.reconciled.length;
+      this.saveContradictionIndex(state);
       for (const c of contradictions) {
         report.issues.push({
           severity: c.severity,
@@ -2107,6 +2150,8 @@ _Chronological view of all knowledge in this wiki._
 
     for (const [pagePath, page] of pageMap) {
       if (isSystemPage(pagePath)) continue;
+      // A reconciliation page quotes both sides; it is not a third claim.
+      if (isReconciliationPage(page)) continue;
 
       // Extract date claims: "published in 2021", "released March 2021", "born 2021-03-15"
       const datePatterns = page.content.matchAll(
@@ -2189,6 +2234,99 @@ _Chronological view of all knowledge in this wiki._
     }
 
     return contradictions;
+  }
+
+  // ── Contradiction index + reconciliation ──────────────────────
+
+  /**
+   * Run detection and split the result by whether a reconciliation page settles it.
+   * A reconciliation page names its two pages in `reconciles` and the claims it covers in
+   * `reconciled_claims`; a contradiction is settled only when both match, so a new
+   * disagreement between the same two pages is still reported.
+   */
+  contradictionState(pageMap?: Map<string, WikiPage>): {
+    active: Contradiction[];
+    reconciled: Array<Contradiction & { resolution: string }>;
+  } {
+    const pages = pageMap ?? this.buildPageCache();
+    const settled = new Map<string, Map<string, string>>(); // pair -> claim -> resolution page
+    for (const [pagePath, page] of pages) {
+      if (!isReconciliationPage(page)) continue;
+      const pair = (page.frontmatter.reconciles as unknown[]).map(String);
+      const claims = page.frontmatter.reconciled_claims;
+      if (pair.length !== 2 || !Array.isArray(claims)) continue;
+      const key = contradictionPairKey(pair[0]!, pair[1]!);
+      const byClaim = settled.get(key) ?? new Map<string, string>();
+      for (const c of claims) byClaim.set(String(c), pagePath);
+      settled.set(key, byClaim);
+    }
+    const active: Contradiction[] = [];
+    const reconciled: Array<Contradiction & { resolution: string }> = [];
+    for (const c of this.detectContradictions(pages)) {
+      const resolution = settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(c.claim);
+      if (resolution) reconciled.push({ ...c, resolution });
+      else active.push(c);
+    }
+    return { active, reconciled };
+  }
+
+  private contradictionIndexCache: { mtimeMs: number; index: ContradictionIndex } | null = null;
+
+  private saveContradictionIndex(state: { active: Contradiction[]; reconciled: unknown[] }): ContradictionIndex {
+    const pages: Record<string, ContradictionIndexEntry[]> = {};
+    const add = (page: string, entry: ContradictionIndexEntry) => {
+      (pages[page] ??= []).push(entry);
+    };
+    for (const c of state.active) {
+      add(c.pageA, { page: c.pageB, claim: c.claim, excerpt: c.excerptA, counterExcerpt: c.excerptB, severity: c.severity });
+      add(c.pageB, { page: c.pageA, claim: c.claim, excerpt: c.excerptB, counterExcerpt: c.excerptA, severity: c.severity });
+    }
+    const index: ContradictionIndex = {
+      version: 1,
+      builtAt: new Date().toISOString(),
+      pages,
+      reconciled: state.reconciled.length,
+    };
+    const file = join(this.config.workspace, CONTRADICTION_INDEX_FILE);
+    writeFileSync(file, JSON.stringify(index));
+    this.contradictionIndexCache = { mtimeMs: statSync(file).mtimeMs, index };
+    return index;
+  }
+
+  /** Detect contradictions and persist the page → counter-pages index. Called by lint,
+   *  rebuild and reconcile. */
+  refreshContradictionIndex(pageMap?: Map<string, WikiPage>): ContradictionIndex {
+    return this.saveContradictionIndex(this.contradictionState(pageMap));
+  }
+
+  /**
+   * The persisted index, or null when lint or rebuild has not written one. Costs one stat
+   * per call and re-reads the file only when it changed; it never runs detection and
+   * never reads a page.
+   */
+  contradictionIndex(): ContradictionIndex | null {
+    const file = join(this.config.workspace, CONTRADICTION_INDEX_FILE);
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(file).mtimeMs;
+    } catch {
+      this.contradictionIndexCache = null;
+      return null;
+    }
+    if (this.contradictionIndexCache?.mtimeMs === mtimeMs) return this.contradictionIndexCache.index;
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf-8"));
+      if (raw?.version !== 1 || typeof raw.pages !== "object" || raw.pages === null) return null;
+      this.contradictionIndexCache = { mtimeMs, index: raw as ContradictionIndex };
+      return this.contradictionIndexCache.index;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Open contradictions recorded for `pagePath`, from the persisted index. */
+  disputesFor(pagePath: string): ContradictionIndexEntry[] {
+    return this.contradictionIndex()?.pages[pagePath.replace(/\\/g, "/")] ?? [];
   }
 
   // ── Synthesis — Knowledge distillation ────────────────────────

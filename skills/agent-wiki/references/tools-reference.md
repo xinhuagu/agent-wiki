@@ -254,10 +254,14 @@ Wiki administration and maintenance.
 
 ```json
 {
-  "action": "(required) string — init | config | rebuild | lint",
+  "action": "(required) string — init | config | rebuild | lint | reconcile",
   "path":       "[init] string — Config root where .agent-wiki.yaml is created (default: '.')",
   "workspace":  "[init] string — Separate data directory for wiki/, raw/, schemas/",
-  "apply_fixes":"[lint] boolean — Auto-fix fixable issues (missing frontmatter). Default: false."
+  "apply_fixes":"[lint] boolean — Auto-fix fixable issues (missing frontmatter). Default: false.",
+  "page_a":     "[reconcile] string — First page of the contradicting pair",
+  "page_b":     "[reconcile] string — Second page of the contradicting pair",
+  "winner":     "[reconcile] string — page_a or page_b: the page whose claim you judge correct. Omit to only view both claims.",
+  "note":       "[reconcile] string — Why that page wins; recorded in the reconciliation page"
 }
 ```
 
@@ -271,7 +275,15 @@ Returns: `{ configRoot, workspace, wikiDir, rawDir, schemasDir, lint, search, se
 Returns: `{ ok, message }`
 
 **action: lint** — Run comprehensive health checks: contradictions, orphan pages, broken links, SHA-256 integrity, synthesis integrity.
-Returns: `{ pagesChecked, rawChecked, issues: [...], contradictions: [...], fixed, fixedPages }`
+Returns: `{ pagesChecked, rawChecked, issues: [...], contradictions: [...], reconciledContradictions?, fixed, fixedPages }`
+
+**action: reconcile** — Settle a contradiction between two pages. You decide; the tool records.
+- Without `winner`: `{ page_a, page_b, contradictions: [{ claim, severity, a: { page, title, excerpt, sources }, b: {...} }], already_reconciled, next, evidence }`
+- With `winner`: writes `reconciliation-<a>-vs-<b>-<hash>.md` (one decision record per claim; earlier decisions for the pair are kept) and returns `{ ok, resolution_page, winner, superseded, reconciled_claims, still_disputed, evidence }`
+
+Neither page is edited. `evidence.basis` is always `inferred`. After reconciling, `wiki_search` stops flagging that claim as disputed.
+
+When `wiki_search` returns `evidence.confidence: "weak"` with a rationale starting `Disputed:`, a cited page conflicts with another page: read both, then reconcile.
 
 ---
 

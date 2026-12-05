@@ -31,7 +31,7 @@ export const ABSOLUTE_FLOOR = 2.0;
 const TOP1_OVER_TOP2_STRONG = 2.0;
 
 /** Provenance fan-out — top N pages cited in the envelope on a non-abstain match. */
-const PROVENANCE_LIMIT = 3;
+export const PROVENANCE_LIMIT = 3;
 
 export function buildSearchEnvelope(
   results: SearchResult[],
@@ -176,6 +176,54 @@ export function downgradeForReadPage(
       reasons.length > 0
         ? `${envelope.rationale} Downgraded: ${reasons.join("; ")}.${staleNote}`
         : `${envelope.rationale}${staleNote}`,
+  };
+}
+
+/** A cited result page that the contradiction index lists as disputed. */
+export interface DisputedResult {
+  /** Path relative to wiki/. */
+  page: string;
+  disputes: Array<{ page: string; claim: string }>;
+}
+
+/**
+ * Downgrade a search envelope when a page it cites is in an open contradiction with
+ * another page. A `strong` match becomes `weak`: the hit is still the best match, but the
+ * wiki says two things. The counter-claim pages are named in the rationale and added to
+ * the provenance so the caller can read both sides. Returns the same envelope object when
+ * nothing is disputed, and leaves an abstaining envelope alone.
+ */
+export function downgradeForContradictions(
+  envelope: EvidenceEnvelope,
+  disputed: DisputedResult[],
+): EvidenceEnvelope {
+  const open = disputed.filter((d) => d.disputes.length > 0);
+  if (open.length === 0 || envelope.abstain) return envelope;
+
+  const notes: string[] = [];
+  const provenance = [...envelope.provenance];
+  const cited = new Set(provenance.map((p) => p.wikiPage));
+  for (const d of open) {
+    const counterPages = [...new Set(d.disputes.map((x) => x.page))];
+    const claim = d.disputes[0]!.claim;
+    notes.push(
+      `wiki/${d.page} conflicts with ${counterPages.map((p) => `wiki/${p}`).join(", ")} on "${claim}"` +
+        (d.disputes.length > 1 ? ` and ${d.disputes.length - 1} more claim(s)` : ""),
+    );
+    for (const p of counterPages) {
+      if (!cited.has(`wiki/${p}`)) {
+        cited.add(`wiki/${p}`);
+        provenance.push({ wikiPage: `wiki/${p}` });
+      }
+    }
+  }
+  return {
+    ...envelope,
+    provenance,
+    confidence: envelope.confidence === "strong" ? "weak" : envelope.confidence,
+    rationale:
+      `${envelope.rationale} Disputed: ${notes.join("; ")}. ` +
+      `Unreconciled — read both sides, or settle it with wiki_admin action:reconcile.`,
   };
 }
 

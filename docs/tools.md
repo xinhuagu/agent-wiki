@@ -22,7 +22,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, or `evidence-report`. `format-check` validates the portable OKF package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, or `reconcile`. `format-check` validates the portable OKF package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -289,7 +289,8 @@ Every retrieval / query / read tool returns an `evidence: EvidenceEnvelope` fiel
 | `code_query impact` | `strong` + `deterministic` only when every reachable edge is deterministic and every node resolved; otherwise `weak` + `inferred` reflecting the weakest link in the path. |
 | `code_query dataflow_edges` | `strong` for non-empty edge lists; `absent` + `abstain` when the filter matches nothing. |
 | `wiki_graph` | A direct `[[link]]` (backlinks, 1-hop neighbors, 1-hop path) is `strong` + `deterministic`. A path or neighbourhood over 2+ hops is `weak` + `inferred`: every link is real, but a chain of links does not show the ends are related. Orphans, broken links and a `shortest_path` stopped by `max_depth` are `absent` + `unsupported` + `abstain`; an empty result the graph can vouch for (no backlinks, no path in a fully searched graph) is `absent` + `deterministic` + `abstain`. |
-| `wiki_search`, `wiki_search_read` | Built by `buildSearchEnvelope` from BM25 score relative to the corpus floor (2.0) and the top1/top2 ratio. `wiki_search_read` further downgrades by the top read page's metadata (no sources, `synthesis: true`, `legacyUnsupported`, staleness). |
+| `wiki_admin reconcile` | Always `inferred`, never `deterministic`: `weak` + `inferred` both when it shows the two claims and after a winner is recorded, with both pages and their `raw/` sources in `provenance`. `absent` + `abstain` when the pair has no open contradiction. |
+| `wiki_search`, `wiki_search_read` | Built by `buildSearchEnvelope` from BM25 score relative to the corpus floor (2.0) and the top1/top2 ratio. `wiki_search_read` further downgrades by the top read page's metadata (no sources, `synthesis: true`, `legacyUnsupported`, staleness). A cited page with an open contradiction in the index drops `strong` to `weak`, and the rationale names the counter-claim page (see [Contradictions](#contradictions)). |
 
 ### `wiki_write` evidence classification
 
@@ -328,6 +329,31 @@ The env var takes precedence over the YAML and accepts only `true` / `false` (ca
 | `unsupported: true` | Stamped on writes with empty `sources` and no synthesis flag, in warn mode. Cleared automatically when the page later gains `sources` or `synthesis: true`. |
 | `legacyUnsupported: true` | Set by the one-shot Phase 2a migration on pre-existing user-authored pages with empty sources. Preserved across edits until the page is updated to grounded or synthesis. |
 | `synthesis: true` | Author-set or migration-set marker for legitimate synthesis pages. Equivalent to `type: synthesis` for classification purposes. |
+
+### Contradictions
+
+`wiki_admin` `lint` already detects pages that state different numbers or dates for the same claim. Three things now consume that result.
+
+**Index.** `lint` and `rebuild` persist `.contradiction-index.json` in the workspace: for each disputed page, the pages it disagrees with. Search reads this file (one `stat` per query, re-read only when it changed) and never runs detection itself. Without the file, search does nothing extra.
+
+**Search downgrade.** When one of the top 3 results of `wiki_search` / `wiki_search_read` is in the index, a `strong` envelope becomes `weak`, the rationale names the counter-claim page, and that page is added to `provenance`. `weak` stays `weak`; an abstaining envelope is left alone.
+
+**Reconcile.** `wiki_admin` with `action: "reconcile"`:
+
+```bash
+# 1. See both claims and where each page says its claim comes from
+agent-wiki call wiki_admin '{"action":"reconcile","page_a":"yolo-origin.md","page_b":"yolo-history.md"}'
+# 2. Record your decision
+agent-wiki call wiki_admin '{"action":"reconcile","page_a":"yolo-origin.md","page_b":"yolo-history.md","winner":"yolo-origin.md","note":"The original paper is dated 2015."}'
+```
+
+Step 2 writes `reconciliation-<a>-vs-<b>-<hash>.md`, a `type: synthesis` page that quotes both claims, lists both pages' sources and states which was kept and why. The hash is of the exact page pair, so `a/b.md` and `a-b.md` never share a file. Its frontmatter carries the state: `reconciles: [a, b]`, `reconciled_claims: [...]`, and `decisions`, one record per claim with its own `winner`, `superseded`, both excerpts, `note` and `decided_at`. Reconciling a later disagreement between the same pair adds a decision and keeps the earlier ones, which may have gone the other way. Neither of the two pages is edited.
+
+A contradiction counts as settled only when a reconciliation page names the same two pages **and** the same claim, so a new disagreement between the pair is reported again. Settled contradictions leave the index and the `contradictions` list of `lint`, which reports their number as `reconciledContradictions`. Delete the reconciliation page to reopen the question.
+
+The tool never picks a winner. The outcome is the caller's judgement, so the envelope is `inferred` and never `deterministic`.
+
+The index is as fresh as the last `lint`, `rebuild` or `reconcile`: editing a page does not update it.
 
 ### Corpus-level evidence report
 

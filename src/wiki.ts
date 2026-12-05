@@ -2500,7 +2500,17 @@ _Chronological view of all knowledge in this wiki._
         const sealedSha = String(sealedShaRaw);
         const rawPath = rawPathOfSource(source);
         if (rawPath === null) continue;
-        const now = current.get(rawPath);
+        // The cited file itself is looked up the way sealing found it, so a file the
+        // scan does not list (a dot-prefixed path, say) is still seen; the scan is only
+        // what version chains are built from.
+        let now = current.get(rawPath);
+        if (!now) {
+          const direct = this.rawState(rawPath);
+          if (direct) {
+            now = { ...direct, version: rawVersionOf(rawPath).version };
+            current.set(rawPath, now);
+          }
+        }
         if (!now) {
           entries.push({ source, reason: "missing", sealedSha });
           continue;

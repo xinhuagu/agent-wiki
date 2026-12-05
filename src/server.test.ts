@@ -2851,6 +2851,21 @@ describe("source drift: sources_sha sealing + search envelope", () => {
     ]);
   });
 
+  it("a cited file the raw scan does not list (dot-prefixed path) is not reported as missing", async () => {
+    const wiki = seed();
+    mkdirSync(join(wiki.config.rawDir, ".config"), { recursive: true });
+    writeFileSync(join(wiki.config.rawDir, ".config", "report.md"), "hidden but real");
+    wiki.write("hidden-source.md", "---\ntitle: Hidden Source\ntype: concept\nsources: [raw/.config/report.md]\n---\nBody.");
+    expect(Object.keys(wiki.read("hidden-source.md")!.frontmatter.sources_sha as object)).toEqual(["raw/.config/report.md"]);
+    const clean = await admin(wiki, { action: "lint" });
+    expect(clean.issues.filter((i: { category: string }) => i.category === "source-drift")).toEqual([]);
+
+    writeFileSync(join(wiki.config.rawDir, ".config", "report.md"), "hidden and changed");
+    const lint = await admin(wiki, { action: "lint" });
+    expect(lint.issues.find((i: { category: string }) => i.category === "source-drift").message)
+      .toBe("Cited source raw/.config/report.md has changed since this page was written");
+  });
+
   it("a cited source that is gone is reported as missing", async () => {
     const wiki = seed();
     rmSync(join(wiki.config.rawDir, "report.md"));

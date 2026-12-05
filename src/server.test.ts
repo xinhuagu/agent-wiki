@@ -2724,6 +2724,159 @@ describe("contradictions: search envelope + wiki_admin reconcile", () => {
   });
 });
 
+describe("source drift: sources_sha sealing + search envelope", () => {
+  beforeEach(cleanUp);
+  afterEach(() => { vi.restoreAllMocks(); cleanUp(); });
+
+  const PAGE = (extra = "") =>
+    `---\ntitle: Quarterly Numbers\ntype: concept\ntags: [finance]\nsources: [raw/report.md, "https://example.com/q3"]\n---\nZebrafish revenue summary.${extra}`;
+  function seed(): Wiki {
+    const wiki = freshWiki();
+    wiki.rawAdd("report.md", { content: "Q3 revenue: 10" });
+    wiki.rawAdd("other.md", { content: "unrelated" });
+    wiki.write("quarterly-numbers.md", PAGE());
+    for (let i = 0; i < 6; i++) {
+      wiki.write(`filler-${i}.md`, `---\ntitle: Filler ${i}\ntype: note\ntags: [misc]\nsources: [raw/other.md]\n---\nUnrelated text number ${i} about gardening.`);
+    }
+    return wiki;
+  }
+  const search = async (wiki: Wiki, tool = "wiki_search", extra: Record<string, unknown> = {}) =>
+    JSON.parse(await handleTool(wiki, tool, { query: "zebrafish", ...extra }) as string);
+  const admin = async (wiki: Wiki, args: Record<string, unknown>) =>
+    JSON.parse(await handleTool(wiki, "wiki_admin", args) as string);
+  const shaOf = (wiki: Wiki, path: string) => wiki.rawList().find((r) => r.path === path)!.sha256;
+  // Raw files are immutable through the API; a changed source is simulated the way it
+  // happens in practice: the file and its sidecar are replaced on disk.
+  function replaceRaw(wiki: Wiki, path: string, content: string) {
+    rmSync(join(wiki.config.rawDir, path));
+    rmSync(join(wiki.config.rawDir, path + ".meta.yaml"));
+    wiki.rawAdd(path, { content });
+  }
+
+  it("wiki_write records the SHA of each cited raw file, and only of those", () => {
+    const wiki = seed();
+    const fm = wiki.read("quarterly-numbers.md")!.frontmatter;
+    expect(fm.sources_sha).toEqual({ "raw/report.md": shaOf(wiki, "report.md") });
+    expect(fm.sources).toEqual(["raw/report.md", "https://example.com/q3"]);
+  });
+
+  it("drops sources_sha when no cited source is a raw file, and ignores a hand-written one", () => {
+    const wiki = seed();
+    wiki.write("web-only.md", "---\ntitle: Web Only\ntype: concept\nsources: [\"https://example.com/x\", raw/does-not-exist.md]\nsources_sha:\n  raw/report.md: deadbeef\n---\nBody.");
+    expect(wiki.read("web-only.md")!.frontmatter.sources_sha).toBeUndefined();
+  });
+
+  it("an unchanged source keeps the envelope strong, and lint reports nothing", async () => {
+    const wiki = seed();
+    const lint = await admin(wiki, { action: "lint" });
+    expect(lint.issues.filter((i: { category: string }) => i.category === "source-drift")).toEqual([]);
+    const index = JSON.parse(readFileSync(join(TEST_ROOT, ".source-drift-index.json"), "utf-8"));
+    expect(index.pages).toEqual({});
+    expect(index.sealedPages).toBe(7);
+    expect((await search(wiki)).evidence.confidence).toBe("strong");
+  });
+
+  it("a changed source: lint flags it, search drops to weak, and frontmatter is not rewritten", async () => {
+    const wiki = seed();
+    const before = readFileSync(join(wiki.config.wikiDir, "quarterly-numbers.md"), "utf-8");
+    replaceRaw(wiki, "report.md", "Q3 revenue: 12 (restated)");
+
+    expect((await search(wiki)).evidence.confidence).toBe("strong"); // no index yet: nothing extra happens
+
+    const lint = await admin(wiki, { action: "lint" });
+    const issue = lint.issues.find((i: { category: string }) => i.category === "source-drift");
+    expect(issue).toMatchObject({ page: "quarterly-numbers.md", severity: "warning" });
+    expect(issue.message).toBe("Cited source raw/report.md has changed since this page was written");
+    expect(readFileSync(join(wiki.config.wikiDir, "quarterly-numbers.md"), "utf-8")).toBe(before);
+
+    for (const [tool, extra] of [["wiki_search", {}], ["wiki_search", { read_top_n: 1 }], ["wiki_search_read", {}]] as const) {
+      const r = await search(wiki, tool, extra);
+      expect(r.evidence).toMatchObject({ confidence: "weak", abstain: false });
+      expect(r.evidence.rationale).toContain("cited raw source has changed since this page was written");
+      expect(r.evidence.rationale).toContain("wiki/quarterly-numbers.md: raw/report.md has changed");
+    }
+  });
+
+  it("writing the page again re-seals it and the envelope is strong again", async () => {
+    const wiki = seed();
+    replaceRaw(wiki, "report.md", "Q3 revenue: 12 (restated)");
+    await admin(wiki, { action: "rebuild" });
+    expect((await search(wiki)).evidence.confidence).toBe("weak");
+
+    wiki.write("quarterly-numbers.md", PAGE(" Restated to 12."));
+    expect(wiki.read("quarterly-numbers.md")!.frontmatter.sources_sha).toEqual({ "raw/report.md": shaOf(wiki, "report.md") });
+    await admin(wiki, { action: "rebuild" });
+    const r = await search(wiki);
+    expect(r.evidence.confidence).toBe("strong");
+    expect(r.evidence.rationale).not.toMatch(/Source drift/);
+  });
+
+  it("a newer version added after the page was written counts as drift; one that predates it does not", async () => {
+    const wiki = seed();
+    await new Promise((res) => setTimeout(res, 15));
+    wiki.rawAdd("report.md", { content: "Q3 revenue: 12", autoVersion: true }); // -> report_v2.md
+    const lint = await admin(wiki, { action: "lint" });
+    const issue = lint.issues.find((i: { category: string }) => i.category === "source-drift");
+    expect(issue.message).toBe("Cited source raw/report.md has a newer version (raw/report_v2.md) added after this page was written");
+    expect((await search(wiki)).evidence.rationale).toContain("raw/report.md has a newer version (raw/report_v2.md)");
+
+    // Written after v2 exists and still citing v1: a choice the author made with v2 in view.
+    await new Promise((res) => setTimeout(res, 15));
+    wiki.write("quarterly-numbers.md", PAGE(" Still the original figures on purpose."));
+    const again = await admin(wiki, { action: "lint" });
+    expect(again.issues.filter((i: { category: string }) => i.category === "source-drift")).toEqual([]);
+  });
+
+  it("a cited source that is gone is reported as missing", async () => {
+    const wiki = seed();
+    rmSync(join(wiki.config.rawDir, "report.md"));
+    rmSync(join(wiki.config.rawDir, "report.md.meta.yaml"));
+    const lint = await admin(wiki, { action: "lint" });
+    const issue = lint.issues.find((i: { category: string }) => i.category === "source-drift");
+    expect(issue.message).toBe("Cited source raw/report.md no longer exists");
+  });
+
+  it("pages written before sealing existed are counted, never downgraded", async () => {
+    const wiki = seed();
+    // An old page: grounded, but with no sources_sha on disk.
+    writeFileSync(
+      join(wiki.config.wikiDir, "quarterly-numbers.md"),
+      "---\ntitle: Quarterly Numbers\ntype: concept\ntags: [finance]\nsources:\n  - raw/report.md\nupdated: 2026-01-01T00:00:00.000Z\n---\nZebrafish revenue summary.\n",
+    );
+    replaceRaw(wiki, "report.md", "Q3 revenue: 12 (restated)");
+    const lint = await admin(wiki, { action: "lint" });
+    expect(lint.issues.filter((i: { category: string }) => i.category === "source-drift")).toEqual([]);
+    const index = JSON.parse(readFileSync(join(TEST_ROOT, ".source-drift-index.json"), "utf-8"));
+    expect(index.unsealedPages).toBe(1);
+    expect((await search(wiki)).evidence.rationale).not.toMatch(/Source drift/);
+  });
+
+  it("the search hot path reads the index only: no page or raw scan", async () => {
+    const wiki = seed();
+    replaceRaw(wiki, "report.md", "changed");
+    await admin(wiki, { action: "lint" });
+    const scan = vi.spyOn(wiki, "sourceDriftState");
+    expect((await search(wiki)).evidence.confidence).toBe("weak");
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it("the evidence report lists drifted pages", async () => {
+    const wiki = seed();
+    replaceRaw(wiki, "report.md", "changed");
+    const r = await admin(wiki, { action: "evidence-report" });
+    expect(r.report.sourceDrift).toMatchObject({
+      sealedPages: 7,
+      unsealedPages: 0,
+      driftedPages: 1,
+      pages: [{ page: "quarterly-numbers.md", sources: [{ source: "raw/report.md", detail: "has changed since this page was written" }] }],
+    });
+    expect(r.markdown).toContain("## Source drift");
+    expect(r.markdown).toContain("- 7 pages sealed");
+    expect(r.markdown).toContain("- 1 drifted");
+    expect(r.markdown).toContain("`quarterly-numbers.md` — `raw/report.md` has changed since this page was written");
+  });
+});
+
 describe("server tool: wiki_graph", () => {
   beforeEach(cleanUp);
   afterEach(cleanUp);

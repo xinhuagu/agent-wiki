@@ -227,6 +227,39 @@ export function downgradeForContradictions(
   };
 }
 
+/** A cited result page whose raw sources have moved on since it was written. */
+export interface DriftedResult {
+  /** Path relative to wiki/. */
+  page: string;
+  /** One entry per drifted source: the source as cited and what happened to it. */
+  sources: Array<{ source: string; detail: string }>;
+}
+
+/**
+ * Downgrade a search envelope when a page it cites was written against a raw source that
+ * has since changed, disappeared or been superseded by a newer version. `strong` becomes
+ * `weak`: the page still matches, but it is no longer known to say what its source says.
+ * Returns the same envelope object when nothing drifted, and leaves an abstaining
+ * envelope alone.
+ */
+export function downgradeForSourceDrift(
+  envelope: EvidenceEnvelope,
+  drifted: DriftedResult[],
+): EvidenceEnvelope {
+  const moved = drifted.filter((d) => d.sources.length > 0);
+  if (moved.length === 0 || envelope.abstain) return envelope;
+  const notes = moved.map(
+    (d) => `wiki/${d.page}: ${d.sources.map((x) => `${x.source} ${x.detail}`).join(", ")}`,
+  );
+  return {
+    ...envelope,
+    confidence: envelope.confidence === "strong" ? "weak" : envelope.confidence,
+    rationale:
+      `${envelope.rationale} Source drift: cited raw source has changed since this page was written ` +
+      `(${notes.join("; ")}). Check the page against the current source; writing it again re-seals it.`,
+  };
+}
+
 function stepDown(c: EvidenceConfidence): EvidenceConfidence {
   if (c === "strong") return "weak";
   if (c === "weak") return "absent";

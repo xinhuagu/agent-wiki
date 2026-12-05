@@ -16,7 +16,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { buildSearchEnvelope, downgradeForContradictions, downgradeForReadPage, PROVENANCE_LIMIT } from "./evidence-search.js";
+import { buildSearchEnvelope, downgradeForContradictions, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
 import { rotateEventLog, summarizeLastWeek } from "./evidence-write-log.js";
 import { appendSearchEvent, rotateSearchLog } from "./evidence-search-log.js";
 import { runEvidenceReport } from "./evidence-report.js";
@@ -25,7 +25,7 @@ import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from 
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type WikiPage } from "./wiki.js";
+import { Wiki, describeSourceDrift, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
@@ -1764,21 +1764,37 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
 }
 
 /** Internal options — not exposed to MCP callers. */
-/** Flag a search envelope when a page it cites is in an open contradiction. Reads the
- *  index lint/rebuild persisted: one stat, no detection, no page reads. */
-function withContradictionDowngrade(
+/**
+ * Flag a search envelope when a page it cites is in an open contradiction, or was written
+ * against a raw source that has since moved on. Both checks read an index that lint and
+ * rebuild persisted: one stat each, no detection, no page or raw reads.
+ */
+function withIndexDowngrades(
   wiki: Wiki,
   results: Array<{ path: string }>,
   envelope: EvidenceEnvelope,
 ): EvidenceEnvelope {
   if (envelope.abstain || results.length === 0) return envelope;
-  const index = wiki.contradictionIndex();
-  if (!index) return envelope;
-  const disputed = results.slice(0, PROVENANCE_LIMIT).map((r) => ({
-    page: r.path,
-    disputes: index.pages[r.path] ?? [],
-  }));
-  return downgradeForContradictions(envelope, disputed);
+  const cited = results.slice(0, PROVENANCE_LIMIT);
+  let out = envelope;
+  const contradictions = wiki.contradictionIndex();
+  if (contradictions) {
+    out = downgradeForContradictions(
+      out,
+      cited.map((r) => ({ page: r.path, disputes: contradictions.pages[r.path] ?? [] })),
+    );
+  }
+  const drift = wiki.sourceDriftIndex();
+  if (drift) {
+    out = downgradeForSourceDrift(
+      out,
+      cited.map((r) => ({
+        page: r.path,
+        sources: (drift.pages[r.path] ?? []).map((d) => ({ source: d.source, detail: describeSourceDrift(d) })),
+      })),
+    );
+  }
+  return out;
 }
 
 function reconcileSide(page: WikiPage, excerpt: string): Record<string, unknown> {
@@ -2558,7 +2574,7 @@ export async function handleTool(
             return true;
           }).slice(0, searchLimit)
         : rawResults;
-      const envelope = withContradictionDowngrade(wiki, results, buildSearchEnvelope(results, searchQuery, (e) =>
+      const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, searchQuery, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
       ));
 
@@ -2686,7 +2702,7 @@ export async function handleTool(
         ? await wiki.searchHybrid(query, limit)
         : wiki.search(query, limit);
 
-      const envelope = withContradictionDowngrade(wiki, results, buildSearchEnvelope(results, query, (e) =>
+      const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, query, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
       ));
 
@@ -2861,6 +2877,8 @@ export async function handleTool(
       wiki.rebuildTimeline(pageCache);
       // Refresh the page → counter-pages index that search reads to flag disputed hits.
       if (wiki.config.lint.checkContradictions) wiki.refreshContradictionIndex(pageCache);
+      // Likewise the page → drifted-sources index.
+      wiki.refreshSourceDriftIndex(pageCache);
 
       // Rebuild vector index if hybrid search is enabled
       let vectorStats: { pagesProcessed: number; errors: number } | undefined;

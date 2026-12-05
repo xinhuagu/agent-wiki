@@ -66,7 +66,7 @@ export interface LintIssue {
   message: string;
   suggestion?: string;
   autoFixable: boolean;
-  category?: "contradiction" | "orphan" | "broken-link" | "missing-source" | "stale" | "structure" | "integrity";
+  category?: "contradiction" | "orphan" | "broken-link" | "missing-source" | "stale" | "structure" | "integrity" | "source-drift";
 }
 
 export interface LintReport {
@@ -113,6 +113,61 @@ export interface ContradictionIndex {
 }
 
 export const CONTRADICTION_INDEX_FILE = ".contradiction-index.json";
+
+/** Why a cited raw source no longer matches what the page was written against. */
+export type SourceDriftReason = "changed" | "missing" | "superseded";
+
+export interface SourceDriftEntry {
+  /** The `sources` entry as written in the page, e.g. "raw/report.xlsx". */
+  source: string;
+  reason: SourceDriftReason;
+  /** SHA-256 recorded in `sources_sha` when the page was written. */
+  sealedSha: string;
+  /** SHA-256 of the cited file now; absent when the file is gone. */
+  currentSha?: string;
+  /** For `superseded`: the newer version, as a path under raw/. */
+  newerVersion?: string;
+}
+
+/**
+ * On-disk shape of .source-drift-index.json: for each page whose cited raw sources have
+ * moved on since it was written, what changed. Written by lint and rebuild; read by
+ * search. The page's frontmatter is never touched: drift is a relationship between a
+ * page and the raw layer, not a property of the page.
+ */
+export interface SourceDriftIndex {
+  version: 1;
+  builtAt: string;
+  pages: Record<string, SourceDriftEntry[]>;
+  /** Pages that carry `sources_sha` and were checked. */
+  sealedPages: number;
+  /** Grounded pages written before sealing existed: baseline unknown, never flagged. */
+  unsealedPages: number;
+}
+
+export const SOURCE_DRIFT_INDEX_FILE = ".source-drift-index.json";
+
+/** What happened to a cited source, as the end of a sentence that starts with its name. */
+export function describeSourceDrift(d: Pick<SourceDriftEntry, "reason" | "newerVersion">): string {
+  if (d.reason === "missing") return "no longer exists";
+  if (d.reason === "superseded") return `has a newer version (raw/${d.newerVersion}) added after this page was written`;
+  return "has changed since this page was written";
+}
+
+/** A `sources` entry as a path under raw/, or null for a URL. */
+function rawPathOfSource(source: string): string | null {
+  const t = source.trim();
+  if (t === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return null;
+  return t.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^raw\//, "");
+}
+
+/** Split "dir/report_v3.xlsx" into its version chain ("dir/report" + ".xlsx") and number. */
+function rawVersionOf(rawPath: string): { chain: string; version: number } {
+  const ext = extname(rawPath);
+  const base = rawPath.slice(0, rawPath.length - ext.length);
+  const m = base.match(/^(.+?)_v(\d+)$/);
+  return m ? { chain: m[1]! + ext, version: parseInt(m[2]!, 10) } : { chain: base + ext, version: 1 };
+}
 
 /** True for a page written by `wiki_admin` `reconcile`: it quotes both sides of a
  *  contradiction and must not be read as a third claim. */
@@ -498,9 +553,9 @@ _Chronological view of all knowledge in this wiki._
     writeDefaultSchemas(schemasDir);
 
     // .gitignore in workspace (if separate, also add one there)
-    writeFileSync(join(configRoot, ".gitignore"), "node_modules/\ndist/\n.env\n.lint-cache.json\n.contradiction-index.json\n");
+    writeFileSync(join(configRoot, ".gitignore"), "node_modules/\ndist/\n.env\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n");
     if (workspace && wsRoot !== configRoot) {
-      writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n");
+      writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n");
     }
 
     return new Wiki(configRoot, workspace);
@@ -1621,6 +1676,23 @@ _Chronological view of all knowledge in this wiki._
       }
     }
 
+    // Seal the raw sources this page cites: record each one's SHA-256 as of this write,
+    // so lint can later tell when the ground has shifted. The map is rebuilt on every
+    // write, which is what re-seals a page when it is edited. Skipped for internal
+    // state-restoring writes, which must not count as the author re-reading the sources.
+    if (!isSystemPage(pagePath) && !opts?._bypassEvidenceClassification) {
+      const sealed: Record<string, string> = {};
+      if (Array.isArray(parsed.data.sources)) {
+        for (const src of parsed.data.sources.map(String)) {
+          const rawPath = rawPathOfSource(src);
+          const sha = rawPath === null ? undefined : this.rawSha(rawPath);
+          if (sha) sealed[src] = sha;
+        }
+      }
+      if (Object.keys(sealed).length > 0) parsed.data.sources_sha = sealed;
+      else delete parsed.data.sources_sha;
+    }
+
     // Reconstruct content with updated frontmatter
     const finalContent = matter.stringify(parsed.content, parsed.data);
     writeFileSync(fullPath, finalContent.trimEnd() + "\n");
@@ -2073,6 +2145,21 @@ _Chronological view of all knowledge in this wiki._
       }
     }
 
+    // ── Source drift: cited raw sources that changed since the page was written ──
+    const drift = this.saveSourceDriftIndex(this.sourceDriftState(pageMap));
+    for (const [pagePath, entries] of Object.entries(drift.pages)) {
+      for (const d of entries) {
+        report.issues.push({
+          severity: "warning",
+          page: pagePath,
+          message: `Cited source ${d.source} ${describeSourceDrift(d)}`,
+          suggestion: "Check the page against the current source, then write it again to re-seal",
+          autoFixable: false,
+          category: "source-drift",
+        });
+      }
+    }
+
     // ── Raw file integrity (incremental — cached by mtime+size) ──
     if (this.config.lint.checkIntegrity) {
       const lintCache = this.loadLintCache() ?? { version: 1 as const, entries: {} };
@@ -2327,6 +2414,155 @@ _Chronological view of all knowledge in this wiki._
   /** Open contradictions recorded for `pagePath`, from the persisted index. */
   disputesFor(pagePath: string): ContradictionIndexEntry[] {
     return this.contradictionIndex()?.pages[pagePath.replace(/\\/g, "/")] ?? [];
+  }
+
+  // ── Source drift ──────────────────────────────────────────────
+
+  /** SHA-256 and add time of a file under raw/, from its sidecar when there is one;
+   *  otherwise the file is hashed and its mtime used. Undefined when there is no such file. */
+  private rawState(rawPath: string): { sha256: string; downloadedAt: string } | undefined {
+    let full: string;
+    try {
+      full = safePath(this.config.rawDir, rawPath);
+    } catch {
+      return undefined;
+    }
+    if (!existsSync(full)) return undefined;
+    const stat = statSync(full);
+    if (!stat.isFile()) return undefined;
+    let sha256: string | undefined;
+    let downloadedAt: string | undefined;
+    const metaPath = full + ".meta.yaml";
+    if (existsSync(metaPath)) {
+      try {
+        const meta = yaml.load(readFileSync(metaPath, "utf-8")) as Record<string, unknown> | undefined;
+        if (typeof meta?.sha256 === "string" && meta.sha256.length > 0) sha256 = meta.sha256;
+        const at = meta?.downloadedAt;
+        downloadedAt = at instanceof Date ? at.toISOString() : typeof at === "string" ? at : undefined;
+      } catch { /* fall through to the file itself */ }
+    }
+    return {
+      sha256: sha256 ?? createHash("sha256").update(readFileSync(full)).digest("hex"),
+      downloadedAt: downloadedAt ?? stat.mtime.toISOString(),
+    };
+  }
+
+  private rawSha(rawPath: string): string | undefined {
+    return this.rawState(rawPath)?.sha256;
+  }
+
+  /**
+   * Compare every sealed page with the raw layer as it is now. A cited source has drifted
+   * when its content changed, when it is gone, or when a newer version of it was added
+   * after the page was last written. Pages without `sources_sha` predate sealing: their
+   * baseline is unknown and they are counted, never flagged.
+   */
+  sourceDriftState(pageMap?: Map<string, WikiPage>): {
+    pages: Record<string, SourceDriftEntry[]>;
+    sealedPages: number;
+    unsealedPages: number;
+  } {
+    const pages = pageMap ?? this.buildPageCache();
+    // One pass over raw/: current SHA and add time per file, grouped by version chain.
+    const current = new Map<string, { sha256: string; downloadedAt: string; version: number }>();
+    const chains = new Map<string, string[]>();
+    if (existsSync(this.config.rawDir)) {
+      for (const file of listAllFiles(this.config.rawDir, this.config.rawDir)) {
+        if (file.endsWith(".meta.yaml")) continue;
+        const state = this.rawState(file);
+        if (!state) continue;
+        const { chain, version } = rawVersionOf(file);
+        current.set(file, { ...state, version });
+        const list = chains.get(chain);
+        if (list) list.push(file);
+        else chains.set(chain, [file]);
+      }
+    }
+
+    const out: Record<string, SourceDriftEntry[]> = {};
+    let sealedPages = 0;
+    let unsealedPages = 0;
+    for (const [pagePath, page] of pages) {
+      if (isSystemPage(pagePath)) continue;
+      const sealed = page.frontmatter.sources_sha;
+      if (!sealed || typeof sealed !== "object" || Array.isArray(sealed)) {
+        if (page.sources.some((src) => rawPathOfSource(src) !== null)) unsealedPages++;
+        continue;
+      }
+      sealedPages++;
+      const writtenAt = page.updated ? Date.parse(page.updated) : NaN;
+      const entries: SourceDriftEntry[] = [];
+      for (const [source, sealedShaRaw] of Object.entries(sealed as Record<string, unknown>)) {
+        const sealedSha = String(sealedShaRaw);
+        const rawPath = rawPathOfSource(source);
+        if (rawPath === null) continue;
+        const now = current.get(rawPath);
+        if (!now) {
+          entries.push({ source, reason: "missing", sealedSha });
+          continue;
+        }
+        if (now.sha256 !== sealedSha) {
+          entries.push({ source, reason: "changed", sealedSha, currentSha: now.sha256 });
+          continue;
+        }
+        // Same content, but has a newer version arrived since the page was written?
+        if (!Number.isFinite(writtenAt)) continue;
+        let newer: { path: string; version: number } | null = null;
+        for (const other of chains.get(rawVersionOf(rawPath).chain) ?? []) {
+          const o = current.get(other)!;
+          if (o.version <= now.version || Date.parse(o.downloadedAt) <= writtenAt) continue;
+          if (!newer || o.version > newer.version) newer = { path: other, version: o.version };
+        }
+        if (newer) {
+          entries.push({ source, reason: "superseded", sealedSha, currentSha: now.sha256, newerVersion: newer.path });
+        }
+      }
+      if (entries.length > 0) out[pagePath] = entries;
+    }
+    return { pages: out, sealedPages, unsealedPages };
+  }
+
+  private sourceDriftIndexCache: { mtimeMs: number; index: SourceDriftIndex } | null = null;
+
+  private saveSourceDriftIndex(state: {
+    pages: Record<string, SourceDriftEntry[]>;
+    sealedPages: number;
+    unsealedPages: number;
+  }): SourceDriftIndex {
+    const index: SourceDriftIndex = { version: 1, builtAt: new Date().toISOString(), ...state };
+    const file = join(this.config.workspace, SOURCE_DRIFT_INDEX_FILE);
+    writeFileSync(file, JSON.stringify(index));
+    this.sourceDriftIndexCache = { mtimeMs: statSync(file).mtimeMs, index };
+    return index;
+  }
+
+  /** Check sealed pages against raw/ and persist the result. Called by lint and rebuild. */
+  refreshSourceDriftIndex(pageMap?: Map<string, WikiPage>): SourceDriftIndex {
+    return this.saveSourceDriftIndex(this.sourceDriftState(pageMap));
+  }
+
+  /**
+   * The persisted drift index, or null when lint or rebuild has not written one. One stat
+   * per call, re-read only when the file changed; never reads a page or a raw file.
+   */
+  sourceDriftIndex(): SourceDriftIndex | null {
+    const file = join(this.config.workspace, SOURCE_DRIFT_INDEX_FILE);
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(file).mtimeMs;
+    } catch {
+      this.sourceDriftIndexCache = null;
+      return null;
+    }
+    if (this.sourceDriftIndexCache?.mtimeMs === mtimeMs) return this.sourceDriftIndexCache.index;
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf-8"));
+      if (raw?.version !== 1 || typeof raw.pages !== "object" || raw.pages === null) return null;
+      this.sourceDriftIndexCache = { mtimeMs, index: raw as SourceDriftIndex };
+      return this.sourceDriftIndexCache.index;
+    } catch {
+      return null;
+    }
   }
 
   // ── Synthesis — Knowledge distillation ────────────────────────

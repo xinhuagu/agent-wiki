@@ -2531,6 +2531,137 @@ evidence_policy:
   });
 });
 
+describe("contradictions: search envelope + wiki_admin reconcile", () => {
+  beforeEach(cleanUp);
+  afterEach(() => { vi.restoreAllMocks(); cleanUp(); });
+
+  // "zebrafish" appears on one page only, so the search envelope starts out strong.
+  function seed(): Wiki {
+    const wiki = freshWiki();
+    wiki.write("yolo-origin.md", "---\ntitle: YOLO Origin\ntype: concept\ntags: [yolo]\nsources: [raw/redmon.pdf]\n---\nZebrafish notes. YOLO was released in 2015.");
+    wiki.write("yolo-history.md", "---\ntitle: YOLO History\ntype: concept\ntags: [yolo]\nsources: [raw/blog.md]\n---\nA timeline. YOLO was released in 2018.");
+    for (let i = 0; i < 6; i++) {
+      wiki.write(`filler-${i}.md`, `---\ntitle: Filler ${i}\ntype: note\ntags: [misc]\nsources: [raw/x.md]\n---\nUnrelated text number ${i} about gardening.`);
+    }
+    return wiki;
+  }
+  const search = async (wiki: Wiki, extra: Record<string, unknown> = {}) =>
+    JSON.parse(await handleTool(wiki, "wiki_search", { query: "zebrafish", ...extra }) as string);
+  const admin = async (wiki: Wiki, args: Record<string, unknown>) =>
+    JSON.parse(await handleTool(wiki, "wiki_admin", args) as string);
+
+  it("without an index, search runs no detection and the envelope is untouched", async () => {
+    const wiki = seed();
+    const detect = vi.spyOn(Wiki.prototype as unknown as { detectContradictions: () => unknown }, "detectContradictions");
+    expect(existsSync(join(TEST_ROOT, ".contradiction-index.json"))).toBe(false);
+    const r = await search(wiki);
+    expect(r.evidence.confidence).toBe("strong");
+    expect(r.evidence.rationale).not.toMatch(/Disputed/);
+    expect(detect).not.toHaveBeenCalled();
+  });
+
+  it("after lint, a disputed top hit is weak and names the counter-claim page", async () => {
+    const wiki = seed();
+    const lint = await admin(wiki, { action: "lint" });
+    expect(lint.contradictions).toHaveLength(1);
+    const index = JSON.parse(readFileSync(join(TEST_ROOT, ".contradiction-index.json"), "utf-8"));
+    expect(Object.keys(index.pages).sort()).toEqual(["yolo-history.md", "yolo-origin.md"]);
+
+    const detect = vi.spyOn(Wiki.prototype as unknown as { detectContradictions: () => unknown }, "detectContradictions");
+    const r = await search(wiki);
+    expect(r.evidence).toMatchObject({ confidence: "weak", abstain: false });
+    expect(r.evidence.rationale).toMatch(/wiki\/yolo-origin\.md conflicts with wiki\/yolo-history\.md/);
+    expect(r.evidence.provenance).toContainEqual({ wikiPage: "wiki/yolo-history.md" });
+    expect(detect).not.toHaveBeenCalled(); // the lookup reads the index, it does not re-detect
+
+    const read = await search(wiki, { read_top_n: 1 });
+    expect(read.evidence.rationale).toMatch(/Disputed/);
+    const legacy = JSON.parse(await handleTool(wiki, "wiki_search_read", { query: "zebrafish" }) as string);
+    expect(legacy.evidence.rationale).toMatch(/Disputed/);
+  });
+
+  it("rebuild writes the index too, and an undisputed hit stays strong", async () => {
+    const wiki = seed();
+    await admin(wiki, { action: "rebuild" });
+    expect((await search(wiki)).evidence.confidence).toBe("weak");
+    const other = JSON.parse(await handleTool(wiki, "wiki_search", { query: "gardening number 3" }) as string);
+    expect(other.evidence.rationale).not.toMatch(/Disputed/);
+  });
+
+  it("reconcile without a winner shows both claims with their sources and decides nothing", async () => {
+    const wiki = seed();
+    const r = await admin(wiki, { action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-history" });
+    expect(r.contradictions).toHaveLength(1);
+    expect(r.contradictions[0].a).toMatchObject({ page: "yolo-origin.md", excerpt: "released in 2015", sources: ["raw/redmon.pdf"] });
+    expect(r.contradictions[0].b).toMatchObject({ page: "yolo-history.md", excerpt: "released in 2018", sources: ["raw/blog.md"] });
+    expect(r.evidence).toMatchObject({ confidence: "weak", basis: "inferred", abstain: false });
+    expect(r.evidence.provenance).toContainEqual({ raw: "raw/redmon.pdf" });
+    expect(wiki.list().some((p) => p.startsWith("reconciliation-"))).toBe(false);
+  });
+
+  it("reconcile with a winner writes the resolution page, stays inferred, and search stops downgrading", async () => {
+    const wiki = seed();
+    await admin(wiki, { action: "lint" });
+    const before = wiki.read("yolo-history.md")!.content;
+    const r = await admin(wiki, {
+      action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-history.md",
+      winner: "yolo-origin", note: "The original paper is dated 2015.",
+    });
+    expect(r).toMatchObject({ ok: true, winner: "yolo-origin.md", superseded: "yolo-history.md", still_disputed: 0 });
+    expect(r.evidence.basis).toBe("inferred");
+    expect(r.evidence.confidence).not.toBe("strong");
+
+    const page = wiki.read(r.resolution_page)!;
+    expect(page.frontmatter).toMatchObject({
+      type: "synthesis",
+      reconciles: ["yolo-history.md", "yolo-origin.md"],
+      reconciled_claims: ["released in year"],
+      winner: "yolo-origin.md",
+      superseded: "yolo-history.md",
+      sources: ["raw/redmon.pdf", "raw/blog.md"],
+    });
+    expect(page.content).toContain("released in 2015");
+    expect(page.content).toContain("released in 2018");
+    expect(page.content).toContain("The original paper is dated 2015.");
+    expect(wiki.read("yolo-history.md")!.content).toBe(before); // the losing page is not edited
+
+    const s = await search(wiki);
+    expect(s.evidence.confidence).toBe("strong");
+    expect(s.evidence.rationale).not.toMatch(/Disputed/);
+
+    const lint = await admin(wiki, { action: "lint" });
+    expect(lint.contradictions).toHaveLength(0); // settled, and the resolution page is not a third claim
+    expect(lint.reconciledContradictions).toBe(1);
+
+    const again = await admin(wiki, { action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-history.md" });
+    expect(again.contradictions).toEqual([]);
+    expect(again.already_reconciled).toEqual([{ claim: "released in year", resolution: r.resolution_page }]);
+    expect(again.evidence.abstain).toBe(true);
+  });
+
+  it("a new disagreement between an already reconciled pair is reported again", async () => {
+    const wiki = seed();
+    await admin(wiki, { action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-history.md", winner: "yolo-origin.md" });
+    wiki.write("yolo-origin.md", "---\ntitle: YOLO Origin\ntype: concept\ntags: [yolo]\nsources: [raw/redmon.pdf]\n---\nZebrafish notes. YOLO was released in 2015. It was announced in 2014.");
+    wiki.write("yolo-history.md", "---\ntitle: YOLO History\ntype: concept\ntags: [yolo]\nsources: [raw/blog.md]\n---\nA timeline. YOLO was released in 2018. It was announced in 2016.");
+    const lint = await admin(wiki, { action: "lint" });
+    expect(lint.contradictions.map((c: { claim: string }) => c.claim)).toEqual(["announced in year"]);
+    expect(lint.reconciledContradictions).toBe(1);
+  });
+
+  it("reconcile rejects bad input and abstains when the pair does not conflict", async () => {
+    const wiki = seed();
+    await expect(admin(wiki, { action: "reconcile", page_a: "yolo-origin.md" })).rejects.toThrow(/"page_b" is required/);
+    await expect(admin(wiki, { action: "reconcile", page_a: "yolo-origin.md", page_b: "nope.md" })).rejects.toThrow(/no such page/);
+    await expect(admin(wiki, { action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-origin" })).rejects.toThrow(/same page/);
+    await expect(admin(wiki, {
+      action: "reconcile", page_a: "yolo-origin.md", page_b: "yolo-history.md", winner: "filler-0.md",
+    })).rejects.toThrow(/winner must be page_a or page_b/);
+    const none = await admin(wiki, { action: "reconcile", page_a: "yolo-origin.md", page_b: "filler-0.md" });
+    expect(none.evidence).toMatchObject({ confidence: "absent", abstain: true });
+  });
+});
+
 describe("server tool: wiki_graph", () => {
   beforeEach(cleanUp);
   afterEach(cleanUp);

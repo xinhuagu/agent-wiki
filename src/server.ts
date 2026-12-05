@@ -16,7 +16,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { buildSearchEnvelope, downgradeForReadPage } from "./evidence-search.js";
+import { buildSearchEnvelope, downgradeForContradictions, downgradeForReadPage, PROVENANCE_LIMIT } from "./evidence-search.js";
 import { rotateEventLog, summarizeLastWeek } from "./evidence-write-log.js";
 import { appendSearchEvent, rotateSearchLog } from "./evidence-search-log.js";
 import { runEvidenceReport } from "./evidence-report.js";
@@ -447,13 +447,14 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `format-check`: Validate the portable OKF package manifest (`agent-wiki.yaml`), package inventory, and conformance findings against OKF v0.1.\n" +
           "- `rebuild`: Rebuild index.md, timeline.md, code knowledge graphs, and optionally the vector index (when search.hybrid is enabled). Set evidence_report=true to also regenerate the evidence report and persist it to wiki/evidence-report.md as part of the rebuild. Set okf_report=true to persist evidence/okf-report.json.\n" +
           "- `lint`: Run comprehensive health checks: contradictions, orphan pages, broken links, raw file integrity (SHA-256), synthesis page integrity. Set apply_fixes=true to auto-repair fixable issues.\n" +
-          "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.",
+          "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
+          "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.",
         inputSchema: {
           type: "object" as const,
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile"],
               description: "Administration action to perform",
             },
             path: {
@@ -479,6 +480,22 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             okf_report: {
               type: "boolean",
               description: "[rebuild] If true, regenerate the OKF package inventory/conformance report and persist it to evidence/okf-report.json. Default: false.",
+            },
+            page_a: {
+              type: "string",
+              description: "[reconcile] First page of the contradicting pair, relative to wiki/",
+            },
+            page_b: {
+              type: "string",
+              description: "[reconcile] Second page of the contradicting pair, relative to wiki/",
+            },
+            winner: {
+              type: "string",
+              description: "[reconcile] Which of the two pages holds the claim you judge correct. Omit to only see both claims and their sources.",
+            },
+            note: {
+              type: "string",
+              description: "[reconcile] Why that page wins; recorded in the reconciliation page. Recommended whenever winner is set.",
             },
           },
           required: ["action"],
@@ -1746,6 +1763,205 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
 }
 
 /** Internal options — not exposed to MCP callers. */
+/** Flag a search envelope when a page it cites is in an open contradiction. Reads the
+ *  index lint/rebuild persisted: one stat, no detection, no page reads. */
+function withContradictionDowngrade(
+  wiki: Wiki,
+  results: Array<{ path: string }>,
+  envelope: EvidenceEnvelope,
+): EvidenceEnvelope {
+  if (envelope.abstain || results.length === 0) return envelope;
+  const index = wiki.contradictionIndex();
+  if (!index) return envelope;
+  const disputed = results.slice(0, PROVENANCE_LIMIT).map((r) => ({
+    page: r.path,
+    disputes: index.pages[r.path] ?? [],
+  }));
+  return downgradeForContradictions(envelope, disputed);
+}
+
+function reconcileSide(page: WikiPage, excerpt: string): Record<string, unknown> {
+  return {
+    page: page.path,
+    title: page.title,
+    excerpt,
+    sources: page.sources,
+    ...(page.updated ? { updated: page.updated } : {}),
+  };
+}
+
+/**
+ * `wiki_admin action:reconcile`. Without `winner`: show both claims and where each page
+ * says its claim comes from. With `winner`: write a reconciliation page that records the
+ * agent's decision. The tool never picks a side, never edits the two pages, and reports
+ * the outcome as inferred so the decision stays auditable.
+ */
+function reconcilePages(
+  wiki: Wiki,
+  args: Record<string, unknown>,
+): { written: boolean; response: Record<string, unknown> } {
+  const need = (name: string): string => {
+    const v = args[name];
+    if (typeof v !== "string" || v.trim() === "") throw new Error(`wiki_admin reconcile: "${name}" is required`);
+    return v.trim();
+  };
+  const load = (name: string): WikiPage => {
+    const page = wiki.read(need(name));
+    if (!page) throw new Error(`wiki_admin reconcile: no such page "${args[name]}"`);
+    return { ...page, path: page.path.replace(/\\/g, "/") };
+  };
+  const a = load("page_a");
+  const b = load("page_b");
+  if (a.path === b.path) throw new Error("wiki_admin reconcile: page_a and page_b are the same page");
+
+  const between = <T extends { pageA: string; pageB: string }>(list: T[]) =>
+    list.filter((c) => (c.pageA === a.path && c.pageB === b.path) || (c.pageA === b.path && c.pageB === a.path));
+  const state = wiki.contradictionState();
+  const open = between(state.active);
+  const settled = between(state.reconciled);
+  const sideOf = (c: { pageA: string; excerptA: string; excerptB: string }, page: WikiPage) =>
+    reconcileSide(page, c.pageA === page.path ? c.excerptA : c.excerptB);
+  const provenance = [a, b].flatMap((p) => [
+    { wikiPage: `wiki/${p.path}` },
+    ...p.sources.filter((src) => src.startsWith("raw/")).map((src) => ({ raw: src })),
+  ]);
+  const alreadyReconciled = settled.map((c) => ({ claim: c.claim, resolution: c.resolution }));
+
+  if (open.length === 0) {
+    return {
+      written: false,
+      response: {
+        page_a: a.path,
+        page_b: b.path,
+        contradictions: [],
+        already_reconciled: alreadyReconciled,
+        evidence: absentDeterministic(
+          settled.length > 0
+            ? `No open contradiction between ${a.path} and ${b.path}; ${settled.length} already reconciled.`
+            : `Detection finds no contradiction between ${a.path} and ${b.path}.`,
+          [{ wikiPage: `wiki/${a.path}` }, { wikiPage: `wiki/${b.path}` }],
+        ),
+      },
+    };
+  }
+
+  const contradictions = open.map((c) => ({
+    claim: c.claim,
+    severity: c.severity,
+    a: sideOf(c, a),
+    b: sideOf(c, b),
+  }));
+
+  const winnerArg = args.winner;
+  if (typeof winnerArg !== "string" || winnerArg.trim() === "") {
+    return {
+      written: false,
+      response: {
+        page_a: a.path,
+        page_b: b.path,
+        contradictions,
+        already_reconciled: alreadyReconciled,
+        next: "Compare the sources of both pages, then call reconcile again with `winner` set to the page whose claim holds, and a `note` saying why.",
+        evidence: {
+          confidence: "weak",
+          basis: "inferred",
+          abstain: false,
+          rationale:
+            `${open.length} open contradiction(s) between ${a.path} and ${b.path}, found by pattern matching on ` +
+            `numbers and dates. Which page is right is not decided here.`,
+          provenance,
+        } satisfies EvidenceEnvelope,
+      },
+    };
+  }
+
+  const winnerPage = wiki.read(winnerArg.trim());
+  const winnerPath = winnerPage?.path.replace(/\\/g, "/");
+  if (winnerPath !== a.path && winnerPath !== b.path) {
+    throw new Error(`wiki_admin reconcile: winner must be page_a or page_b, got "${winnerArg}"`);
+  }
+  const winner = winnerPath === a.path ? a : b;
+  const loser = winner === a ? b : a;
+  const note = typeof args.note === "string" ? args.note.trim() : "";
+  const slugOf = (p: WikiPage) => p.path.replace(/\.md$/, "");
+  const [first, second] = [a, b].sort((x, y) => x.path.localeCompare(y.path));
+  const resolutionPath = `reconciliation-${slugOf(first!).replace(/\//g, "-")}-vs-${slugOf(second!).replace(/\//g, "-")}.md`;
+
+  // Claims an earlier reconciliation of this pair settled stay settled.
+  const earlier = wiki.read(resolutionPath);
+  const earlierClaims = Array.isArray(earlier?.frontmatter.reconciled_claims)
+    ? (earlier!.frontmatter.reconciled_claims as unknown[]).map(String)
+    : [];
+  const claims = [...new Set([...earlierClaims, ...open.map((c) => c.claim)])];
+  const excerptOf = (c: (typeof open)[number], page: WikiPage) => (c.pageA === page.path ? c.excerptA : c.excerptB);
+  const sourcesLine = (p: WikiPage) => (p.sources.length > 0 ? p.sources.join(", ") : "none listed");
+
+  const frontmatter = {
+    title: `Reconciliation: ${winner.title} vs ${loser.title}`,
+    type: "synthesis",
+    synthesis: true,
+    reconciles: [first!.path, second!.path],
+    reconciled_claims: claims,
+    winner: winner.path,
+    superseded: loser.path,
+    derived_from: [first!.path, second!.path],
+    sources: [...new Set([...a.sources, ...b.sources])],
+    tags: ["reconciliation"],
+  };
+  const body = [
+    `# Reconciliation: ${winner.title} vs ${loser.title}`,
+    "",
+    `[[${slugOf(winner)}]] and [[${slugOf(loser)}]] disagree. This page records which claim was kept. ` +
+      `It is a judgement by the agent that wrote it, not a fact from a source: both claims and their sources are kept below so it can be checked.`,
+    "",
+    "## Decision",
+    "",
+    `- Kept: [[${slugOf(winner)}]]`,
+    `- Superseded: [[${slugOf(loser)}]]`,
+    `- Reason: ${note || "none given"}`,
+    "",
+    "## Claims",
+    "",
+    ...open.flatMap((c) => [
+      `### ${c.claim}`,
+      "",
+      `- Kept — [[${slugOf(winner)}]]: "${excerptOf(c, winner)}"`,
+      `- Superseded — [[${slugOf(loser)}]]: "${excerptOf(c, loser)}"`,
+      "",
+    ]),
+    "## Sources",
+    "",
+    `- [[${slugOf(winner)}]]: ${sourcesLine(winner)}`,
+    `- [[${slugOf(loser)}]]: ${sourcesLine(loser)}`,
+    "",
+  ].join("\n");
+  wiki.write(resolutionPath, matter.stringify(body, frontmatter), "reconcile");
+  const index = wiki.refreshContradictionIndex();
+
+  return {
+    written: true,
+    response: {
+      ok: true,
+      resolution_page: resolutionPath,
+      winner: winner.path,
+      superseded: loser.path,
+      reconciled_claims: open.map((c) => c.claim),
+      contradictions,
+      still_disputed: Object.keys(index.pages).length,
+      evidence: {
+        confidence: "weak",
+        basis: "inferred",
+        abstain: false,
+        rationale:
+          `${winner.path} was kept over ${loser.path} by the caller's judgement` +
+          (note ? ` ("${note}")` : " (no reason given)") +
+          `. Neither page was edited; both claims and their sources are in ${resolutionPath}.`,
+        provenance: [{ wikiPage: `wiki/${resolutionPath}` }, ...provenance],
+      } satisfies EvidenceEnvelope,
+    },
+  };
+}
+
 export interface HandleToolOpts {
   /** When true, wiki_write/wiki_delete skip rebuildIndex (batch rebuilds once at end). */
   skipRebuild?: boolean;
@@ -2299,9 +2515,9 @@ export async function handleTool(
             return true;
           }).slice(0, searchLimit)
         : rawResults;
-      const envelope = buildSearchEnvelope(results, searchQuery, (e) =>
+      const envelope = withContradictionDowngrade(wiki, results, buildSearchEnvelope(results, searchQuery, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
-      );
+      ));
 
       // Knowledge gap: guide the agent when the search finds nothing
       if (results.length === 0) {
@@ -2427,9 +2643,9 @@ export async function handleTool(
         ? await wiki.searchHybrid(query, limit)
         : wiki.search(query, limit);
 
-      const envelope = buildSearchEnvelope(results, query, (e) =>
+      const envelope = withContradictionDowngrade(wiki, results, buildSearchEnvelope(results, query, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
-      );
+      ));
 
       // Knowledge gap: guide the agent when the search finds nothing
       if (results.length === 0) {
@@ -2491,6 +2707,12 @@ export async function handleTool(
         rotateSearchLog(wiki.config.workspace);
       } catch { /* ignore */ }
       return JSON.stringify(report, null, 2);
+    }
+
+    case "wiki_reconcile": {
+      const result = reconcilePages(wiki, args);
+      if (result.written && !opts?.skipRebuild) wiki.rebuildIndex();
+      return JSON.stringify(result.response, null, 2);
     }
 
     case "wiki_evidence_report": {
@@ -2594,6 +2816,8 @@ export async function handleTool(
       // Yield event loop so MCP transport can respond to client pings.
       await new Promise((r) => setImmediate(r));
       wiki.rebuildTimeline(pageCache);
+      // Refresh the page → counter-pages index that search reads to flag disputed hits.
+      if (wiki.config.lint.checkContradictions) wiki.refreshContradictionIndex(pageCache);
 
       // Rebuild vector index if hybrid search is enabled
       let vectorStats: { pagesProcessed: number; errors: number } | undefined;
@@ -3415,7 +3639,8 @@ export async function handleTool(
         case "rebuild": return handleTool(wiki, "wiki_rebuild", args, opts);
         case "lint": return handleTool(wiki, "wiki_lint", args, opts);
         case "evidence-report": return handleTool(wiki, "wiki_evidence_report", args, opts);
-        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report`);
+        case "reconcile": return handleTool(wiki, "wiki_reconcile", args, opts);
+        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile`);
       }
     }
 

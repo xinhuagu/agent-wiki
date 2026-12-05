@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   buildSearchEnvelope,
+  downgradeForContradictions,
   downgradeForReadPage,
   ABSOLUTE_FLOOR,
 } from "./evidence-search.js";
@@ -119,5 +120,42 @@ describe("downgradeForReadPage", () => {
       lastEditISO: "not-a-date",
     });
     expect(env.rationale).toBe(baseEnvelope.rationale);
+  });
+});
+
+describe("downgradeForContradictions", () => {
+  const strong = () => buildSearchEnvelope([r("a.md", 10), r("b.md", 4)], "q");
+  const dispute = (page: string, claim = "released in year") => ({ page, claim });
+
+  it("returns the same envelope object when nothing is disputed", () => {
+    const env = strong();
+    expect(downgradeForContradictions(env, [])).toBe(env);
+    expect(downgradeForContradictions(env, [{ page: "a.md", disputes: [] }])).toBe(env);
+  });
+
+  it("drops strong to weak, names the counter page and cites it", () => {
+    const env = strong();
+    const out = downgradeForContradictions(env, [{ page: "a.md", disputes: [dispute("c.md")] }]);
+    expect(out.confidence).toBe("weak");
+    expect(out.abstain).toBe(false);
+    expect(out.basis).toBe(env.basis);
+    expect(out.rationale).toContain(env.rationale);
+    expect(out.rationale).toMatch(/wiki\/a\.md conflicts with wiki\/c\.md on "released in year"/);
+    expect(out.provenance).toContainEqual({ wikiPage: "wiki/c.md" });
+    expect(env.confidence).toBe("strong"); // the input is not mutated
+  });
+
+  it("keeps weak at weak and does not cite a page twice", () => {
+    const env = buildSearchEnvelope([r("a.md", 5), r("b.md", 4)], "q");
+    expect(env.confidence).toBe("weak");
+    const out = downgradeForContradictions(env, [{ page: "a.md", disputes: [dispute("b.md"), dispute("b.md", "N fps")] }]);
+    expect(out.confidence).toBe("weak");
+    expect(out.rationale).toMatch(/and 1 more claim\(s\)/);
+    expect(out.provenance.filter((p) => p.wikiPage === "wiki/b.md")).toHaveLength(1);
+  });
+
+  it("leaves an abstaining envelope alone", () => {
+    const env = buildSearchEnvelope([], "q");
+    expect(downgradeForContradictions(env, [{ page: "a.md", disputes: [dispute("c.md")] }])).toBe(env);
   });
 });

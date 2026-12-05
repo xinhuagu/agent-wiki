@@ -2866,6 +2866,13 @@ describe("source drift: sources_sha sealing + search envelope", () => {
       .toBe("Cited source raw/.config/report.md has changed since this page was written");
   });
 
+  it("a superseded entry without a usable newerVersion still reads as a sentence", async () => {
+    const { describeSourceDrift } = await import("./wiki.js");
+    expect(describeSourceDrift({ reason: "superseded" })).toBe("has a newer version added after this page was written");
+    expect(describeSourceDrift({ reason: "superseded", newerVersion: "raw/report_v2.md" }))
+      .toBe("has a newer version (raw/report_v2.md) added after this page was written");
+  });
+
   it("a cited source that is gone is reported as missing", async () => {
     const wiki = seed();
     rmSync(join(wiki.config.rawDir, "report.md"));

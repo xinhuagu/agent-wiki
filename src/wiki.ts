@@ -150,7 +150,12 @@ export const SOURCE_DRIFT_INDEX_FILE = ".source-drift-index.json";
 /** What happened to a cited source, as the end of a sentence that starts with its name. */
 export function describeSourceDrift(d: Pick<SourceDriftEntry, "reason" | "newerVersion">): string {
   if (d.reason === "missing") return "no longer exists";
-  if (d.reason === "superseded") return `has a newer version (raw/${d.newerVersion}) added after this page was written`;
+  if (d.reason === "superseded") {
+    // An index written by hand or by an older build may lack the path, or carry it with
+    // the raw/ prefix already.
+    const newer = d.newerVersion ? ` (raw/${d.newerVersion.replace(/^raw\//, "")})` : "";
+    return `has a newer version${newer} added after this page was written`;
+  }
   return "has changed since this page was written";
 }
 

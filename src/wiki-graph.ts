@@ -92,20 +92,29 @@ function baseOf(slug: string): string {
   return slug.includes("/") ? slug.slice(slug.lastIndexOf("/") + 1) : slug;
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const SNIPPET_LINK_RE = /\[\[([^\]]+)\]\]/g;
 
-/** The first line of `content` that links to `target`, trimmed and capped. */
-function snippetFor(content: string, target: string): string {
-  const re = new RegExp(`\\[\\[\\s*${escapeRegExp(target)}\\s*(\\|[^\\]]*)?\\]\\]`);
+/**
+ * For every link target in `content`, the first line it appears on, trimmed and capped.
+ * One pass over the body, so a page with thousands of links (the generated index) costs
+ * its length once instead of once per link.
+ */
+function snippetsByTarget(content: string): Map<string, string> {
+  const byTarget = new Map<string, string>();
   for (const line of content.split("\n")) {
-    if (re.test(line)) {
-      const trimmed = line.trim();
-      return trimmed.length > SNIPPET_MAX ? trimmed.slice(0, SNIPPET_MAX - 1) + "…" : trimmed;
+    if (!line.includes("[[")) continue;
+    let snippet: string | undefined;
+    for (const m of line.matchAll(SNIPPET_LINK_RE)) {
+      const target = m[1]!.split("|")[0]!.trim();
+      if (!target || byTarget.has(target)) continue;
+      if (snippet === undefined) {
+        const trimmed = line.trim();
+        snippet = trimmed.length > SNIPPET_MAX ? trimmed.slice(0, SNIPPET_MAX - 1) + "…" : trimmed;
+      }
+      byTarget.set(target, snippet);
     }
   }
-  return "";
+  return byTarget;
 }
 
 type Resolution =
@@ -162,20 +171,22 @@ export function computeWikiGraph(
     const from = toSlug(p.path);
     const seenTargets = new Set<string>();
     const seenPages = new Set<string>();
+    const snippets = snippetsByTarget(p.content);
+    const snippetFor = (target: string) => snippets.get(target) ?? "";
     for (const rawTarget of p.links) {
       const target = rawTarget.trim();
       if (!target || seenTargets.has(target)) continue;
       seenTargets.add(target);
       const resolved = resolveTarget(target, nodes, basenameIndex);
       if (resolved.kind === "none") {
-        broken.push({ from, target, snippet: snippetFor(p.content, target) });
+        broken.push({ from, target, snippet: snippetFor(target) });
         continue;
       }
       if (resolved.kind === "ambiguous") {
         ambiguous.push({
           from,
           target,
-          snippet: snippetFor(p.content, target),
+          snippet: snippetFor(target),
           candidates: resolved.candidates,
         });
         continue;
@@ -183,7 +194,7 @@ export function computeWikiGraph(
       const to = resolved.slug;
       if (to === from || seenPages.has(to)) continue; // self-links and repeats add nothing
       seenPages.add(to);
-      const edge: WikiGraphEdge = { from, to, target, snippet: snippetFor(p.content, target) };
+      const edge: WikiGraphEdge = { from, to, target, snippet: snippetFor(target) };
       const o = out.get(from);
       if (o) o.push(edge);
       else out.set(from, [edge]);
@@ -462,19 +473,18 @@ export function queryShortestPath(
   // The two ends are always usable; system pages in between only when asked for.
   const usable = (slug: string) => includeSystem || slug === b.slug || !graph.nodes.get(slug)!.system;
   type Step = { prev: string; edge: WikiGraphEdge };
+  const stepsFrom = (current: string): Array<[string, WikiGraphEdge]> => [
+    ...(graph.out.get(current) ?? []).map((e): [string, WikiGraphEdge] => [e.to, e]),
+    ...(directed ? [] : (graph.in.get(current) ?? []).map((e): [string, WikiGraphEdge] => [e.from, e])),
+  ];
   const cameFrom = new Map<string, Step>();
   const visited = new Set([a.slug]);
   let frontier = [a.slug];
   let reached = false;
-  let depthReached = 0;
   for (let hop = 1; hop <= maxDepth && frontier.length > 0 && !reached; hop++) {
-    depthReached = hop;
     const next: string[] = [];
     for (const current of frontier) {
-      const steps: Array<[string, WikiGraphEdge]> = [
-        ...(graph.out.get(current) ?? []).map((e): [string, WikiGraphEdge] => [e.to, e]),
-        ...(directed ? [] : (graph.in.get(current) ?? []).map((e): [string, WikiGraphEdge] => [e.from, e])),
-      ];
+      const steps = stepsFrom(current);
       steps.sort((x, y) => x[0].localeCompare(y[0])); // same graph, same path
       for (const [slug, edge] of steps) {
         if (visited.has(slug) || !usable(slug)) continue;
@@ -489,7 +499,10 @@ export function queryShortestPath(
   }
 
   if (!reached) {
-    const capHit = frontier.length > 0 && depthReached >= maxDepth;
+    // The cap only cut the search short if the last pages reached still lead somewhere new.
+    // When they do not, everything reachable was searched and "no path" is certain.
+    const capHit = frontier.some((current) =>
+      stepsFrom(current).some(([slug]) => !visited.has(slug) && usable(slug)));
     const rationale = capHit
       ? `No path from ${start.path} to ${goal.path} within ${maxDepth} hop(s); the search stopped at the ` +
         `depth cap, so a longer path may exist.`

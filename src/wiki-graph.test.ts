@@ -52,6 +52,27 @@ describe("computeWikiGraph", () => {
     expect(g.ambiguous[0]).toMatchObject({ from: "home", target: "note", candidates: ["x/note", "y/note"] });
   });
 
+  it("takes each link's snippet from the first line it appears on, aliases included", () => {
+    const g = computeWikiGraph([
+      page("b.md", ""), page("c.md", ""),
+      page("a.md", "No links here.\n  Two on one line: [[b|Bee]] and [[ c ]].  \nAgain [[b]] later.\n[[gone]]"),
+    ]);
+    expect(g.out.get("a")!.map((e) => [e.to, e.snippet])).toEqual([
+      ["b", "Two on one line: [[b|Bee]] and [[ c ]]."],
+      ["c", "Two on one line: [[b|Bee]] and [[ c ]]."],
+    ]);
+    expect(g.broken[0]!.snippet).toBe("[[gone]]");
+  });
+
+  it("builds a page with thousands of links in one pass", () => {
+    const n = 6000;
+    const pages = Array.from({ length: n }, (_, i) => page(`p${i}.md`, ""));
+    pages.push(page("index.md", pages.map((_, i) => `- [[p${i}]] — page ${i}`).join("\n")));
+    const g = computeWikiGraph(pages, isSystem);
+    expect(g.out.get("index")).toHaveLength(n);
+    expect(g.out.get("index")![n - 1]!.snippet).toBe(`- [[p${n - 1}]] — page ${n - 1}`);
+  });
+
   it("accepts Windows separators in page paths", () => {
     const g = computeWikiGraph([page("topic\\d.md", "x"), page("a.md", "[[topic/d]]")]);
     expect(g.out.get("a")!.map((e) => e.to)).toEqual(["topic/d"]);
@@ -179,6 +200,18 @@ describe("shortest_path", () => {
     expect(r).toMatchObject({ found: false, depth_cap_reached: true, max_depth: 2 });
     expect(r.evidence).toMatchObject({ confidence: "absent", basis: "unsupported", abstain: true });
   });
+  it("does not blame the cap when everything reachable was searched", () => {
+    // a -> b, c is isolated: one hop exhausts what a can reach, so no longer path can exist
+    const small = computeWikiGraph([page("a.md", "[[b]]"), page("b.md", ""), page("c.md", "")]);
+    const r = queryShortestPath(small, "a", "c", { maxDepth: 1 });
+    expect(r).toMatchObject({ found: false, depth_cap_reached: false });
+    expect(r.evidence).toMatchObject({ confidence: "absent", basis: "deterministic", abstain: true });
+    // the only way on from the last page is a system page, which the walk may not use
+    const sys = computeWikiGraph([page("a.md", "[[b]]"), page("b.md", "[[index]]"), page("index.md", "[[c]]"), page("c.md", "")], isSystem);
+    expect(queryShortestPath(sys, "a", "c", { maxDepth: 1, directed: true })).toMatchObject({ found: false, depth_cap_reached: false });
+    expect(queryShortestPath(sys, "a", "c", { maxDepth: 1, directed: true, includeSystem: true })).toMatchObject({ found: false, depth_cap_reached: true });
+  });
+
   it("handles the same page and unknown pages", () => {
     expect(queryShortestPath(g, "a", "a.md")).toMatchObject({ found: true, hops: 0 });
     expect(queryShortestPath(g, "a", "ghost")).toMatchObject({ error: expect.any(String), evidence: { abstain: true } });

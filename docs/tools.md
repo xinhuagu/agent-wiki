@@ -20,8 +20,25 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_write` | Create or update a page (auto-timestamps, auto-classify, auto-route to nested dirs, auto-link). Triggers index rebuild. Pass `return_content: true` to get the final page content back — eliminates a follow-up `wiki_read`. Response includes `autoLinked` count. |
 | `wiki_delete` | Delete a page (guards system pages). Triggers index rebuild — stale indexes and empty dirs are cleaned up. |
 | `wiki_list` | List pages, filter by entity type or tag |
+| `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
 | `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, or `evidence-report`. `format-check` validates the portable OKF package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+
+### `wiki_graph` query types
+
+| Query Type | Arguments | Returns |
+|------------|-----------|---------|
+| `backlinks` | `page`, `limit?` | Pages that link to `page`, each with the link as written and the line it sits on. |
+| `neighbors` | `page`, `depth?` (default 1, max 3), `include_system?`, `limit?` | Pages within `depth` hops, following links both ways, with hop count, direction and the page they were reached through. |
+| `orphans` | `limit?` | Pages no other page links to. System pages are not reported, but a link from one counts (the same rule `wiki_admin` `lint` uses). |
+| `broken_links` | `limit?` | `[[links]]` whose target is no page, plus bare links whose name several pages share (`ambiguous_links`, with the candidates). |
+| `shortest_path` | `from`, `to`, `max_depth?` (default 6, max 10), `directed?`, `include_system?` | The shortest chain of links between two pages, with the link behind every step. |
+
+`page`, `from` and `to` take a path or a slug: `concept-gil`, `concept-gil.md`, `topic/foo`, or a bare name when only one page has it.
+
+`neighbors` and `shortest_path` leave system pages (`index.md`, `log.md`, `timeline.md`, `*/index.md`) out of the walk unless `include_system: true`: the generated index links to every page, so with it every pair of pages is two hops apart.
+
+Link resolution follows `graph-viewer`: an exact path first, then a unique basename. Each page pair counts once and self-links are dropped.
 
 ## Code Analysis — Language Plugins
 
@@ -271,6 +288,7 @@ Every retrieval / query / read tool returns an `evidence: EvidenceEnvelope` fiel
 | `code_query field_lineage` | `strong` when ANY family produces a deterministic-tier match (copybook deterministic, CALL boundary deterministic, or DB2 entry). `weak` when only inferred matches exist across copybook high-confidence / CALL boundary high / semantic-inferred families. `absent` + `abstain` when only ambiguous matches or no match across all families. Mapped from COBOL lineage tiers via `cobolTierToEvidence`. |
 | `code_query impact` | `strong` + `deterministic` only when every reachable edge is deterministic and every node resolved; otherwise `weak` + `inferred` reflecting the weakest link in the path. |
 | `code_query dataflow_edges` | `strong` for non-empty edge lists; `absent` + `abstain` when the filter matches nothing. |
+| `wiki_graph` | A direct `[[link]]` (backlinks, 1-hop neighbors, 1-hop path) is `strong` + `deterministic`. A path or neighbourhood over 2+ hops is `weak` + `inferred`: every link is real, but a chain of links does not show the ends are related. Orphans, broken links and a `shortest_path` stopped by `max_depth` are `absent` + `unsupported` + `abstain`; an empty result the graph can vouch for (no backlinks, no path in a fully searched graph) is `absent` + `deterministic` + `abstain`. |
 | `wiki_search`, `wiki_search_read` | Built by `buildSearchEnvelope` from BM25 score relative to the corpus floor (2.0) and the top1/top2 ratio. `wiki_search_read` further downgrades by the top read page's metadata (no sources, `synthesis: true`, `legacyUnsupported`, staleness). |
 
 ### `wiki_write` evidence classification

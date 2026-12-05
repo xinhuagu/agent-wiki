@@ -24,7 +24,8 @@ import { migrateExistingPagesForEvidence } from "./evidence-migration.js";
 import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from "./evidence.js";
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
-import { Wiki, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath } from "./wiki.js";
+import { Wiki, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type WikiPage } from "./wiki.js";
+import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
 import { VERSION } from "./version.js";
@@ -319,6 +320,62 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
               description: "Filter by tag",
             },
           },
+        },
+      },
+      {
+        name: "wiki_graph",
+        description:
+          "Query the [[wikilink]] graph between wiki pages. Select `query_type`:\n" +
+          "- `backlinks`: pages that link to `page`, each with the line the link sits on.\n" +
+          "- `neighbors`: pages within `depth` hops of `page`, following links in both directions.\n" +
+          "- `orphans`: pages that no other page links to.\n" +
+          "- `broken_links`: [[links]] whose target is no page, and bare links whose name several pages share.\n" +
+          "- `shortest_path`: the shortest chain of links between `from` and `to`, depth-capped.\n" +
+          "Read-only; the graph is rebuilt from the pages on every call. Each response carries an evidence " +
+          "envelope: a direct link is strong, a path or neighbourhood over 2+ hops is weak (a chain of links " +
+          "does not show the ends are related), and an empty result or a search that hit the depth cap abstains.",
+        inputSchema: {
+          type: "object" as const,
+          properties: {
+            query_type: {
+              type: "string",
+              enum: [...WIKI_GRAPH_QUERY_TYPES],
+              description: "Query type: backlinks, neighbors, orphans, broken_links, or shortest_path",
+            },
+            page: {
+              type: "string",
+              description: "[backlinks, neighbors] Page path or slug, e.g. 'concept-gil', 'concept-gil.md' or 'topic/foo'",
+            },
+            depth: {
+              type: "number",
+              description: "[neighbors] How many hops to follow (default 1, max 3)",
+            },
+            from: {
+              type: "string",
+              description: "[shortest_path] Page path or slug to start from",
+            },
+            to: {
+              type: "string",
+              description: "[shortest_path] Page path or slug to reach",
+            },
+            max_depth: {
+              type: "number",
+              description: "[shortest_path] Longest path to look for, in hops (default 6, max 10). When the cap stops the search the response abstains.",
+            },
+            directed: {
+              type: "boolean",
+              description: "[shortest_path] true: follow links only from a page to the pages it links to. Default false: follow links both ways.",
+            },
+            include_system: {
+              type: "boolean",
+              description: "[neighbors, shortest_path] Also walk through system pages (index.md, log.md, timeline.md, */index.md). Default false: they link to almost every page and would connect everything.",
+            },
+            limit: {
+              type: "number",
+              description: "[backlinks, neighbors, orphans, broken_links] Maximum rows returned (default 100, max 500); `truncated` says when more exist",
+            },
+          },
+          required: ["query_type"],
         },
       },
       {
@@ -2210,6 +2267,16 @@ export async function handleTool(
         args.tag as string | undefined
       );
       return JSON.stringify({ pages, count: pages.length }, null, 2);
+    }
+
+    case "wiki_graph": {
+      const pages: WikiPage[] = [];
+      for (const pagePath of wiki.listAllPages()) {
+        const page = wiki.read(pagePath);
+        if (page) pages.push(page);
+      }
+      const graph = computeWikiGraph(pages, isSystemPage);
+      return JSON.stringify(runWikiGraphQuery(graph, args), null, 2);
     }
 
     case "wiki_search": {

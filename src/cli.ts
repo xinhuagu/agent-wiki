@@ -231,6 +231,7 @@ program
     "  call raw_add '{\"filename\":\"doc.cbl\",\"source_path\":\"/path/to/file\"}'\n" +
     "  call code_parse '{\"path\":\"SAMPLE-D.cbl\"}'\n" +
     "  call wiki_list\n" +
+    "  call wiki_graph '{\"query_type\":\"backlinks\",\"page\":\"overview\"}'\n" +
     "  call raw_list"
   )
   .option("-w, --wiki-path <path>", "Path to config root", ".")

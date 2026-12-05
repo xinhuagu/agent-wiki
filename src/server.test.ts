@@ -2531,6 +2531,57 @@ evidence_policy:
   });
 });
 
+describe("server tool: wiki_graph", () => {
+  beforeEach(cleanUp);
+  afterEach(cleanUp);
+
+  function seed(): Wiki {
+    const wiki = freshWiki();
+    wiki.write("alpha-note.md", "---\ntitle: Alpha Note\ntype: concept\n---\nStarts here, then [[beta-note]].");
+    wiki.write("beta-note.md", "---\ntitle: Beta Note\ntype: concept\n---\nContinues to [[gamma-note]] and [[no-such-page]].");
+    wiki.write("gamma-note.md", "---\ntitle: Gamma Note\ntype: concept\n---\nThe end.");
+    return wiki;
+  }
+
+  it("backlinks returns the linking page, its snippet and a strong envelope", async () => {
+    const wiki = seed();
+    const r = JSON.parse(await handleTool(wiki, "wiki_graph", { query_type: "backlinks", page: "gamma-note" }) as string);
+    const fromBeta = r.backlinks.find((b: { page: string }) => b.page === "beta-note.md");
+    expect(fromBeta).toMatchObject({ link: "gamma-note", snippet: expect.stringContaining("[[gamma-note]]") });
+    expect(r.evidence).toMatchObject({ confidence: "strong", basis: "deterministic", abstain: false });
+  });
+
+  it("shortest_path skips the generated index and marks a 2-hop path weak", async () => {
+    const wiki = seed();
+    const r = JSON.parse(await handleTool(wiki, "wiki_graph", {
+      query_type: "shortest_path", from: "alpha-note", to: "gamma-note.md",
+    }) as string);
+    expect(r.path.map((p: { page: string }) => p.page)).toEqual(["alpha-note.md", "beta-note.md", "gamma-note.md"]);
+    expect(r.evidence).toMatchObject({ confidence: "weak", basis: "inferred" });
+  });
+
+  it("broken_links reports a dangling target and abstains", async () => {
+    const wiki = seed();
+    const r = JSON.parse(await handleTool(wiki, "wiki_graph", { query_type: "broken_links" }) as string);
+    expect(r.broken_links).toContainEqual(expect.objectContaining({ page: "beta-note.md", link: "no-such-page" }));
+    expect(r.evidence).toMatchObject({ confidence: "absent", basis: "unsupported", abstain: true });
+  });
+
+  it("neighbors and orphans answer from the live pages", async () => {
+    const wiki = seed();
+    const n = JSON.parse(await handleTool(wiki, "wiki_graph", { query_type: "neighbors", page: "beta-note" }) as string);
+    expect(n.neighbors.map((x: { page: string }) => x.page).sort()).toEqual(["alpha-note.md", "gamma-note.md"]);
+    const o = JSON.parse(await handleTool(wiki, "wiki_graph", { query_type: "orphans" }) as string);
+    expect(o.query_type).toBe("orphans");
+    expect(Array.isArray(o.orphans)).toBe(true);
+  });
+
+  it("rejects an unknown query_type", async () => {
+    const wiki = freshWiki();
+    await expect(handleTool(wiki, "wiki_graph", { query_type: "nope" })).rejects.toThrow(/Unknown wiki_graph query_type/);
+  });
+});
+
 describe("consolidated tool: code_query", () => {
   beforeEach(cleanUp);
   afterEach(cleanUp);

@@ -63,6 +63,7 @@ The envelope's `confidence` field has **the same semantics** across tools, but t
 | `wiki_search` match list           | BM25 score relative to corpus distribution + absolute floor (Caveat 2)             |
 | `wiki_search_read` (search-and-read) | inherits the search match's confidence, downgraded if the page itself has weak metadata (no sources, stale) |
 | `wiki_read("explicit/path.md")`    | only the page's own metadata (sources count, `synthesis` flag, last edit time)     |
+| `wiki_graph`                       | hop count: a direct `[[link]]` is strong; 2+ hops is weak / inferred; nothing found or depth cap hit abstains |
 | `code_query field_lineage`         | maps from the lineage entry's tier (Caveat 3)                                      |
 | `code_query impact`                | per-edge: `deterministic` from graph evidence; lower-confidence-path → weak        |
 | `code_query trace_variable`        | strong when the variable resolves; weak when only loose name match                 |

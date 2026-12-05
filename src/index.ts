@@ -39,6 +39,8 @@ export type {
   WikiConfig,
 } from "./wiki.js";
 export { createServer, runServer } from "./server.js";
+export { computeWikiGraph, runWikiGraphQuery } from "./wiki-graph.js";
+export type { WikiGraph, WikiGraphEdge, WikiGraphNode, WikiGraphPage, WikiGraphQueryResult } from "./wiki-graph.js";
 export { RequestQueue } from "./queue.js";
 export { SearchEngine, searchIndex, buildIndex } from "./search.js";
 export type { SearchResult, SearchIndex, SearchDoc } from "./search.js";

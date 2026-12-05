@@ -289,6 +289,7 @@ Every retrieval / query / read tool returns an `evidence: EvidenceEnvelope` fiel
 | `code_query impact` | `strong` + `deterministic` only when every reachable edge is deterministic and every node resolved; otherwise `weak` + `inferred` reflecting the weakest link in the path. |
 | `code_query dataflow_edges` | `strong` for non-empty edge lists; `absent` + `abstain` when the filter matches nothing. |
 | `wiki_graph` | A direct `[[link]]` (backlinks, 1-hop neighbors, 1-hop path) is `strong` + `deterministic`. A path or neighbourhood over 2+ hops is `weak` + `inferred`: every link is real, but a chain of links does not show the ends are related. Orphans, broken links and a `shortest_path` stopped by `max_depth` are `absent` + `unsupported` + `abstain`; an empty result the graph can vouch for (no backlinks, no path in a fully searched graph) is `absent` + `deterministic` + `abstain`. |
+| `wiki_search`, `wiki_search_read`, drifted page | A cited page whose raw source changed, disappeared or got a newer version after the page was written drops `strong` to `weak` (see [Source drift](#source-drift)). |
 | `wiki_admin reconcile` | Always `inferred`, never `deterministic`: `weak` + `inferred` both when it shows the two claims and after a winner is recorded, with both pages and their `raw/` sources in `provenance`. `absent` + `abstain` when the pair has no open contradiction. |
 | `wiki_search`, `wiki_search_read` | Built by `buildSearchEnvelope` from BM25 score relative to the corpus floor (2.0) and the top1/top2 ratio. `wiki_search_read` further downgrades by the top read page's metadata (no sources, `synthesis: true`, `legacyUnsupported`, staleness). A cited page with an open contradiction in the index drops `strong` to `weak`, and the rationale names the counter-claim page (see [Contradictions](#contradictions)). |
 
@@ -329,6 +330,42 @@ The env var takes precedence over the YAML and accepts only `true` / `false` (ca
 | `unsupported: true` | Stamped on writes with empty `sources` and no synthesis flag, in warn mode. Cleared automatically when the page later gains `sources` or `synthesis: true`. |
 | `legacyUnsupported: true` | Set by the one-shot Phase 2a migration on pre-existing user-authored pages with empty sources. Preserved across edits until the page is updated to grounded or synthesis. |
 | `synthesis: true` | Author-set or migration-set marker for legitimate synthesis pages. Equivalent to `type: synthesis` for classification purposes. |
+
+### Source drift
+
+A page with `sources: [raw/report.md]` is grounded in that file as it was when the page was written. Raw files are immutable through the API, but the ground still shifts: a newer version is ingested (`report_v2.md`), a parsed artifact is regenerated, or a file is replaced on disk.
+
+**Sealing.** Every `wiki_write` records the SHA-256 of each cited raw file next to `sources`:
+
+```yaml
+sources:
+  - raw/report.md
+  - https://example.com/q3
+sources_sha:
+  raw/report.md: 3b1f…
+```
+
+Only entries that resolve to a file under `raw/` are sealed; URLs are not. The map is rebuilt on every write, so editing a page re-seals it. A hand-written `sources_sha` is replaced.
+
+**Detection.** `wiki_admin` `lint` and `rebuild` compare each sealed page with `raw/` and persist the result to `.source-drift-index.json` in the workspace. A cited source has drifted when:
+
+| Reason | Meaning |
+|--------|---------|
+| `changed` | the file's SHA-256 differs from the sealed one |
+| `missing` | the file is gone |
+| `superseded` | a newer version in the same version chain (see `raw_versions`) was added **after** the page was last written |
+
+A page written while the newer version already existed and still citing the old one is not flagged: that is a choice made with the new version in view.
+
+The page's frontmatter is **not** rewritten. Drift is a relationship between a page and the raw layer, so it lives in the index only. Lint reports each one as a `source-drift` warning.
+
+**Search downgrade.** When one of the top 3 results of `wiki_search` / `wiki_search_read` is in the index, a `strong` envelope becomes `weak` with the rationale "cited raw source has changed since this page was written", naming the page and the source. Search reads the index only (one `stat` per query).
+
+**Clearing it.** Check the page against the current source and write it again. The next `lint` or `rebuild` drops it from the index.
+
+**Pages written before sealing existed** have no `sources_sha`. Their baseline is unknown, so they are never downgraded; they are counted as "not sealed yet" and sealed on their next write. There is no batch re-seal: sealing every old page at once would assert that each one still matches its sources, which nobody has checked.
+
+The evidence report (`wiki_admin` `action: "evidence-report"`) has a **Source drift** section with the counts and the drifted pages, computed live.
 
 ### Contradictions
 

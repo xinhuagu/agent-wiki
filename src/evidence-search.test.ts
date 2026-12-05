@@ -3,6 +3,7 @@ import {
   buildSearchEnvelope,
   downgradeForContradictions,
   downgradeForReadPage,
+  downgradeForSourceDrift,
   ABSOLUTE_FLOOR,
 } from "./evidence-search.js";
 import type { SearchResult } from "./search.js";
@@ -157,5 +158,34 @@ describe("downgradeForContradictions", () => {
   it("leaves an abstaining envelope alone", () => {
     const env = buildSearchEnvelope([], "q");
     expect(downgradeForContradictions(env, [{ page: "a.md", disputes: [dispute("c.md")] }])).toBe(env);
+  });
+});
+
+describe("downgradeForSourceDrift", () => {
+  const strong = () => buildSearchEnvelope([r("a.md", 10), r("b.md", 4)], "q");
+  const moved = { source: "raw/report.xlsx", detail: "has changed since this page was written" };
+
+  it("returns the same envelope object when nothing drifted", () => {
+    const env = strong();
+    expect(downgradeForSourceDrift(env, [])).toBe(env);
+    expect(downgradeForSourceDrift(env, [{ page: "a.md", sources: [] }])).toBe(env);
+  });
+
+  it("drops strong to weak and says which source moved", () => {
+    const env = strong();
+    const out = downgradeForSourceDrift(env, [{ page: "a.md", sources: [moved] }]);
+    expect(out.confidence).toBe("weak");
+    expect(out.abstain).toBe(false);
+    expect(out.provenance).toEqual(env.provenance);
+    expect(out.rationale).toContain("cited raw source has changed since this page was written");
+    expect(out.rationale).toContain("wiki/a.md: raw/report.xlsx has changed");
+    expect(env.confidence).toBe("strong");
+  });
+
+  it("keeps weak at weak and leaves an abstaining envelope alone", () => {
+    const weak = buildSearchEnvelope([r("a.md", 5), r("b.md", 4)], "q");
+    expect(downgradeForSourceDrift(weak, [{ page: "a.md", sources: [moved] }]).confidence).toBe("weak");
+    const none = buildSearchEnvelope([], "q");
+    expect(downgradeForSourceDrift(none, [{ page: "a.md", sources: [moved] }])).toBe(none);
   });
 });

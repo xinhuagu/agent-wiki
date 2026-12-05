@@ -26,7 +26,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import matter from "gray-matter";
-import { isSystemPage, type Wiki } from "./wiki.js";
+import { describeSourceDrift, isSystemPage, type Wiki } from "./wiki.js";
 import { readWriteCounter } from "./evidence-write-log.js";
 import { readSearchLog, type SearchEvent } from "./evidence-search-log.js";
 
@@ -152,9 +152,23 @@ export interface Phase2bReadiness {
   reasons: string[];
 }
 
+/** Pages whose cited raw sources have moved on since the page was written. */
+export interface SourceDriftSection {
+  /** Pages carrying `sources_sha`, i.e. checked. */
+  sealedPages: number;
+  /** Grounded pages written before sealing existed; baseline unknown, never flagged. */
+  unsealedPages: number;
+  driftedPages: number;
+  /** The drifted pages, at most DRIFT_PAGES_LISTED of them. */
+  pages: Array<{ page: string; sources: Array<{ source: string; detail: string }> }>;
+}
+
+const DRIFT_PAGES_LISTED = 25;
+
 export interface EvidenceReport {
   generatedAt: string;
   source: SourceCoverage;
+  sourceDrift: SourceDriftSection;
   searchTrust: SearchTrust;
   lineage: {
     callBound?: LineageDiagnosticsSection;
@@ -174,6 +188,7 @@ export function buildEvidenceReport(
   return {
     generatedAt: now.toISOString(),
     source: aggregateSourceCoverage(wiki),
+    sourceDrift: aggregateSourceDrift(wiki),
     searchTrust,
     lineage: aggregateCobolLineage(wiki),
     trend,
@@ -344,6 +359,22 @@ function bucketRatios(events: SearchEvent[]): SearchTrust["ratioHistogram"] {
     else out.ge30 += 1;
   }
   return out;
+}
+
+/** Computed live from the pages and raw/, not from the lint index, so the report is
+ *  right even when lint has not run since the last raw_ingest. */
+function aggregateSourceDrift(wiki: Wiki): SourceDriftSection {
+  const state = wiki.sourceDriftState();
+  const drifted = Object.entries(state.pages).sort(([a], [b]) => a.localeCompare(b));
+  return {
+    sealedPages: state.sealedPages,
+    unsealedPages: state.unsealedPages,
+    driftedPages: drifted.length,
+    pages: drifted.slice(0, DRIFT_PAGES_LISTED).map(([page, entries]) => ({
+      page,
+      sources: entries.map((d) => ({ source: d.source, detail: describeSourceDrift(d) })),
+    })),
+  };
 }
 
 function aggregateSourceCoverage(wiki: Wiki): SourceCoverage {
@@ -545,6 +576,32 @@ export function renderEvidenceReport(report: EvidenceReport): string {
     lines.push(`- ${s.legacyUnsupported} legacy-unsupported — ${pct(s.legacyUnsupported)}`);
     if (s.other > 0) {
       lines.push(`- ${s.other} other (no classification — investigate) — ${pct(s.other)}`);
+    }
+  }
+  lines.push("");
+
+  // ── Source drift ───────────────────────────────────────────────────
+  lines.push(`## Source drift`);
+  lines.push("");
+  const d = report.sourceDrift;
+  if (d.sealedPages === 0 && d.unsealedPages === 0) {
+    lines.push(`No pages cite raw sources yet.`);
+  } else {
+    lines.push(`- ${d.sealedPages} pages sealed (\`sources_sha\` recorded at write time)`);
+    lines.push(`- ${d.driftedPages} drifted — a cited raw source changed, disappeared or got a newer version after the page was written`);
+    if (d.unsealedPages > 0) {
+      lines.push(`- ${d.unsealedPages} not sealed yet (written before sealing existed) — baseline unknown, not flagged; sealed on their next write`);
+    }
+    if (d.pages.length > 0) {
+      lines.push("");
+      lines.push(`Search downgrades these pages from strong to weak until they are checked and written again:`);
+      lines.push("");
+      for (const p of d.pages) {
+        lines.push(`- \`${p.page}\` — ${p.sources.map((x) => `\`${x.source}\` ${x.detail}`).join("; ")}`);
+      }
+      if (d.driftedPages > d.pages.length) {
+        lines.push(`- … and ${d.driftedPages - d.pages.length} more`);
+      }
     }
   }
   lines.push("");

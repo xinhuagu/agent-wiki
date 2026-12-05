@@ -193,6 +193,33 @@ List wiki pages with optional filters.
 
 Returns: `{ pages: [...], count: N }`
 
+### wiki_graph
+
+Query the `[[wikilink]]` graph between wiki pages. Read-only.
+
+```json
+{
+  "query_type": "(required) string — backlinks | neighbors | orphans | broken_links | shortest_path",
+  "page": "string — [backlinks, neighbors] page path or slug",
+  "depth": "number — [neighbors] hops to follow (default 1, max 3)",
+  "from": "string — [shortest_path] page to start from",
+  "to": "string — [shortest_path] page to reach",
+  "max_depth": "number — [shortest_path] longest path in hops (default 6, max 10)",
+  "directed": "boolean — [shortest_path] follow links only forwards (default false: both ways)",
+  "include_system": "boolean — [neighbors, shortest_path] also walk through index.md, log.md, timeline.md, */index.md (default false)",
+  "limit": "number — [backlinks, neighbors, orphans, broken_links] max rows (default 100, max 500)"
+}
+```
+
+Returns, by `query_type`:
+- `backlinks`: `{ page, count, backlinks: [{ page, title, link, snippet }], truncated, evidence }`
+- `neighbors`: `{ page, depth, count, neighbors: [{ page, title, hops, direction, via }], truncated, evidence }`
+- `orphans`: `{ count, orphans: [{ page, title, outDegree }], truncated, evidence }`
+- `broken_links`: `{ count, broken_links: [{ page, link, snippet }], ambiguous_count, ambiguous_links: [{ page, link, snippet, candidates }], truncated, evidence }`
+- `shortest_path`: `{ from, to, found, hops, path: [{ page, title }], links: [{ from, to, link, snippet }], evidence }`; when not found, `depth_cap_reached` says whether `max_depth` stopped the search
+
+`evidence`: a direct link is `strong`; 2+ hops is `weak` / `inferred`; nothing found, or the depth cap hit, sets `abstain: true`.
+
 ### wiki_search
 
 Full-text BM25 keyword search. Optionally reads top results in one call.

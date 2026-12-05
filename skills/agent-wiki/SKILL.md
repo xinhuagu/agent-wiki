@@ -71,6 +71,7 @@ If not in CWD, use `-w /path/to/config/root` on every call.
 | `wiki_delete` | Delete a wiki page (cannot delete system pages) |
 | `wiki_list` | List wiki pages, optionally filtered by type/tag |
 | `wiki_search` | Full-text BM25 search with snippets |
+| `wiki_graph` | Query the `[[wikilink]]` graph — pick a `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, `shortest_path` |
 | `wiki_lint` | Health checks: contradictions, orphans, broken links, integrity |
 | `wiki_init` | Initialize a new knowledge base |
 | `wiki_config` | Show workspace configuration |

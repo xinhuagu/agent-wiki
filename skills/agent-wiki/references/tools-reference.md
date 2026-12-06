@@ -254,7 +254,7 @@ Wiki administration and maintenance.
 
 ```json
 {
-  "action": "(required) string — init | config | rebuild | lint | reconcile | import",
+  "action": "(required) string — init | config | rebuild | lint | reconcile | import | export",
   "path":       "[init] string — Config root where .agent-wiki.yaml is created (default: '.')",
   "workspace":  "[init] string — Separate data directory for wiki/, raw/, schemas/",
   "apply_fixes":"[lint] boolean — Auto-fix fixable issues (missing frontmatter). Default: false.",
@@ -262,8 +262,9 @@ Wiki administration and maintenance.
   "page_b":     "[reconcile] string — Second page of the contradicting pair",
   "winner":     "[reconcile] string — page_a or page_b: the page whose claim you judge correct. Omit to only view both claims.",
   "note":       "[reconcile] string — Why that page wins; recorded in the reconciliation page",
-  "format":     "[import] string — okf (Open Knowledge Format v0.3). Default: okf.",
-  "overwrite":  "[import] boolean — Replace files that already exist in wiki/. Default: false.",
+  "format":     "[import, export] string — okf (Open Knowledge Format v0.3). Default: okf.",
+  "out":        "[export] string — Directory to write the bundle to; empty or not existing unless overwrite is set.",
+  "overwrite":  "[import] boolean — Replace files that already exist in wiki/. [export] Replace an earlier export. Default: false.",
   "dry_run":    "[import] boolean — Check and report, write nothing. Default: false."
 }
 ```
@@ -291,6 +292,12 @@ Neither page is edited. `evidence.basis` is always `inferred`. After reconciling
 Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, other_markdown, assets }, imported: [...], skipped: [{ path, reason }], conflicts: [...], refused?, findings: [{ level, code, path, line?, message }] }`
 
 `ok: false` with `refused` when the bundle is not conformant (see `findings` with `level: "error"`) or when files already exist and `overwrite` is not set. Nothing is written in either case.
+
+**action: export** — Write the workspace to `out` as an OKF v0.3 bundle: wikilinks become Markdown links, `sources` become resource mappings, cited raw files are copied to `references/raw/`. The workspace is not changed.
+
+Returns: `{ ok, out, bundle: { okf_version, title, conformant, concepts, other_markdown, assets, raw_files }, written: [...], skipped: [{ path, reason }], links_converted, links_unresolved: [{ page, link }], refused?, findings: [...] }`
+
+`links_unresolved` are wikilinks with no page to point at; they are written as plain text. Fix them in the wiki and export again if they matter.
 
 When `wiki_search` returns `evidence.confidence: "weak"` with a rationale starting `Disputed:`, a cited page conflicts with another page: read both, then reconcile.
 

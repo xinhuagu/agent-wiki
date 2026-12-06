@@ -1,7 +1,7 @@
 # OKF v0.3 Compatibility Plan
 
-Status: in progress. Phases 0 to 2 are done; export, trust recording and the
-upstream proposal are not implemented yet.
+Status: in progress. Phases 0 to 3 are done; trust recording and the upstream
+proposal are not implemented yet.
 
 This plan makes `agent-wiki` able to read and write bundles of the
 **Open Knowledge Format (OKF) v0.3**, the specification published by Google
@@ -107,7 +107,8 @@ format that is at v0.3 and still allows breaking changes before 1.0 (§12).
   log.md                   # converted to §9 form
   <page>.md ...            # wiki pages, same relative paths
   <dir>/index.md           # per directory, no frontmatter
-  references/raw/...       # cited raw files with their .meta.yaml sidecars
+  references/raw/...       # cited raw files with their .meta.yaml sidecars;
+                           # raw Markdown as <name>.md.txt (see phase 3)
 ```
 
 `timeline.md` and `evidence-report.md` are not exported: both are derived and
@@ -141,8 +142,8 @@ onto the concept, so it travels with the bundle:
 ### Links
 
 - Export: `[[slug]]` becomes `[Title](relative/path.md)`, `[[slug|alias]]` becomes
-  `[alias](relative/path.md)`. An unresolved wikilink becomes a link to the path
-  it would have: broken links are valid in OKF (§6.1).
+  `[alias](relative/path.md)`. An unresolved wikilink becomes plain text and is
+  listed in the export report (changed in phase 3, see there).
 - Read: the link extractor recognises Markdown links to in-bundle `.md` files in
   addition to wikilinks. `wiki_graph`, lint (orphans, broken links) and
   auto-linking then see one graph whichever syntax a page uses. An imported
@@ -238,6 +239,40 @@ byte-identical, no findings, no broken links and no orphans. Also exposed as
 
 Done when the upstream validator reports no errors and no warnings on an exported
 workspace that includes grounded, synthesis, reconciliation and drifted pages.
+
+Result: done. Also exposed as `wiki_admin` `action: "export"`. CI exports the test
+fixture and runs the upstream validator on it with `--strict`, at a pinned commit
+of the spec repository. What turned out differently from the design above, each
+because the validator (or the round trip) required it:
+
+- **Unresolved wikilinks become plain text, not links.** The validator warns
+  about a link whose target is not in the bundle (W115), so a bundle with
+  dangling links does not pass `--strict`. The export report lists them.
+- **Raw Markdown is copied as `<name>.md.txt`.** Every `.md` file in a bundle is
+  either a concept or a warning (W120), and a raw file with a `type` in its
+  frontmatter would become a concept. The bytes are unchanged, so the sealed
+  hash still matches. Other raw files keep their names.
+- **`derived_from` entries are marked.** They become `sources` entries with
+  `x-agent-wiki-relation: derived_from`, so they can be told apart from cited
+  evidence when the bundle is read back.
+- **Extension keys are read back.** A page that carries `x-agent-wiki-synthesis`,
+  `x-agent-wiki-reconciles` and so on is read as if it had the native key. Without
+  this an exported reconciliation page stopped settling its contradiction after
+  the import.
+- **Pages already in OKF form are copied byte for byte.** Only a page with
+  something to translate is re-serialised. Exporting an imported bundle
+  therefore gives the bundle back.
+- **The round trip is equal except for `log.md`.** The log is the history of the
+  workspace that was exported, and an import does not carry it over (see phase
+  2), so the second bundle has the second workspace's log.
+- **`stale_after` and `generated.at`** come from `updated`. A page without
+  `updated` gets neither.
+
+Not done here: the native `log.md` and `index.md` keep their forms (open decision
+6), and state carried in `x-agent-wiki-disputed-by` and
+`x-agent-wiki-source-drift` is written but not read back; an importing
+agent-wiki recomputes contradictions and has no raw layer to check drift
+against.
 
 ### Phase 4: trust
 

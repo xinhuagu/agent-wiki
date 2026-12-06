@@ -26,7 +26,7 @@ import { Readable } from "node:stream";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
-import { extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
+import { withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
@@ -3315,7 +3315,8 @@ _Chronological view of all knowledge in this wiki._
 
   private parsePage(pagePath: string, raw: string): WikiPage {
     const parsed = matter(raw);
-    const fm = parsed.data as Record<string, unknown>;
+    // Keys an OKF export wrote as x-agent-wiki-* are read back under their native names.
+    const fm = withNativeKeys(parsed.data as Record<string, unknown>);
     const body = parsed.content.trim();
 
     // [[slug]] / [[slug|display text]] wikilinks, plus standard Markdown links to other

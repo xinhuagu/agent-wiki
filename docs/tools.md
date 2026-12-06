@@ -22,7 +22,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, or `import`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `import`, or `export`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -431,7 +431,42 @@ Existing files are never replaced silently: if any target path exists, the whole
 
 A bundle wrapped in one extra folder (as archives usually are) is recognised by the root `index.md` inside that folder. Without a root `index.md`, the given directory is taken as the bundle root.
 
-Exporting is planned; see [`okf-compat-plan.md`](okf-compat-plan.md).
+**Exporting a bundle.** `agent-wiki export --out <dir>` (or `wiki_admin` with `action: "export"`) writes the workspace as an OKF v0.3 bundle that other OKF tools can read. The workspace itself is not changed.
+
+```bash
+agent-wiki export --out ./bundle
+agent-wiki export --out ./bundle --overwrite   # replace an earlier export
+```
+
+What the export translates:
+
+| In the workspace | In the bundle |
+|------------------|---------------|
+| `[[slug]]`, `[[slug\|alias]]` | `[Title](relative/path.md)`, `[alias](relative/path.md)`. Wikilinks inside code are left alone. |
+| `sources: [raw/report.pdf]` | `sources: [{ resource: /references/raw/report.pdf }]`, and the file is copied there with its `.meta.yaml` sidecar |
+| `sources: [https://…]` | `sources: [{ resource: https://… }]` |
+| `sources_sha` | `x-agent-wiki-sha256` inside the matching `sources` entry |
+| `derived_from: [a.md]` | a `sources` entry `{ resource: /a.md, x-agent-wiki-relation: derived_from }` |
+| `updated` | `generated: { by: agent-wiki/<version>, at: <updated> }` |
+| `created`, `synthesis`, `unsupported`, `reconciles`, `decisions`, … | `x-agent-wiki-created`, `x-agent-wiki-synthesis`, … |
+| manifest `name`, `description`, `license` | root `index.md` frontmatter, with `okf_version: "0.3"` |
+| manifest `wiki_policy.stale_after_days` | `stale_after` on each page: `updated` plus that many days |
+| open contradictions | `x-agent-wiki-disputed-by: [/other.md]` |
+| source drift | `x-agent-wiki-source-drift: [{ resource, reason }]` |
+| `index.md`, `log.md` | regenerated in the forms of §8 and §9 |
+
+Things to know:
+
+- **A wikilink with no page to point at becomes plain text.** A dangling link is a warning for OKF validators. The report lists these under `links_unresolved`.
+- **Raw Markdown files are copied as `<name>.md.txt`.** In a bundle every `.md` file is a page. The content is unchanged, so the sealed hash still matches.
+- **`timeline.md` and `evidence-report.md` are not exported.** Both are derived from the other pages.
+- **A page that is already in OKF form is copied byte for byte.** Exporting a workspace that holds an imported bundle gives that bundle back, apart from `log.md`.
+- **The output directory must be empty or not exist.** With `overwrite`, an earlier export is cleared first; a directory that is not an OKF bundle is never cleared.
+- The exported bundle is checked with the same rules the importer applies; anything found is in `findings`.
+
+A bundle exported by agent-wiki and imported again keeps its meaning: the `x-agent-wiki-*` keys are read back as the native keys, so a reconciliation page still settles its contradiction.
+
+See [`okf-compat-plan.md`](okf-compat-plan.md) for what is still planned.
 
 ### Contradictions
 

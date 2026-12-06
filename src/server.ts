@@ -19,6 +19,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs
 import { buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
 import { lifecycleConcerns, okfLifecycle, okfTrustTier } from "./okf-compat.js";
 import { importOkfBundle } from "./okf-import.js";
+import { exportOkfBundle } from "./okf-export.js";
 import type { SearchResult } from "./search.js";
 import { rotateEventLog, summarizeLastWeek } from "./evidence-write-log.js";
 import { appendSearchEvent, rotateSearchLog } from "./evidence-search-log.js";
@@ -459,7 +460,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import", "export"],
               description: "Administration action to perform",
             },
             path: {
@@ -489,11 +490,15 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             format: {
               type: "string",
               enum: ["okf"],
-              description: "[import] Bundle format. Only okf (Open Knowledge Format v0.3) is supported. Default: okf.",
+              description: "[import, export] Bundle format. Only okf (Open Knowledge Format v0.3) is supported. Default: okf.",
+            },
+            out: {
+              type: "string",
+              description: "[export] Directory on the server's machine to write the bundle to. Must be empty or not exist, unless overwrite is set.",
             },
             overwrite: {
               type: "boolean",
-              description: "[import] Replace files that already exist in wiki/. Default: false, the import is refused instead.",
+              description: "[import] Replace files that already exist in wiki/. [export] Replace an earlier export in the output directory. Default: false, the operation is refused instead.",
             },
             dry_run: {
               type: "boolean",
@@ -2823,6 +2828,18 @@ export async function handleTool(
       return JSON.stringify(report, null, 2);
     }
 
+    case "wiki_export": {
+      const format = (args.format as string | undefined) ?? "okf";
+      if (format !== "okf") throw new Error(`wiki_admin export: unknown format "${format}". Expected: okf`);
+      const out = args.out;
+      if (typeof out !== "string" || out.trim() === "") throw new Error('wiki_admin export: "out" is required');
+      const report = exportOkfBundle(wiki, out, { overwrite: args.overwrite === true });
+      if (report.ok) {
+        wiki.log("export", "—", `Exported OKF bundle "${report.bundle.title}": ${report.bundle.concepts} concepts, ${report.written.length} files`);
+      }
+      return JSON.stringify(report, null, 2);
+    }
+
     case "wiki_import": {
       const format = (args.format as string | undefined) ?? "okf";
       if (format !== "okf") throw new Error(`wiki_admin import: unknown format "${format}". Expected: okf`);
@@ -3780,6 +3797,7 @@ export async function handleTool(
         case "evidence-report": return handleTool(wiki, "wiki_evidence_report", args, opts);
         case "reconcile": return handleTool(wiki, "wiki_reconcile", args, opts);
         case "import": return handleTool(wiki, "wiki_import", args, opts);
+        case "export": return handleTool(wiki, "wiki_export", args, opts);
         default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | import`);
       }
     }

@@ -21,3 +21,14 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      # The exported test fixture must pass the validator of the OKF spec itself,
+      # with warnings counted as failures. The spec repository is pinned to a commit.
+      - name: Upstream OKF validator on an exported bundle
+        if: matrix.node-version == 22
+        run: |
+          OKF_EXPORT_FIXTURE_DIR="$RUNNER_TEMP/okf-export" npx vitest run src/okf-export.test.ts -t "writes a conformant bundle"
+          test -f "$RUNNER_TEMP/okf-export/index.md"
+          git clone --quiet https://github.com/open-knowledge-format/open-knowledge-format "$RUNNER_TEMP/okf-spec"
+          git -C "$RUNNER_TEMP/okf-spec" checkout --quiet 527e81aff55992be21507e97004286789126f88c
+          python3 -m pip install --quiet pyyaml
+          python3 "$RUNNER_TEMP/okf-spec/skills/okf-generate/scripts/validate.py" "$RUNNER_TEMP/okf-export" --strict

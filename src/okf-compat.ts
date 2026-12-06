@@ -60,6 +60,46 @@ export function isOkfReservedFile(pagePath: string): boolean {
   return name === "index.md" || name === "log.md";
 }
 
+/**
+ * agent-wiki's own frontmatter keys and the extension keys an OKF export writes them as
+ * (§4.1: producers put their own keys under `x-`).
+ */
+export const AGENT_WIKI_EXTENSION_KEYS: Readonly<Record<string, string>> = {
+  created: "x-agent-wiki-created",
+  synthesis: "x-agent-wiki-synthesis",
+  unsupported: "x-agent-wiki-unsupported",
+  legacyUnsupported: "x-agent-wiki-legacy-unsupported",
+  reconciles: "x-agent-wiki-reconciles",
+  reconciled_claims: "x-agent-wiki-reconciled-claims",
+  decisions: "x-agent-wiki-decisions",
+};
+
+/**
+ * Frontmatter as agent-wiki reads it: where a page carries an `x-agent-wiki-*` key and
+ * not the native one, the native key is filled in. A page that went out through an OKF
+ * export and came back through an import then means what it meant before: a
+ * reconciliation page still settles its contradiction, a synthesis page is still one.
+ * Returns the same object when there is nothing to fill in; the file is never rewritten.
+ */
+export function withNativeKeys(fm: Record<string, unknown>): Record<string, unknown> {
+  let out = fm;
+  const set = (key: string, value: unknown) => {
+    if (out === fm) out = { ...fm };
+    out[key] = value;
+  };
+  for (const [native, extension] of Object.entries(AGENT_WIKI_EXTENSION_KEYS)) {
+    if (fm[native] === undefined && fm[extension] !== undefined) set(native, fm[extension]);
+  }
+  if (fm.derived_from === undefined) {
+    const derived = asList(fm.sources)
+      .filter((e): e is Record<string, unknown> => !!e && typeof e === "object" && !Array.isArray(e))
+      .filter((e) => e["x-agent-wiki-relation"] === "derived_from" && typeof e.resource === "string")
+      .map((e) => (e.resource as string).replace(/^\/+/, ""));
+    if (derived.length > 0) set("derived_from", derived);
+  }
+  return out;
+}
+
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 /**
@@ -172,6 +212,31 @@ function withoutCode(body: string): string {
   }
   // Blocks are blank by now, so the backticks that remain delimit code spans.
   return lines.join("\n").replace(CODE_SPAN_RE, blankOut);
+}
+
+/**
+ * Replace every `[[wikilink]]` outside code. `replace` gets the target and the alias (the
+ * part after `|`, if any) and returns the text to put in its place. Wikilinks inside
+ * fenced blocks, indented blocks and code spans are examples, and are left alone.
+ */
+export function replaceWikilinks(
+  body: string,
+  replace: (target: string, alias: string | undefined) => string,
+): string {
+  const masked = withoutCode(body); // same length as body, code blanked out
+  let out = "";
+  let last = 0;
+  for (const m of masked.matchAll(WIKILINK_RE)) {
+    const inner = body.slice(m.index + 2, m.index + m[0].length - 2);
+    // In a table cell the separator is written `\|`.
+    const bar = inner.search(/\\?\|/);
+    const target = (bar === -1 ? inner : inner.slice(0, bar)).trim();
+    const alias = bar === -1 ? undefined : inner.slice(bar).replace(/^\\?\|/, "").trim();
+    if (target === "") continue;
+    out += body.slice(last, m.index) + replace(target, alias === "" ? undefined : alias);
+    last = m.index + m[0].length;
+  }
+  return out + body.slice(last);
 }
 
 /**

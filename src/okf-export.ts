@@ -171,17 +171,23 @@ function toTimestamp(value: unknown): string | null {
 
 /**
  * The bundle path of a raw file. Markdown evidence is renamed so it is not read as a
- * concept: `report.md` becomes `report.md.txt`. When raw/ already holds a file of that
- * name, the next free one is taken (`report.md.raw.txt`, `report.md.raw2.txt`, …), so two
- * raw files never share a destination. Decided from what is in raw/, not from the order
- * in which pages cite the files.
+ * concept: `report.md` becomes `report.md.txt`. A destination must be free: no file of
+ * the wiki is exported to it (a workspace that holds an imported bundle has its own
+ * `references/raw/`), and no other raw file would be copied to it. Otherwise the next
+ * name is taken (`report.md.raw.txt`, `proof.raw.pdf`, then `.raw2`, …). Decided from
+ * what is on disk, not from the order in which pages cite the files.
  */
-function rawBundlePath(rawDir: string, rawRel: string): string {
+function rawBundlePath(rawDir: string, wikiFiles: Set<string>, rawRel: string): string {
   const clean = posix.normalize(rawRel.replace(/\\/g, "/")).replace(/^\/+/, "");
-  if (!/\.md$/i.test(clean)) return `${OKF_RAW_DIR}/${clean}`;
+  const markdown = /\.md$/i.test(clean);
+  const ext = markdown ? "" : posix.extname(clean);
+  const stem = clean.slice(0, clean.length - ext.length);
   for (let i = 0; ; i++) {
-    const suffix = i === 0 ? ".txt" : i === 1 ? ".raw.txt" : `.raw${i}.txt`;
-    if (!existsSync(join(rawDir, `${clean}${suffix}`))) return `${OKF_RAW_DIR}/${clean}${suffix}`;
+    const mark = i === 0 ? "" : i === 1 ? ".raw" : `.raw${i}`;
+    const name = markdown ? `${clean}${mark}.txt` : `${stem}${mark}${ext}`;
+    // Another raw file that is exported under its own name already owns that name.
+    const ownedByOtherRaw = name !== clean && !/\.md$/i.test(name) && existsSync(join(rawDir, name));
+    if (!ownedByOtherRaw && !wikiFiles.has(`${OKF_RAW_DIR}/${name}`)) return `${OKF_RAW_DIR}/${name}`;
   }
 }
 
@@ -353,7 +359,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
   const rawNeeded = new Map<string, string>(); // raw-relative path → bundle path
   const needRaw = (rawRel: string): string => {
     const clean = posix.normalize(rawRel.replace(/\\/g, "/")).replace(/^\/+/, "");
-    const dest = rawBundlePath(rawDir, clean);
+    const dest = rawBundlePath(rawDir, wikiFiles, clean);
     rawNeeded.set(clean, dest);
     return bundlePath(dest);
   };
@@ -551,7 +557,9 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     written.add(dest);
     report.bundle.raw_files++;
     const sidecar = `${source}.meta.yaml`;
-    const sidecarDest = `${OKF_RAW_DIR}/${rawRel}.meta.yaml`;
+    // Next to the copy, under the raw file's own name unless that had to change.
+    const natural = dest === `${OKF_RAW_DIR}/${rawRel}` || dest === `${OKF_RAW_DIR}/${rawRel}.txt`;
+    const sidecarDest = natural ? `${OKF_RAW_DIR}/${rawRel}.meta.yaml` : `${dest}.meta.yaml`;
     if (existsSync(sidecar) && reallyInRaw(sidecar) && !written.has(sidecarDest)) {
       copyFileSync(sidecar, safePath(out, sidecarDest));
       report.written.push(sidecarDest);

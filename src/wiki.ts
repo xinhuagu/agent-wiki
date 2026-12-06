@@ -1583,7 +1583,7 @@ _Chronological view of all knowledge in this wiki._
     let existingFrontmatter: Record<string, unknown> | null = null;
     if (existsSync(fullPath)) {
       try {
-        existingFrontmatter = withNativeKeys(matter(readFileSync(fullPath, "utf-8")).data as Record<string, unknown>);
+        existingFrontmatter = withNativeKeys(matter(readFileSync(fullPath, "utf-8")).data as Record<string, unknown>, pagePath);
       } catch {
         existingFrontmatter = null;
       }
@@ -3318,7 +3318,7 @@ _Chronological view of all knowledge in this wiki._
   private parsePage(pagePath: string, raw: string): WikiPage {
     const parsed = matter(raw);
     // Keys an OKF export wrote as x-agent-wiki-* are read back under their native names.
-    const fm = withNativeKeys(parsed.data as Record<string, unknown>);
+    const fm = withNativeKeys(parsed.data as Record<string, unknown>, pagePath);
     const body = parsed.content.trim();
 
     // [[slug]] / [[slug|display text]] wikilinks, plus standard Markdown links to other

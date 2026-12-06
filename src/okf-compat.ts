@@ -79,9 +79,11 @@ export const AGENT_WIKI_EXTENSION_KEYS: Readonly<Record<string, string>> = {
  * not the native one, the native key is filled in. A page that went out through an OKF
  * export and came back through an import then means what it meant before: a
  * reconciliation page still settles its contradiction, a synthesis page is still one.
+ * `pagePath` is the page the frontmatter belongs to: a marked `sources` entry may name
+ * its page relative to that one (§6.2).
  * Returns the same object when there is nothing to fill in; the file is never rewritten.
  */
-export function withNativeKeys(fm: Record<string, unknown>): Record<string, unknown> {
+export function withNativeKeys(fm: Record<string, unknown>, pagePath = ""): Record<string, unknown> {
   let out = fm;
   const set = (key: string, value: unknown) => {
     if (out === fm) out = { ...fm };
@@ -94,7 +96,7 @@ export function withNativeKeys(fm: Record<string, unknown>): Record<string, unkn
     const derived = asList(fm.sources)
       .filter((e): e is Record<string, unknown> => !!e && typeof e === "object" && !Array.isArray(e))
       .filter((e) => e["x-agent-wiki-relation"] === "derived_from" && typeof e.resource === "string")
-      .map((e) => resolveBundlePath(e.resource as string, "") ?? (e.resource as string).replace(/^\/+/, ""));
+      .map((e) => resolveBundlePath(e.resource as string, pagePath) ?? (e.resource as string).replace(/^\/+/, ""));
     if (derived.length > 0) set("derived_from", derived);
   }
   return out;

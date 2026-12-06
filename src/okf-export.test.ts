@@ -383,6 +383,40 @@ describe("export: edge cases and refusals", () => {
     expect(second.read("sum.md")!.links).toEqual(["/a"]);
   });
 
+  it("restores a derivation that is written relative to its own page", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    mkdirSync(join(wiki.config.wikiDir, "topics"), { recursive: true });
+    writeFileSync(join(wiki.config.wikiDir, "details.md"), "---\ntype: Note\ntitle: Root details\n---\nFar.\n");
+    writeFileSync(join(wiki.config.wikiDir, "topics/details.md"), "---\ntype: Note\ntitle: Topic details\n---\nNear.\n");
+    writeFileSync(join(wiki.config.wikiDir, "topics/summary.md"), "---\ntype: synthesis\ntitle: Summary\nsources:\n  - resource: details.md\nderived_from: [topics/details.md]\n---\nText.\n");
+    const out = dir("bundle");
+    expect((await admin(wiki, { action: "export", out })).ok).toBe(true);
+    expect(fmOf(out, "topics/summary.md").sources).toEqual([{ resource: "details.md", "x-agent-wiki-relation": "derived_from" }]);
+    const second = Wiki.init(dir("ws2"));
+    expect((await admin(second, { action: "import", path: out })).ok).toBe(true);
+    expect(second.read("topics/summary.md")!.derivedFrom).toEqual(["topics/details.md"]);
+  });
+
+  it("does not point a citation at a wiki file that happens to sit where the raw copy would go", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    mkdirSync(join(wiki.config.wikiDir, "references/raw"), { recursive: true });
+    writeFileSync(join(wiki.config.wikiDir, "references/raw/proof.pdf"), "from an imported bundle");
+    writeFileSync(join(wiki.config.wikiDir, "references/raw/notes.md.txt"), "also imported");
+    wiki.rawAdd("proof.pdf", { content: "native evidence" });
+    wiki.rawAdd("notes.md", { content: "native notes" });
+    wiki.write("a.md", "---\ntitle: A\ntype: note\nsources: [raw/proof.pdf, raw/notes.md]\n---\nText.");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r).toMatchObject({ ok: true, findings: [] });
+    expect((fmOf(out, "a.md").sources as Array<Record<string, string>>).map((s) => s.resource))
+      .toEqual(["/references/raw/proof.raw.pdf", "/references/raw/notes.md.raw.txt"]);
+    expect(read(out, "references/raw/proof.pdf")).toBe("from an imported bundle");
+    expect(read(out, "references/raw/proof.raw.pdf")).toBe("native evidence");
+    expect(read(out, "references/raw/notes.md.raw.txt")).toBe("native notes");
+    expect(existsSync(join(out, "references/raw/proof.raw.pdf.meta.yaml"))).toBe(true);
+    expect(new Set(r.written).size).toBe(r.written.length);
+  });
+
   it("keeps a resource that is already an OKF mapping, which resolves from its own page", async () => {
     const wiki = Wiki.init(dir("ws"));
     mkdirSync(join(wiki.config.wikiDir, "topics"), { recursive: true });

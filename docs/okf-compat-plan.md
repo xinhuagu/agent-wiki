@@ -270,11 +270,14 @@ because the validator (or the round trip) required it:
 - **`stale_after` and `generated.at`** come from `updated`. A page without
   `updated` gets neither.
 
+Carried state on import: `x-agent-wiki-source-drift` is read back. The importing
+workspace has no seal to check the page against, so the finding of the exporting
+workspace stays in force (lint reports it, search lowers the envelope) until the
+page is written again. `x-agent-wiki-disputed-by` is not read back, because the
+importing workspace detects contradictions itself from the same pages.
+
 Not done here: the native `log.md` and `index.md` keep their forms (open decision
-6), and state carried in `x-agent-wiki-disputed-by` and
-`x-agent-wiki-source-drift` is written but not read back; an importing
-agent-wiki recomputes contradictions and has no raw layer to check drift
-against.
+6).
 
 ### Phase 4: trust
 

@@ -171,6 +171,24 @@ export function rawPathOfSource(source: string): string | null {
   return rel;
 }
 
+/** Extension key under which an OKF export records source drift on the concept. */
+export const CARRIED_SOURCE_DRIFT_KEY = "x-agent-wiki-source-drift";
+
+/** Source drift that an exporting workspace wrote onto a page (see okf-export.ts). */
+function carriedSourceDrift(fm: Record<string, unknown>): SourceDriftEntry[] {
+  const value = fm[CARRIED_SOURCE_DRIFT_KEY];
+  if (!Array.isArray(value)) return [];
+  const out: SourceDriftEntry[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const { resource, reason } = item as Record<string, unknown>;
+    if (typeof resource !== "string" || resource.trim() === "") continue;
+    if (reason !== "changed" && reason !== "missing" && reason !== "superseded") continue;
+    out.push({ source: resource, reason, sealedSha: "" });
+  }
+  return out;
+}
+
 /** Split "dir/report_v3.xlsx" into its version chain ("dir/report" + ".xlsx") and number. */
 function rawVersionOf(rawPath: string): { chain: string; version: number } {
   const ext = extname(rawPath);
@@ -1700,6 +1718,8 @@ _Chronological view of all knowledge in this wiki._
       }
       if (Object.keys(sealed).length > 0) parsed.data.sources_sha = sealed;
       else delete parsed.data.sources_sha;
+      // Writing the page is the author's re-check: drift carried in from an export is settled.
+      delete parsed.data[CARRIED_SOURCE_DRIFT_KEY];
     }
 
     // Reconstruct content with updated frontmatter
@@ -2541,7 +2561,12 @@ _Chronological view of all knowledge in this wiki._
       if (isSystemPage(pagePath)) continue;
       const sealed = page.frontmatter.sources_sha;
       if (!sealed || typeof sealed !== "object" || Array.isArray(sealed)) {
-        if (page.sources.some((src) => rawPathOfSource(src) !== null)) unsealedPages++;
+        // A page that came in through an OKF import has no seal to check here, but the
+        // workspace that exported it may have recorded that its evidence had moved on.
+        // That finding stays in force until the page is written again.
+        const carried = carriedSourceDrift(page.frontmatter);
+        if (carried.length > 0) out[pagePath] = carried;
+        else if (page.sources.some((src) => rawPathOfSource(src) !== null)) unsealedPages++;
         continue;
       }
       sealedPages++;

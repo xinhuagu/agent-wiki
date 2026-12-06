@@ -479,7 +479,10 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     }
     const disputedBy = [...new Set((disputes[page.rel] ?? []).map((d) => bundlePath(d.page.replace(/\\/g, "/"))))].sort();
     if (disputedBy.length > 0) outFm["x-agent-wiki-disputed-by"] = disputedBy;
-    const drifted = drift[page.rel] ?? [];
+    // Drift that this page already carries from an earlier export (it has no seal of its
+    // own to check) is kept as it is; only drift found against this workspace's raw/ is written.
+    const carriesDrift = isBlank(src.sources_sha) && !isBlank(src["x-agent-wiki-source-drift"]);
+    const drifted = carriesDrift ? [] : drift[page.rel] ?? [];
     if (drifted.length > 0) {
       outFm["x-agent-wiki-source-drift"] = drifted.map((d) => ({
         resource: toResource(d.source),

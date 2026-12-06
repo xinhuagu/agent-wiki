@@ -245,6 +245,13 @@ describe("exporting a workspace as an OKF v0.3 bundle", () => {
     const graph = JSON.parse(await handleTool(second, "wiki_graph", { query_type: "backlinks", page: "yolo-origin" }) as string);
     expect(graph.backlinks.map((b: { page: string }) => b.page)).toEqual(expect.arrayContaining(["topics/detectors.md", "my notes/a b.md"]));
 
+    // ... and the page whose evidence had changed is still flagged, until someone rewrites it.
+    const driftIssues = lint.issues.filter((i: { category?: string }) => i.category === "source-drift");
+    expect(driftIssues).toEqual([expect.objectContaining({ page: "quarterly-numbers.md", message: expect.stringContaining("/references/raw/report.md.txt has changed") })]);
+    const hit = JSON.parse(await handleTool(second, "wiki_search", { query: "revenue summary" }) as string);
+    expect(hit.results[0].path).toBe("quarterly-numbers.md");
+    expect(hit.evidence.rationale).toMatch(/drift|changed/i);
+
     const out2 = dir("bundle2");
     const again = await admin(second, { action: "export", out: out2 });
     expect(again).toMatchObject({ ok: true, findings: [], links_unresolved: [], links_converted: 0 });
@@ -253,6 +260,13 @@ describe("exporting a workspace as an OKF v0.3 bundle", () => {
     for (const rel of tree(out).filter((f) => f !== "log.md")) {
       expect(readFileSync(join(out2, rel)).equals(readFileSync(join(out, rel))), rel).toBe(true);
     }
+
+    // Writing the page again is the re-check that settles the carried finding.
+    const page = read(second.config.wikiDir, "quarterly-numbers.md");
+    second.write("quarterly-numbers.md", page.replace("Revenue summary.", "Revenue summary, checked against the new report."));
+    expect(second.read("quarterly-numbers.md")!.frontmatter).not.toHaveProperty("x-agent-wiki-source-drift");
+    const relint = await admin(second, { action: "lint" });
+    expect(relint.issues.filter((i: { category?: string }) => i.category === "source-drift")).toEqual([]);
   });
 });
 

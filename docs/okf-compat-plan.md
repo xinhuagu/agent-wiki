@@ -1,6 +1,6 @@
 # OKF v0.3 Compatibility Plan
 
-Status: proposed. Nothing in this document is implemented yet.
+Status: in progress. Phase 0 is done; the other phases are not implemented yet.
 
 This plan makes `agent-wiki` able to read and write bundles of the
 **Open Knowledge Format (OKF) v0.3**, the specification published by Google

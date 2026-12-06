@@ -1,5 +1,12 @@
 # Open Knowledge Format
 
+> **Note (December 2026):** this document describes agent-wiki's own package
+> format, now called the **agent-wiki package profile**. It is not the Open
+> Knowledge Format specification published by Google Cloud and maintained at
+> [open-knowledge-format/open-knowledge-format](https://github.com/open-knowledge-format/open-knowledge-format).
+> For how agent-wiki relates to that specification, see
+> [`okf-compat-plan.md`](okf-compat-plan.md).
+
 This document defines the Open Knowledge Format direction for `agent-wiki`.
 
 The name intentionally borrows from the Open Knowledge Foundation's open knowledge principles, not from a Google product. Google Data Commons and recent LLM-Wiki research are important adjacent references, but `agent-wiki` should define its own Git-native package format for agent-maintained knowledge.

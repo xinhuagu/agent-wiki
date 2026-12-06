@@ -22,7 +22,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, or `reconcile`. `format-check` validates the portable OKF package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, or `reconcile`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -106,12 +106,16 @@ These tools were consolidated into other tools and are no longer part of the def
 | `code_trace_variable` / `code_impact` | `code_query` with `query_type` |
 | `knowledge_ingest_batch` / `knowledge_digest_write` | `knowledge_ingest` with `mode` |
 
-## Open Knowledge Format Checks
+## Package Profile Checks
 
-`wiki_admin` with `action: "format-check"` validates the portable OKF package
-contract. It checks `agent-wiki.yaml` at the package root, validates the
-manifest against OKF v0.1 rules, inventories raw/wiki/schema/index/evidence
+`wiki_admin` with `action: "format-check"` validates the agent-wiki package
+profile. It checks `agent-wiki.yaml` at the package root, validates the
+manifest against profile v0.1 rules, inventories raw/wiki/schema/index/evidence
 surfaces, and emits conformance findings.
+
+This is agent-wiki's own format (earlier called "OKF v0.1"; file and argument
+names still carry `okf`). It does not check conformance with the upstream Open
+Knowledge Format; see [`okf-compat-plan.md`](okf-compat-plan.md).
 
 ```bash
 agent-wiki call wiki_admin '{"action":"format-check"}'
@@ -119,8 +123,8 @@ agent-wiki call wiki_admin '{"action":"format-check"}'
 
 The response is a structured report with `ok`, `issues`, `manifestPath`,
 `packageRoot`, `checked`, `inventory`, and `conformance` fields. Missing or
-invalid manifests return `ok: false` with actionable issues; existing non-OKF
-workspaces still run normally.
+invalid manifests return `ok: false` with actionable issues; workspaces without
+a manifest still run normally.
 
 To persist the same package inventory/conformance report as a portable artifact:
 

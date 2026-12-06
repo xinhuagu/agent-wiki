@@ -445,7 +445,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "Wiki administration and maintenance. Select `action` to control behavior:\n" +
           "- `init`: Initialize a new knowledge base — creates wiki/, raw/, schemas/ directories and default templates.\n" +
           "- `config`: Show current workspace configuration: directories, lint settings, search settings, entity templates.\n" +
-          "- `format-check`: Validate the portable OKF package manifest (`agent-wiki.yaml`), package inventory, and conformance findings against OKF v0.1.\n" +
+          "- `format-check`: Validate the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings against package profile v0.1. This is agent-wiki's own format, not upstream Open Knowledge Format conformance.\n" +
           "- `rebuild`: Rebuild index.md, timeline.md, code knowledge graphs, and optionally the vector index (when search.hybrid is enabled). Set evidence_report=true to also regenerate the evidence report and persist it to wiki/evidence-report.md as part of the rebuild. Set okf_report=true to persist evidence/okf-report.json.\n" +
           "- `lint`: Run comprehensive health checks: contradictions, orphan pages, broken links, raw file integrity (SHA-256), synthesis page integrity. Set apply_fixes=true to auto-repair fixable issues.\n" +
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
@@ -480,7 +480,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             },
             okf_report: {
               type: "boolean",
-              description: "[rebuild] If true, regenerate the OKF package inventory/conformance report and persist it to evidence/okf-report.json. Default: false.",
+              description: "[rebuild] If true, regenerate the agent-wiki package inventory/conformance report and persist it to evidence/okf-report.json. Default: false.",
             },
             page_a: {
               type: "string",

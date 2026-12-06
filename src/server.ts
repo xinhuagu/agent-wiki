@@ -1037,12 +1037,12 @@ async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<
   }
   const rawResult = await wiki.rawRead(`parsed/${plugin.id}/${parsedArtifactStem(filePath)}.normalized.json`);
   if (!rawResult || rawResult.content === null) {
-    throw new Error(`Parsed normalized model not found for "${filePath}". Run code_parse on that source file first.`);
+    throw new Error(`${filePath} has not been parsed yet. Run code_parse on it first.`);
   }
   try {
     return JSON.parse(rawResult.content) as NormalizedCodeModel;
   } catch (err) {
-    throw new Error(`Failed to parse normalized model for "${filePath}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The parsed form of ${filePath} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on it again to rebuild it.`);
   }
 }
 
@@ -1063,7 +1063,7 @@ async function loadFieldLineageArtifact(wiki: Wiki, language: string): Promise<S
     // diagnostics so the rest of the codebase can trust the typed shape.
     return normalizeLoadedFieldLineage(JSON.parse(rawResult.content) as SerializedFieldLineage);
   } catch (err) {
-    throw new Error(`Failed to parse compiled field lineage for "${plugin.id}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The field lineage built for ${plugin.id.toUpperCase()} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on the program and copybook files again to rebuild it.`);
   }
 }
 
@@ -1101,7 +1101,9 @@ function resolveProcedure(
       `Procedure "${requested}" is ambiguous. Use procedure_kind to narrow it. Matches: ${matches.map((p) => `${p.kind}:${p.name}`).join(", ")}`
     );
   }
-  throw new Error(`Procedure not found in parsed model: ${requested}`);
+  const names = procedures.filter((p) => !kind || p.kind === kind).map((p) => p.name);
+  const shown = names.slice(0, 20).join(", ") + (names.length > 20 ? `, and ${names.length - 20} more` : "");
+  throw new Error(`No ${kind ?? "section or paragraph"} named "${requested}" in this program. ${names.length ? `It has: ${shown}.` : "It has none."}`);
 }
 
 function buildProcedureFlowResponse(
@@ -1667,14 +1669,14 @@ async function loadCompiledGraph(wiki: Wiki, language: string): Promise<Knowledg
   const rawResult = await wiki.rawRead(`parsed/${plugin.id}/knowledge-graph.json`);
   if (!rawResult || rawResult.content === null) {
     throw new Error(
-      `Compiled knowledge graph not found for "${plugin.id}". Run code_parse on one or more ${plugin.id.toUpperCase()} files, or run wiki_rebuild after parsing.`
+      `No code graph for ${plugin.id.toUpperCase()} yet: no ${plugin.id.toUpperCase()} file has been parsed. Run code_parse on one or more ${plugin.id.toUpperCase()} files first.`
     );
   }
   let parsed: SerializedGraph;
   try {
     parsed = JSON.parse(rawResult.content) as SerializedGraph;
   } catch (err) {
-    throw new Error(`Failed to parse compiled knowledge graph for "${plugin.id}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The code graph built for ${plugin.id.toUpperCase()} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on the files again to rebuild it.`);
   }
   return deserializeGraph(parsed);
 }
@@ -1787,7 +1789,7 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
   });
   if (exactMatches.length === 1) return exactMatches[0]!;
   if (exactMatches.length > 1) {
-    throw new Error(`Ambiguous node_id "${requested}" matched multiple nodes: ${exactMatches.map((n) => n.id).join(", ")}`);
+    throw new Error(`node_id "${requested}" names more than one thing: ${exactMatches.map((n) => n.id).join(", ")}. Pass kind, or one of these ids.`);
   }
 
   const labelMatches = Array.from(graph.nodes.values()).filter((node) => {
@@ -1797,7 +1799,7 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
   if (labelMatches.length === 1) return labelMatches[0]!;
   if (labelMatches.length > 1) {
     throw new Error(
-      `Logical name "${requested}" is ambiguous. Use a canonical node ID or pass kind. Matches: ${labelMatches.map((n) => n.id).join(", ")}`
+      `"${requested}" names more than one thing: ${labelMatches.map((n) => n.id).join(", ")}. Pass kind, or one of these ids as node_id.`
     );
   }
 
@@ -1807,7 +1809,7 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
     if (canonicalMatch) return canonicalMatch;
   }
 
-  throw new Error(`Node not found in compiled graph: ${requested}`);
+  throw new Error(`Nothing named "${requested}" in the code graph. Give a program, copybook, dataset, job or step as the source spells it (or its id, such as program:PAYROLL), and run code_parse on the file that defines it if it is new.`);
 }
 
 function summarizeEvidence(edge: GraphEdge): Record<string, unknown> {
@@ -2043,6 +2045,11 @@ function reconcileSide(page: WikiPage, excerpt: string): Record<string, unknown>
   };
 }
 
+/** The error for a page that is not there. */
+function pageNotFound(pagePath: string): string {
+  return `No page ${pagePath} in wiki/. Give the path relative to wiki/; wiki_search finds a page by what it is about.`;
+}
+
 /** How a set of contradictions came to be known, for a rationale. */
 function howFound(list: Array<{ kind?: string }>): string {
   const recorded = list.filter((c) => c.kind === "recorded").length;
@@ -2068,7 +2075,7 @@ function reconcilePages(
   };
   const load = (name: string): WikiPage => {
     const page = wiki.read(need(name));
-    if (!page) throw new Error(`wiki_admin reconcile: no such page "${args[name]}"`);
+    if (!page) throw new Error(`wiki_admin reconcile: no such page "${args[name]}". Give the path relative to wiki/, as the worklist or lint names it.`);
     return { ...page, path: page.path.replace(/\\/g, "/") };
   };
   const a = load("page_a");
@@ -2173,7 +2180,7 @@ function reconcilePages(
       : [];
     if (earlierPair.length !== 2 || earlierPair[0] !== pair[0] || earlierPair[1] !== pair[1]) {
       throw new Error(
-        `wiki_admin reconcile: ${resolutionPath} exists and does not belong to ${pair[0]} / ${pair[1]}; not overwriting it`,
+        `wiki_admin reconcile: ${resolutionPath}, where this decision would be written, already exists and is about other pages; it was left alone. Rename or move that page, then reconcile again.`,
       );
     }
     if (Array.isArray(earlier.frontmatter.decisions)) {
@@ -2381,7 +2388,7 @@ function readPagesContent(
   for (const pagePath of paths) {
     try {
       const page = wiki.read(pagePath);
-      if (!page) throw new Error(`Page not found: ${pagePath}`);
+      if (!page) throw new Error(pageNotFound(pagePath));
       const fullPath = join(wiki.config.wikiDir, page.path);
       const raw = readFileSync(fullPath, "utf-8");
 
@@ -2622,7 +2629,7 @@ export async function handleTool(
         offset: args.offset as number | undefined,
         limit: args.limit as number | undefined,
       });
-      if (!result) throw new Error(`Raw file not found: ${args.filename}`);
+      if (!result) throw new Error(`raw/${String(args.filename).replace(/^raw\//, "")} does not exist. Give the name relative to raw/, as raw_ingest returned it or a page's sources name it.`);
       // Round-trippable file read: strong + deterministic across every shape
       // (text, paginated text, binary metadata, image with content block).
       const evidence = strongDeterministic(
@@ -2740,13 +2747,13 @@ export async function handleTool(
       // ── Single-page read (original behaviour) ───────────────
       if (!args.page) throw new Error("wiki_read requires 'page' or 'pages'");
       const page = wiki.read(args.page as string);
-      if (!page) throw new Error(`Page not found: ${args.page}`);
+      if (!page) throw new Error(pageNotFound(String(args.page)));
       const fullPath = join(wiki.config.wikiDir, page.path);
       let raw: string;
       try {
         raw = readFileSync(fullPath, "utf-8");
       } catch {
-        throw new Error(`Page not found: ${args.page}`);
+        throw new Error(pageNotFound(String(args.page)));
       }
 
       // ── Section-based read ──────────────────────────────────
@@ -3100,7 +3107,7 @@ export async function handleTool(
       if (total > MAX_LINT_CONTRADICTIONS_LISTED) {
         let kept = 0;
         const issues = report.issues.filter((i) =>
-          i.category !== "contradiction" || !i.message.startsWith("Contradiction with ") || kept++ < MAX_LINT_CONTRADICTIONS_LISTED);
+          i.category !== "contradiction" || i.otherPage === undefined || kept++ < MAX_LINT_CONTRADICTIONS_LISTED);
         return JSON.stringify({
           ...report,
           issues,
@@ -3364,7 +3371,7 @@ export async function handleTool(
       }
       const rawResult = await wiki.rawRead(filePath);
       if (!rawResult || rawResult.content === null) {
-        throw new Error(`Cannot read raw/${filePath}`);
+        throw new Error(`raw/${filePath} does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/.`);
       }
 
       // All dispatch goes through the plugin interface
@@ -3504,7 +3511,7 @@ export async function handleTool(
       }
       const rawResult = await wiki.rawRead(filePath);
       if (!rawResult || rawResult.content === null) {
-        throw new Error(`Cannot read raw/${filePath}`);
+        throw new Error(`raw/${filePath} does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/.`);
       }
       const ast = plugin.parse(rawResult.content, filePath);
       const refs = plugin.traceVariable(ast, varName);
@@ -3703,9 +3710,9 @@ export async function handleTool(
       );
       if (!allowed) {
         throw new Error(
-          `source_path "${args.source_path}" is outside allowed directories. ` +
-          `Allowed: [${wiki.config.allowedSourceDirs.join(", ")}]. ` +
-          `Configure security.allowed_source_dirs in .agent-wiki.yaml to widen access.`
+          `source_path "${args.source_path}" is outside the folders files may be copied from ` +
+          `(${wiki.config.allowedSourceDirs.join(", ")}). Copy the files into one of them, ` +
+          `or add their folder to security.allowed_source_dirs in .agent-wiki.yaml.`
         );
       }
 

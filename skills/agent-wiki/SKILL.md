@@ -48,6 +48,13 @@ ls .agent-wiki.yaml 2>/dev/null || echo "not found"
 
 If not in CWD, use `-w /path/to/config/root` on every call.
 
+## If the server lists only six tools
+
+A server set to `tools: core` lists `raw_ingest`, `raw_read`, `wiki_read`, `wiki_write`,
+`wiki_search` and `wiki_admin` (actions `worklist`, `status`, `lint`, `verify`,
+`reconcile`, `dispute`), and refuses the rest. Work from
+`skills/agent-wiki/references/core-tools.md` then: it covers everything those six do.
+
 ## Available Tools (18)
 
 ### RAW LAYER — Immutable Source Documents

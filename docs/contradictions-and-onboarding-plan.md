@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0 to A4, B1, B2 and B5 below are done; A0 was not part of the original plan.
+Status: proposed. A0 to A4, B1 to B3 and B5 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -356,7 +356,7 @@ pages come from the evidence report's source coverage, raw files from
 a newer version of a cited file is listed as the reason to rewrite that page,
 not as something to ingest.
 
-**B3. A short tool list for agents.** *Medium.*
+**B3. A short tool list for agents.** *Medium.* Done.
 
 A setting, `tools: core`, under which the server lists six tools: `raw_ingest`,
 `raw_read`, `wiki_read`, `wiki_write`, `wiki_search`, and `wiki_admin` with
@@ -369,6 +369,16 @@ are untouched; only what is listed changes.
 Done when a server started with `tools: core` lists six tools, a call to a tool
 outside the list is refused with a message that names the setting, and the
 skill documentation has a version for the core set.
+
+As built (tested in `src/tool-set.test.ts` through a real MCP client): `tools:
+core` in `.agent-wiki.yaml`, or `AGENT_WIKI_TOOLS=core` in the server's
+environment, which an MCP client configuration can set without touching the
+file. Under it `wiki_admin` lists only the six actions' lines of its
+description and their parameters. A call to anything else, legacy tool names
+and `batch` included, is refused before it reaches a handler. The `agent-wiki`
+CLI is not limited: the setting is about what an agent is offered. The skill's
+core version is `skills/agent-wiki/references/core-tools.md`, and a test keeps
+its tool and action list equal to the server's.
 
 **B4. Messages that say what to do.** *Medium.*
 

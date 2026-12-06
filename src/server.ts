@@ -31,7 +31,7 @@ import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from 
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
+import { Wiki, type ToolSet, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
@@ -64,8 +64,131 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
 
   // ── List Tools ──────────────────────────────────────────────
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
+  const listed = listedTools(wiki.config.tools);
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed }));
+
+  // ── Call Tool (with concurrency control) ────────────────────
+
+  const queue = new RequestQueue();
+
+  // Tools that mutate state — serialized through the write queue
+  const WRITE_TOOLS = new Set([
+    // Consolidated public tools
+    "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
+    "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
+    "knowledge_ingest", // batch/digest_write both mutate state
+    // Public tools retained from the original surface (write classification unchanged)
+    "wiki_write", "wiki_delete",
+    // Legacy aliases (not in public surface but remain functional for backward compatibility)
+    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira",
+    "wiki_init", "wiki_rebuild",
+    "wiki_lint", // writes .lint-cache.json + log.md
+    "code_parse", // writes parsed artifacts under raw/parsed/
+    "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
+    "knowledge_digest_write", // writes to wiki/
+  ]);
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args = {} } = request.params;
+    const params = args as Record<string, unknown>;
+
+    // batch: route dynamically — write queue only if any op mutates state
+    let isWrite: boolean;
+    if (name === "batch") {
+      const ops = params.operations;
+      // Malformed args → route through read queue; handleTool will return validation error
+      isWrite = Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
+    } else {
+      isWrite = WRITE_TOOLS.has(name);
+    }
+
+    const refused = notListed(wiki.config.tools, name, params);
+    if (refused) return { content: [{ type: "text" as const, text: `Error: ${refused}` }], isError: true };
+
+    const run = async () => {
+      try {
+        const result = await handleTool(wiki, name, params);
+        if (typeof result === "string") {
+          return { content: [{ type: "text" as const, text: result }] };
+        }
+        return { content: result };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          content: [{ type: "text" as const, text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    };
+
+    return isWrite ? queue.write(run) : queue.read(run);
+  });
+
+  return server;
+}
+
+// ── Tool list ─────────────────────────────────────────────────
+
+/** The tools `tools: core` lists (plan B3): enough to put material in, ask a question
+ *  and see what is due. The handlers are the same; only what is listed changes. */
+export const CORE_TOOLS: readonly string[] = ["raw_ingest", "raw_read", "wiki_read", "wiki_write", "wiki_search", "wiki_admin"];
+/** The wiki_admin actions `tools: core` offers. */
+export const CORE_ADMIN_ACTIONS: readonly string[] = ["worklist", "status", "lint", "verify", "reconcile", "dispute"];
+
+const CORE_SETTING = "tools: core in .agent-wiki.yaml, or AGENT_WIKI_TOOLS=core";
+
+/** The tools a server lists under a tool set. Under `core`, wiki_admin shows only its core
+ *  actions and their parameters. */
+export function listedTools(set: ToolSet): ToolDefinition[] {
+  const all = toolDefinitions();
+  if (set !== "core") return all;
+  return all.filter((t) => CORE_TOOLS.includes(t.name)).map((t) => (t.name === "wiki_admin" ? coreAdmin(t) : t));
+}
+
+/** wiki_admin as `tools: core` lists it: the description lines and parameters of the core
+ *  actions only. A parameter belongs to the actions its description names in brackets. */
+function coreAdmin(tool: ToolDefinition): ToolDefinition {
+  const [intro, ...lines] = tool.description.split("\n");
+  const description = [intro, ...lines.filter((l) => CORE_ADMIN_ACTIONS.includes(/^- `([^`]+)`/.exec(l)?.[1] ?? ""))].join("\n");
+  const properties: ToolDefinition["inputSchema"]["properties"] = {};
+  for (const [key, prop] of Object.entries(tool.inputSchema.properties)) {
+    if (key === "action") {
+      properties[key] = { ...prop, enum: [...CORE_ADMIN_ACTIONS] };
+      continue;
+    }
+    const actions = [...(prop.description ?? "").matchAll(/\[([a-z, -]+)\]/g)].flatMap((m) => m[1]!.split(",").map((a) => a.trim()));
+    if (actions.some((a) => CORE_ADMIN_ACTIONS.includes(a))) properties[key] = prop;
+  }
+  return { ...tool, description, inputSchema: { ...tool.inputSchema, properties } };
+}
+
+/**
+ * Why a call is refused under the tool set, or null when it is allowed: under `core`, a
+ * tool or a wiki_admin action that is not listed. The message names the setting, so whoever
+ * reads it knows where the limit comes from.
+ */
+export function notListed(set: ToolSet, name: string, args: Record<string, unknown>): string | null {
+  if (set !== "core") return null;
+  if (!CORE_TOOLS.includes(name)) {
+    return `${name} is not available on this server: it lists the core tools only (${CORE_SETTING}). ` +
+      `Use ${CORE_TOOLS.join(", ")}, or set tools: all to list every tool.`;
+  }
+  if (name === "wiki_admin" && typeof args.action === "string" && !CORE_ADMIN_ACTIONS.includes(args.action)) {
+    return `wiki_admin action "${args.action}" is not available on this server: it lists the core actions only (${CORE_SETTING}). ` +
+      `Use ${CORE_ADMIN_ACTIONS.join(", ")}, or set tools: all for every action.`;
+  }
+  return null;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: { type: "object"; properties: Record<string, { description?: string; enum?: string[] } & Record<string, unknown>>; required?: string[] };
+}
+
+/** Every tool the server offers, as `tools: all` lists them. */
+export function toolDefinitions(): ToolDefinition[] {
+  return [
       // ═══════════════════════════════════════════════════════
       //  RAW LAYER — Immutable source documents
       // ═══════════════════════════════════════════════════════
@@ -471,7 +594,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `lint`: Run comprehensive health checks: contradictions, orphan pages, broken links, raw file integrity (SHA-256), synthesis page integrity. Set apply_fixes=true to auto-repair fixable issues.\n" +
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
           "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
-          "- `dispute`: Record that two pages disagree when lint does not see it (\"supports batch mode\" against \"does not support batch mode\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
+          "- `dispute`: Record that two pages disagree when lint does not see it (\"keeps its index in Postgres\" against \"keeps its index in S3\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
           "- `worklist`: What needs attention, most urgent first: pages to rewrite because a cited source changed, pairs of pages to reconcile, reviews that lapsed, raw files no page cites. Each item says why and what to do. Filter with `kind`, cap with `limit`.\n" +
           "- `status`: The state of the workspace in one answer: pages and how many cite sources, raw files and how many are cited, what is due by kind, when lint last ran, the version. Start here in an unfamiliar workspace.\n" +
           "- `verify`: Record that `by` (an OKF actor such as human:ana) checked `page` against its sources.\n" +
@@ -831,64 +954,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
         },
       },
       // code_trace_variable, code_impact folded into code_query
-    ],
-  }));
-
-  // ── Call Tool (with concurrency control) ────────────────────
-
-  const queue = new RequestQueue();
-
-  // Tools that mutate state — serialized through the write queue
-  const WRITE_TOOLS = new Set([
-    // Consolidated public tools
-    "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
-    "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
-    "knowledge_ingest", // batch/digest_write both mutate state
-    // Public tools retained from the original surface (write classification unchanged)
-    "wiki_write", "wiki_delete",
-    // Legacy aliases (not in public surface but remain functional for backward compatibility)
-    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira",
-    "wiki_init", "wiki_rebuild",
-    "wiki_lint", // writes .lint-cache.json + log.md
-    "code_parse", // writes parsed artifacts under raw/parsed/
-    "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
-    "knowledge_digest_write", // writes to wiki/
-  ]);
-
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args = {} } = request.params;
-    const params = args as Record<string, unknown>;
-
-    // batch: route dynamically — write queue only if any op mutates state
-    let isWrite: boolean;
-    if (name === "batch") {
-      const ops = params.operations;
-      // Malformed args → route through read queue; handleTool will return validation error
-      isWrite = Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
-    } else {
-      isWrite = WRITE_TOOLS.has(name);
-    }
-
-    const run = async () => {
-      try {
-        const result = await handleTool(wiki, name, params);
-        if (typeof result === "string") {
-          return { content: [{ type: "text" as const, text: result }] };
-        }
-        return { content: result };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return {
-          content: [{ type: "text" as const, text: `Error: ${msg}` }],
-          isError: true,
-        };
-      }
-    };
-
-    return isWrite ? queue.write(run) : queue.read(run);
-  });
-
-  return server;
+  ];
 }
 
 export type ContentBlock =

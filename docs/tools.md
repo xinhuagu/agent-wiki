@@ -14,6 +14,8 @@ agent-wiki exposes 15 public tools through the Model Context Protocol. Five of t
 
 To see these on real content first, run `agent-wiki init demo --demo` and follow the [README](../README.md#try-it).
 
+**Only these.** With `tools: core` in `.agent-wiki.yaml` (or `AGENT_WIKI_TOOLS=core` in the server's environment), the MCP server lists these five and `wiki_read`, and `wiki_admin` with six actions: `worklist`, `status`, `lint`, `verify`, `reconcile` and `dispute`. Fewer tools in the list means fewer wrong choices and a shorter prompt for the agent. A call to anything else is refused with a message that names the setting. The default, `tools: all`, lists everything below, and the `agent-wiki` CLI is never limited.
+
 ## Raw Layer — Immutable Sources
 
 | Tool | Description |

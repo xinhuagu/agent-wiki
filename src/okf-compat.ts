@@ -94,7 +94,7 @@ export function withNativeKeys(fm: Record<string, unknown>): Record<string, unkn
     const derived = asList(fm.sources)
       .filter((e): e is Record<string, unknown> => !!e && typeof e === "object" && !Array.isArray(e))
       .filter((e) => e["x-agent-wiki-relation"] === "derived_from" && typeof e.resource === "string")
-      .map((e) => (e.resource as string).replace(/^\/+/, ""));
+      .map((e) => resolveBundlePath(e.resource as string, "") ?? (e.resource as string).replace(/^\/+/, ""));
     if (derived.length > 0) set("derived_from", derived);
   }
   return out;

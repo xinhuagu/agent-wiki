@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll, beforeEach } from "vitest";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, symlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import yaml from "js-yaml";
@@ -320,6 +320,26 @@ describe("export: edge cases and refusals", () => {
     expect(danglingReferences(out)).toEqual([]);
   });
 
+  it("encodes generated paths, so a name with #, ?, % or a space still names its file", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    wiki.rawAdd("report#1 final%20v2.pdf", { content: "odd name" });
+    wiki.write("my notes/a b.md", "---\ntitle: AB\ntype: note\nsources: [\"raw/report#1 final%20v2.pdf\"]\n---\nText.");
+    wiki.write("sum.md", "---\ntitle: Sum\ntype: synthesis\nsynthesis: true\nderived_from: [\"my notes/a b.md\"]\n---\nSee [[a b]].");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r).toMatchObject({ ok: true, findings: [] });
+    expect(read(out, "references/raw/report#1 final%20v2.pdf")).toBe("odd name"); // the file keeps its name
+    const resource = (fmOf(out, "my notes/a b.md").sources as Array<Record<string, string>>)[0]!.resource;
+    expect(resource).toBe("/references/raw/report%231%20final%2520v2.pdf");
+    expect(resolveBundlePath(resource, "my notes/a b.md")).toBe("references/raw/report#1 final%20v2.pdf");
+    expect(fmOf(out, "sum.md").sources).toEqual([{ resource: "/my%20notes/a%20b.md", "x-agent-wiki-relation": "derived_from" }]);
+    expect(danglingReferences(out)).toEqual([]);
+
+    const second = Wiki.init(dir("ws2"));
+    expect((await admin(second, { action: "import", path: out })).ok).toBe(true);
+    expect(second.read("sum.md")!.derivedFrom).toEqual(["my notes/a b.md"]);
+  });
+
   it("keeps a resource that is already an OKF mapping, which resolves from its own page", async () => {
     const wiki = Wiki.init(dir("ws"));
     mkdirSync(join(wiki.config.wikiDir, "topics"), { recursive: true });
@@ -360,6 +380,14 @@ describe("export: edge cases and refusals", () => {
 
     expect((await admin(wiki, { action: "export", out: join(wiki.config.wikiDir, "out") })).refused).toContain("inside the workspace");
     expect((await admin(wiki, { action: "export", out: dirname(wiki.config.wikiDir) })).refused).toBeDefined();
+    // a symbolic link on the way to the workspace does not hide it
+    const alias = dir("alias");
+    symlinkSync(wiki.config.workspace, alias);
+    const viaLink = await admin(wiki, { action: "export", out: join(alias, "wiki"), overwrite: true });
+    expect(viaLink.refused).toContain("inside the workspace");
+    expect(existsSync(join(wiki.config.wikiDir, "a.md"))).toBe(true);
+    expect((await admin(wiki, { action: "export", out: join(alias, "wiki", "new", "deep") })).refused).toContain("inside the workspace");
+
     await expect(admin(wiki, { action: "export" })).rejects.toThrow(/"out" is required/);
     await expect(admin(wiki, { action: "export", out: dir("x"), format: "notion" })).rejects.toThrow(/unknown format "notion"/);
 

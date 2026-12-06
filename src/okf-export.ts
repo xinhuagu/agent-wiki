@@ -21,6 +21,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -130,6 +131,27 @@ function walk(dir: string, rel = ""): { files: string[]; skipped: Array<{ path: 
   return { files, skipped };
 }
 
+/** The real path of `p`: links resolved for the part that exists, the rest appended. */
+function canonical(p: string): string {
+  let existing = resolve(p);
+  const rest: string[] = [];
+  while (!existsSync(existing)) {
+    const parent = dirname(existing);
+    if (parent === existing) break;
+    rest.unshift(existing.slice(parent.length).replace(/^[\\/]+/, ""));
+    existing = parent;
+  }
+  try {
+    existing = realpathSync(existing);
+  } catch { /* keep the lexical path */ }
+  return rest.length > 0 ? join(existing, ...rest) : existing;
+}
+
+/** A path from the bundle root as a `resource` or path value: leading slash, segments encoded (§6.2). */
+function bundlePath(rel: string): string {
+  return `/${linkDestination(rel)}`;
+}
+
 /** A path as a Markdown link destination: no characters that end or confuse the link. */
 function linkDestination(path: string): string {
   return path
@@ -177,9 +199,11 @@ function sameValue(a: unknown, b: unknown): boolean {
  * refreshed first so the bundle carries the current state.
  */
 export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptions = {}): OkfExportReport {
-  const out = resolve(outDir);
-  const wikiDir = resolve(wiki.config.wikiDir);
-  const rawDir = resolve(wiki.config.rawDir);
+  // Real paths, so that a symbolic link on the way cannot hide that the output directory
+  // is the workspace (clearing an earlier export would then delete the wiki itself).
+  const out = canonical(outDir);
+  const wikiDir = canonical(wiki.config.wikiDir);
+  const rawDir = canonical(wiki.config.rawDir);
   const generatedBy = opts.generatedBy ?? `agent-wiki/${VERSION}`;
 
   const report: OkfExportReport = {
@@ -329,7 +353,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     const clean = posix.normalize(rawRel.replace(/\\/g, "/")).replace(/^\/+/, "");
     const dest = rawBundlePath(rawDir, clean);
     rawNeeded.set(clean, dest);
-    return `/${dest}`;
+    return bundlePath(dest);
   };
   /** A cited location as an OKF `resource`: a URL, or a path from the bundle root. */
   /**
@@ -348,8 +372,8 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
       // An explicit raw/ prefix names the raw layer even when the file is gone (reported).
       if (inRaw || norm.startsWith("raw/")) return needRaw(rawRel);
     }
-    if (pagePaths.has(norm)) return `/${norm}`;
-    if (pagePaths.has(`${norm}.md`)) return `/${norm}.md`;
+    if (pagePaths.has(norm)) return bundlePath(norm);
+    if (pagePaths.has(`${norm}.md`)) return bundlePath(`${norm}.md`);
     return s;
   };
 
@@ -372,7 +396,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
           // Already an OKF entry: its resource resolves from this page (§6.2) and is kept.
           entries.push(entry);
           const inBundle = resolveBundlePath((entry as Record<string, unknown>).resource as string, page.rel);
-          seen.add(inBundle === null ? String((entry as Record<string, unknown>).resource) : `/${inBundle}`);
+          seen.add(inBundle === null ? String((entry as Record<string, unknown>).resource) : bundlePath(inBundle));
         } else {
           entries.push(entry);
         }
@@ -380,7 +404,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
       for (const d of listOf(src.derived_from)) {
         if (typeof d !== "string" || d.trim() === "") continue;
         const norm = d.trim().replace(/\\/g, "/").replace(/^\/+/, "");
-        const resource = `/${resolveWikilink(norm) ?? (norm.toLowerCase().endsWith(".md") ? norm : `${norm}.md`)}`;
+        const resource = bundlePath(resolveWikilink(norm) ?? (norm.toLowerCase().endsWith(".md") ? norm : `${norm}.md`));
         if (seen.has(resource)) continue;
         seen.add(resource);
         entries.push({ resource, "x-agent-wiki-relation": "derived_from" });
@@ -411,7 +435,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     if (staleAfterDays !== null && updated && isBlank(src.stale_after)) {
       outFm.stale_after = new Date(Date.parse(updated) + staleAfterDays * 86_400_000).toISOString().replace(/\.000Z$/, "Z");
     }
-    const disputedBy = [...new Set((disputes[page.rel] ?? []).map((d) => `/${d.page.replace(/\\/g, "/")}`))].sort();
+    const disputedBy = [...new Set((disputes[page.rel] ?? []).map((d) => bundlePath(d.page.replace(/\\/g, "/"))))].sort();
     if (disputedBy.length > 0) outFm["x-agent-wiki-disputed-by"] = disputedBy;
     const drifted = drift[page.rel] ?? [];
     if (drifted.length > 0) {

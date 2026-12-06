@@ -260,6 +260,26 @@ export function downgradeForSourceDrift(
   };
 }
 
+/**
+ * Downgrade a search envelope when a page it cites says of itself that it is not current
+ * knowledge: `status` other than stable, or a `stale_after` that has passed or cannot be
+ * read (OKF §5.4, §5.5). `strong` becomes `weak`. Returns the same envelope object when
+ * no cited page raises a concern, and leaves an abstaining envelope alone.
+ */
+export function downgradeForLifecycle(
+  envelope: EvidenceEnvelope,
+  pages: Array<{ page: string; concerns: string[] }>,
+): EvidenceEnvelope {
+  const flagged = pages.filter((p) => p.concerns.length > 0);
+  if (flagged.length === 0 || envelope.abstain) return envelope;
+  const notes = flagged.map((p) => `wiki/${p.page} ${p.concerns.join(" and ")}`);
+  return {
+    ...envelope,
+    confidence: envelope.confidence === "strong" ? "weak" : envelope.confidence,
+    rationale: `${envelope.rationale} Lifecycle: ${notes.join("; ")}.`,
+  };
+}
+
 function stepDown(c: EvidenceConfidence): EvidenceConfidence {
   if (c === "strong") return "weak";
   if (c === "weak") return "absent";

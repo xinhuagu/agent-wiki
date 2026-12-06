@@ -72,6 +72,17 @@ export interface SearchResult {
   snippet: string;
   /** The ## heading of the section containing the best match, if any. */
   section?: string;
+  /**
+   * OKF trust and lifecycle read from the page's frontmatter, on the top results only and
+   * only when the page carries any of these fields.
+   */
+  okf?: {
+    trust_tier?: "unverified" | "machine-confirmed" | "human-reviewed";
+    status?: string;
+    superseded_by?: string;
+    stale_after?: string;
+    stale?: boolean;
+  };
 }
 
 type FieldName = "title" | "tags" | "slug" | "frontmatter" | "body";

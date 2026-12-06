@@ -1,0 +1,161 @@
+import { describe, it, expect } from "vitest";
+import {
+  extractLinks,
+  lifecycleConcerns,
+  okfLifecycle,
+  okfTrustTier,
+  parseOkfTimestamp,
+  readSources,
+  readTags,
+  resolveBundlePath,
+} from "./okf-compat.js";
+
+describe("readSources", () => {
+  it("reads agent-wiki strings and OKF mappings alike", () => {
+    expect(readSources(["raw/report.md", "https://example.com/a"])).toEqual(["raw/report.md", "https://example.com/a"]);
+    expect(readSources([
+      { id: "ga4", resource: "https://example.com/schema", title: "Schema", usage_count: 5000 },
+      { resource: "/tables/customers.md" },
+      "raw/notes.md",
+    ])).toEqual(["https://example.com/schema", "/tables/customers.md", "raw/notes.md"]);
+  });
+  it("ignores an entry without resource, and treats empty values as absent", () => {
+    expect(readSources([{ id: "x", title: "no resource" }, { resource: "  " }, null, ""])).toEqual([]);
+    expect(readSources(null)).toEqual([]);
+    expect(readSources(undefined)).toEqual([]);
+    expect(readSources("")).toEqual([]);
+    expect(readSources([])).toEqual([]);
+  });
+  it("accepts one item without the list dash", () => {
+    expect(readSources({ resource: "https://example.com/one" })).toEqual(["https://example.com/one"]);
+    expect(readSources("raw/one.md")).toEqual(["raw/one.md"]);
+  });
+});
+
+describe("readTags", () => {
+  it("keeps a scalar as one tag and does not split at commas", () => {
+    expect(readTags("finance, retail")).toEqual(["finance, retail"]);
+    expect(readTags(["a", 2, null, ""])).toEqual(["a", "2"]);
+    expect(readTags(null)).toEqual([]);
+  });
+});
+
+describe("resolveBundlePath", () => {
+  it("resolves a leading slash from the root and anything else from the file's directory", () => {
+    expect(resolveBundlePath("/tables/customers.md", "metrics/gm.md")).toBe("tables/customers.md");
+    expect(resolveBundlePath("./other.md", "metrics/gm.md")).toBe("metrics/other.md");
+    expect(resolveBundlePath("../tables/orders.md", "metrics/gm.md")).toBe("tables/orders.md");
+    expect(resolveBundlePath("other.md", "gm.md")).toBe("other.md");
+  });
+  it("drops fragments and queries and decodes percent-encoding", () => {
+    expect(resolveBundlePath("my%20concept.md#schema", "a.md")).toBe("my concept.md");
+    expect(resolveBundlePath("b.md?x=1", "a.md")).toBe("b.md");
+    expect(resolveBundlePath("#top", "a.md")).toBeNull();
+  });
+  it("returns null for URLs and for targets that leave the root", () => {
+    expect(resolveBundlePath("https://example.com/x.md", "a.md")).toBeNull();
+    expect(resolveBundlePath("mailto:a@example.com", "a.md")).toBeNull();
+    expect(resolveBundlePath("//cdn.example.com/x.md", "a.md")).toBeNull();
+    expect(resolveBundlePath("../outside.md", "a.md")).toBeNull();
+    expect(resolveBundlePath("/../outside.md", "a.md")).toBeNull();
+    expect(resolveBundlePath("", "a.md")).toBeNull();
+  });
+});
+
+describe("extractLinks", () => {
+  it("returns wikilinks as written and Markdown links resolved, once each, in order", () => {
+    const body = [
+      "See [[alpha]] and [[topic/beta|Beta]].",
+      "Join on the [customers table](/tables/customers.md#schema) and [its sibling](./orders.md).",
+      "Again [[alpha]] and [customers](/tables/customers.md).",
+    ].join("\n");
+    expect(extractLinks(body, "tables/overview.md")).toEqual(["alpha", "topic/beta", "tables/customers", "tables/orders"]);
+  });
+  it("counts reference-style links", () => {
+    const body = "See [the metric][gm] and [gm][].\n\n[gm]: ../metrics/gross-margin.md \"Gross margin\"\n";
+    expect(extractLinks(body, "tables/a.md")).toEqual(["metrics/gross-margin"]);
+  });
+  it("ignores URLs, images, assets, directories and links inside code", () => {
+    const body = [
+      "[site](https://example.com/page.md) ![diagram](./diagram.md) [chart](viz.html) [dir](tables/)",
+      "`[inline](./code.md)`",
+      "```",
+      "[fenced](./fenced.md)",
+      "```",
+      "[real](./real.md)",
+    ].join("\n");
+    expect(extractLinks(body, "a.md")).toEqual(["real"]);
+  });
+  it("does not read the inside of a wikilink as a Markdown link", () => {
+    expect(extractLinks("[[a|label]](x.md) and [b](b.md)", "p.md")).toEqual(["a", "b"]);
+  });
+});
+
+describe("parseOkfTimestamp", () => {
+  it("accepts a date-time with an offset and a date only", () => {
+    expect(parseOkfTimestamp("2026-06-30T14:00:00Z")).toBe(Date.UTC(2026, 5, 30, 14));
+    expect(parseOkfTimestamp("2026-06-30T16:00:00+02:00")).toBe(Date.UTC(2026, 5, 30, 14));
+    expect(parseOkfTimestamp("2026-06-30")).toBe(Date.UTC(2026, 5, 30));
+    expect(parseOkfTimestamp(new Date(Date.UTC(2026, 5, 30)))).toBe(Date.UTC(2026, 5, 30));
+  });
+  it("rejects a date-time without an offset and anything else", () => {
+    expect(parseOkfTimestamp("2026-06-30T14:00:00")).toBeNull();
+    expect(parseOkfTimestamp("next quarter")).toBeNull();
+    expect(parseOkfTimestamp(20260630)).toBeNull();
+    expect(parseOkfTimestamp(null)).toBeNull();
+  });
+});
+
+describe("okfTrustTier", () => {
+  const generated = { by: "reference_agent/gemini-2.5-pro", at: "2026-06-20T00:00:00Z" };
+  it("is undefined for a page that carries no trust fields", () => {
+    expect(okfTrustTier({ title: "native page", sources: ["raw/a.md"] })).toBeUndefined();
+  });
+  it("is unverified when generated but never verified", () => {
+    expect(okfTrustTier({ generated })).toBe("unverified");
+  });
+  it("counts only verifications at or after generated.at", () => {
+    expect(okfTrustTier({ generated, verified: [{ by: "human:ana", at: "2026-06-19T00:00:00Z" }] })).toBe("unverified");
+    expect(okfTrustTier({ generated, verified: [{ by: "human:ana", at: "2026-06-20T00:00:00Z" }] })).toBe("human-reviewed");
+    expect(okfTrustTier({
+      generated,
+      verified: [{ by: "human:ana", at: "2026-06-01T00:00:00Z" }, { by: "process:nightly", at: "2026-06-25T02:00:00Z" }],
+    })).toBe("machine-confirmed");
+  });
+  it("gives the human tier only to human: actors", () => {
+    expect(okfTrustTier({ generated, verified: [{ by: "team:finance", at: "2026-06-25T00:00:00Z" }] })).toBe("machine-confirmed");
+    expect(okfTrustTier({ generated, verified: [{ by: "auditbot/1.2", at: "2026-06-25T00:00:00Z" }] })).toBe("machine-confirmed");
+  });
+  it("treats all events as current when generated is absent, accepts a bare mapping, skips incomplete events", () => {
+    expect(okfTrustTier({ verified: { by: "human:ana", at: "2020-01-01" } })).toBe("human-reviewed");
+    expect(okfTrustTier({ generated, verified: [{ by: "human:ana" }, { at: "2026-06-25T00:00:00Z" }] })).toBe("unverified");
+  });
+});
+
+describe("okfLifecycle", () => {
+  const now = Date.UTC(2026, 11, 6);
+  it("a page with no lifecycle fields is current and makes no staleness statement", () => {
+    const lc = okfLifecycle({ title: "x" }, "a.md", now);
+    expect(lc).toEqual({ current: true, staleness: "unset" });
+    expect(lifecycleConcerns(lc)).toEqual([]);
+  });
+  it("deprecated follows superseded_by; draft and unknown values are not current", () => {
+    const dep = okfLifecycle({ status: "deprecated", superseded_by: "/metrics/gross-margin.md" }, "metrics/old.md", now);
+    expect(dep).toMatchObject({ status: "deprecated", current: false, supersededBy: "metrics/gross-margin.md" });
+    expect(lifecycleConcerns(dep)).toEqual(["is deprecated, superseded by wiki/metrics/gross-margin.md"]);
+    expect(okfLifecycle({ status: "draft" }, "a.md", now).current).toBe(false);
+    expect(okfLifecycle({ status: "archived" }, "a.md", now)).toMatchObject({ status: "archived", current: false });
+    expect(okfLifecycle({ status: "stable" }, "a.md", now).current).toBe(true);
+    // superseded_by means something only on a deprecated page
+    expect(okfLifecycle({ status: "stable", superseded_by: "/b.md" }, "a.md", now).supersededBy).toBeUndefined();
+  });
+  it("is stale on or after stale_after, and never fresh when the value cannot be read", () => {
+    expect(okfLifecycle({ stale_after: "2026-12-06T00:00:00Z" }, "a.md", now).staleness).toBe("stale");
+    expect(okfLifecycle({ stale_after: "2026-12-07" }, "a.md", now).staleness).toBe("fresh");
+    const bad = okfLifecycle({ stale_after: "soon" }, "a.md", now);
+    expect(bad.staleness).toBe("malformed");
+    expect(lifecycleConcerns(bad)[0]).toContain("not treated as fresh");
+    expect(okfLifecycle({ stale_after: null }, "a.md", now).staleness).toBe("unset");
+    expect(okfLifecycle({ stale_after: "" }, "a.md", now).staleness).toBe("unset");
+  });
+});

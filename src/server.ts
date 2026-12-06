@@ -16,7 +16,9 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { buildSearchEnvelope, downgradeForContradictions, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
+import { buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
+import { lifecycleConcerns, okfLifecycle, okfTrustTier } from "./okf-compat.js";
+import type { SearchResult } from "./search.js";
 import { rotateEventLog, summarizeLastWeek } from "./evidence-write-log.js";
 import { appendSearchEvent, rotateSearchLog } from "./evidence-search-log.js";
 import { runEvidenceReport } from "./evidence-report.js";
@@ -1765,18 +1767,37 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
 
 /** Internal options — not exposed to MCP callers. */
 /**
- * Flag a search envelope when a page it cites is in an open contradiction, or was written
- * against a raw source that has since moved on. Both checks read an index that lint and
- * rebuild persisted: one stat each, no detection, no page or raw reads.
+ * Flag a search envelope when a page it cites is in an open contradiction, was written
+ * against a raw source that has since moved on, or says of itself that it is not current.
+ * The first two read an index that lint and rebuild persisted: one stat each, no
+ * detection. The third reads the frontmatter of the cited pages (at most three) and also
+ * puts their OKF trust tier and lifecycle on the result, where the page states any.
  */
 function withIndexDowngrades(
   wiki: Wiki,
-  results: Array<{ path: string }>,
+  results: SearchResult[],
   envelope: EvidenceEnvelope,
 ): EvidenceEnvelope {
   if (envelope.abstain || results.length === 0) return envelope;
   const cited = results.slice(0, PROVENANCE_LIMIT);
   let out = envelope;
+  const lifecycle: Array<{ page: string; concerns: string[] }> = [];
+  for (const r of cited) {
+    const page = wiki.read(r.path);
+    if (!page) continue;
+    const lc = okfLifecycle(page.frontmatter, r.path);
+    const tier = okfTrustTier(page.frontmatter);
+    if (tier || lc.status !== undefined || lc.staleness !== "unset") {
+      r.okf = {
+        ...(tier ? { trust_tier: tier } : {}),
+        ...(lc.status !== undefined ? { status: lc.status } : {}),
+        ...(lc.supersededBy ? { superseded_by: lc.supersededBy } : {}),
+        ...(lc.staleAfter !== undefined ? { stale_after: lc.staleAfter, stale: lc.staleness !== "fresh" } : {}),
+      };
+    }
+    lifecycle.push({ page: r.path, concerns: lifecycleConcerns(lc) });
+  }
+  out = downgradeForLifecycle(out, lifecycle);
   const contradictions = wiki.contradictionIndex();
   if (contradictions) {
     out = downgradeForContradictions(

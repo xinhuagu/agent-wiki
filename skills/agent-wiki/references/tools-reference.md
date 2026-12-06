@@ -285,6 +285,8 @@ Neither page is edited. `evidence.basis` is always `inferred`. After reconciling
 
 When `wiki_search` returns `evidence.confidence: "weak"` with a rationale starting `Disputed:`, a cited page conflicts with another page: read both, then reconcile.
 
+When the rationale contains `Lifecycle:`, a cited page says of itself that it is not current: `status` is deprecated or draft, or its `stale_after` has passed. For a deprecated page, read the page named after "superseded by" instead. Top results may also carry `okf.trust_tier` (`unverified`, `machine-confirmed`, `human-reviewed`): prefer human-reviewed pages when two results disagree.
+
 When the rationale contains `Source drift:`, a cited page was written against a raw source that has since changed, disappeared or got a newer version. Read the current source (`raw_read`, `raw_versions`), correct the page, and write it again: `wiki_write` records the new SHA in `sources_sha` and the flag clears on the next `lint` or `rebuild`. Do not edit `sources_sha` by hand; it is replaced on every write.
 
 ---

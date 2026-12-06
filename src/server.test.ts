@@ -2923,6 +2923,193 @@ describe("source drift: sources_sha sealing + search envelope", () => {
   });
 });
 
+describe("reading an OKF v0.3 bundle placed in wiki/", () => {
+  beforeEach(cleanUp);
+  afterEach(cleanUp);
+
+  // A small hand-written bundle in upstream OKF v0.3 shape: Markdown links, sources as
+  // mappings, trust and lifecycle fields, index.md and log.md as §8 and §9 define them.
+  const FILES: Record<string, string> = {
+    "index.md": [
+      "---",
+      'okf_version: "0.3"',
+      "title: Zebra Retail",
+      "description: Tables and metrics for Zebra Retail. Use it for margin questions.",
+      "license: CC-BY-4.0",
+      "x-zebra-owner: team:finance",
+      "---",
+      "",
+      "# Subdirectories",
+      "",
+      "* [tables](tables/index.md) - Warehouse tables.",
+      "* [metrics](metrics/index.md) - Headline numbers.",
+      "",
+    ].join("\n"),
+    "log.md": "# Directory Update Log\n\n## 2026-11-20\n* **Creation**: Added [Gross margin](metrics/gross-margin.md).\n",
+    "tables/index.md": "# Tables\n\n* [Orders](orders.md) - One row per order.\n",
+    "metrics/index.md": "# Metrics\n\n* [Gross margin](gross-margin.md) - Revenue minus cost of goods.\n",
+    "tables/orders.md": [
+      "---",
+      "type: BigQuery Table",
+      "title: Orders",
+      "description: One row per order.",
+      "resource: bigquery://zebra.sales.orders",
+      "tags: warehouse",
+      "sources:",
+      "  - id: dbt-model",
+      "    resource: https://example.com/dbt/orders",
+      "    author: team:data-eng",
+      "    usage_count: 1200",
+      'generated: { by: reference_agent/gemini-2.5-pro, at: "2026-11-01T00:00:00Z" }',
+      "---",
+      "The orders table. Margin is defined in [gross margin](../metrics/gross-margin.md).",
+      "",
+    ].join("\n"),
+    "metrics/gross-margin.md": [
+      "---",
+      "type: Metric",
+      "title: Gross margin",
+      "sources:",
+      "  - { resource: /tables/orders.md }",
+      "  - { resource: https://example.com/finance/policy, x-zebra-reviewed: true }",
+      'generated: { by: reference_agent/gemini-2.5-pro, at: "2026-11-01T00:00:00Z" }',
+      "verified:",
+      '  - { by: "human:ana", at: "2026-11-10T09:00:00Z" }',
+      "status: stable",
+      'stale_after: "2099-01-01T00:00:00Z"',
+      "x-zebra-owner: human:ana",
+      "---",
+      "Zebrafish gross margin is revenue minus cost of goods, from the [orders table](/tables/orders.md).",
+      "",
+    ].join("\n"),
+    "metrics/gross-margin-legacy.md": [
+      "---",
+      "type: Metric",
+      "title: Gross margin (legacy)",
+      "status: deprecated",
+      "superseded_by: /metrics/gross-margin.md",
+      "verified: { by: \"process:nightly\", at: \"2026-01-05T02:00:00Z\" }",
+      "---",
+      "Quokka margin, the old definition that left out returns.",
+      "",
+    ].join("\n"),
+    "metrics/weekly-revenue.md": [
+      "---",
+      "type: Metric",
+      "title: Weekly revenue",
+      'stale_after: "2026-01-01"',
+      "---",
+      "Wombat weekly revenue from [orders](../tables/orders.md).",
+      "",
+    ].join("\n"),
+    "README.md": "# About this bundle\n\nNot a concept: no frontmatter.\n",
+  };
+
+  function seed(): Wiki {
+    const wiki = freshWiki();
+    for (const [rel, content] of Object.entries(FILES)) {
+      const full = join(wiki.config.wikiDir, rel);
+      mkdirSync(join(full, ".."), { recursive: true });
+      writeFileSync(full, content);
+    }
+    return wiki;
+  }
+  const call = async (wiki: Wiki, tool: string, args: Record<string, unknown>) =>
+    JSON.parse(await handleTool(wiki, tool, args) as string);
+
+  it("reads sources given as mappings and a scalar tag", () => {
+    const wiki = seed();
+    const orders = wiki.read("tables/orders.md")!;
+    expect(orders.sources).toEqual(["https://example.com/dbt/orders"]);
+    expect(orders.tags).toEqual(["warehouse"]);
+    expect(wiki.read("metrics/gross-margin.md")!.sources).toEqual(["/tables/orders.md", "https://example.com/finance/policy"]);
+  });
+
+  it("builds the graph from Markdown links, in both path forms", async () => {
+    const wiki = seed();
+    const back = await call(wiki, "wiki_graph", { query_type: "backlinks", page: "tables/orders" });
+    expect(back.backlinks.map((b: { page: string }) => b.page).sort()).toEqual([
+      "metrics/gross-margin.md", "metrics/weekly-revenue.md", "tables/index.md",
+    ]);
+    const path = await call(wiki, "wiki_graph", { query_type: "shortest_path", from: "metrics/weekly-revenue", to: "metrics/gross-margin" });
+    expect(path.path.map((p: { page: string }) => p.page)).toEqual(["metrics/weekly-revenue.md", "tables/orders.md", "metrics/gross-margin.md"]);
+    const broken = await call(wiki, "wiki_graph", { query_type: "broken_links" });
+    expect(broken.count).toBe(0);
+  });
+
+  it("lint accepts index.md and log.md without frontmatter and reports no broken links", async () => {
+    const wiki = seed();
+    const lint = await call(wiki, "wiki_admin", { action: "lint" });
+    const reserved = lint.issues.filter((i: { page: string }) => /(^|\/)(index|log)\.md$/.test(i.page));
+    expect(reserved).toEqual([]);
+    expect(lint.issues.filter((i: { category: string }) => i.category === "broken-link")).toEqual([]);
+  });
+
+  it("search puts trust tier and lifecycle on the top results", async () => {
+    const wiki = seed();
+    const r = await call(wiki, "wiki_search", { query: "zebrafish" });
+    expect(r.results[0].path).toBe("metrics/gross-margin.md");
+    expect(r.results[0].okf).toEqual({
+      trust_tier: "human-reviewed", status: "stable", stale_after: "2099-01-01T00:00:00Z", stale: false,
+    });
+    expect(r.evidence.rationale).not.toMatch(/Lifecycle/);
+  });
+
+  it("a deprecated hit lowers the envelope and names its replacement", async () => {
+    const wiki = seed();
+    const r = await call(wiki, "wiki_search", { query: "quokka" });
+    expect(r.results[0].okf).toEqual({ trust_tier: "machine-confirmed", status: "deprecated", superseded_by: "metrics/gross-margin.md" });
+    expect(r.evidence.confidence).not.toBe("strong");
+    expect(r.evidence.rationale).toContain("wiki/metrics/gross-margin-legacy.md is deprecated, superseded by wiki/metrics/gross-margin.md");
+  });
+
+  it("a hit past its stale_after lowers the envelope", async () => {
+    const wiki = seed();
+    const r = await call(wiki, "wiki_search", { query: "wombat" });
+    expect(r.results[0].okf).toEqual({ stale_after: "2026-01-01", stale: true });
+    expect(r.evidence.confidence).not.toBe("strong");
+    expect(r.evidence.rationale).toContain("is past its stale_after (2026-01-01)");
+  });
+
+  it("writing a concept back keeps unknown and nested keys", () => {
+    const wiki = seed();
+    wiki.write("metrics/gross-margin.md", FILES["metrics/gross-margin.md"]!.replace("revenue minus", "net revenue minus"));
+    const fm = wiki.read("metrics/gross-margin.md")!.frontmatter;
+    expect(fm["x-zebra-owner"]).toBe("human:ana");
+    expect(fm.sources).toEqual([
+      { resource: "/tables/orders.md" },
+      { resource: "https://example.com/finance/policy", "x-zebra-reviewed": true },
+    ]);
+    expect(fm.generated).toEqual({ by: "reference_agent/gemini-2.5-pro", at: "2026-11-01T00:00:00Z" });
+    expect(fm.verified).toEqual([{ by: "human:ana", at: "2026-11-10T09:00:00Z" }]);
+    expect(fm.status).toBe("stable");
+    expect(fm.unsupported).toBeUndefined(); // mapping sources count as grounded
+  });
+
+  it("a rebuild keeps the bundle metadata of the root index.md", async () => {
+    const wiki = seed();
+    await call(wiki, "wiki_admin", { action: "rebuild" });
+    const fm = wiki.read("index.md")!.frontmatter;
+    expect(fm).toMatchObject({
+      okf_version: "0.3",
+      title: "Zebra Retail",
+      description: "Tables and metrics for Zebra Retail. Use it for margin questions.",
+      license: "CC-BY-4.0",
+      "x-zebra-owner": "team:finance",
+    });
+  });
+
+  it("a native page is unaffected: no okf block, wikilinks still links", async () => {
+    const wiki = freshWiki();
+    wiki.write("alpha-note.md", "---\ntitle: Alpha Note\ntype: concept\nsources: [\"https://example.com/a\"]\n---\nPangolin facts, see [[beta-note]].");
+    wiki.write("beta-note.md", "---\ntitle: Beta Note\ntype: concept\nsources: [\"https://example.com/b\"]\n---\nEnd.");
+    expect(wiki.read("alpha-note.md")!.links).toEqual(["beta-note"]);
+    const r = await call(wiki, "wiki_search", { query: "pangolin" });
+    expect(r.results[0].okf).toBeUndefined();
+    expect(r.evidence.rationale).not.toMatch(/Lifecycle/);
+  });
+});
+
 describe("server tool: wiki_graph", () => {
   beforeEach(cleanUp);
   afterEach(cleanUp);

@@ -145,19 +145,27 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
   //    listed above as the reason to rewrite that page, and is not repeated here. ──
   const coverage = wiki.rawCoverage({ limit: Number.MAX_SAFE_INTEGER, sort: "newest" });
   const fresh = coverage.uncovered.filter((r) => !supersedingRaw.has(r.path));
+  const ingestOrder = new Map<WorklistItem, number>();
   fresh.forEach((r, i) => {
-    items.push({
+    const item: WorklistItem = {
       kind: "ingest",
       // newest first, and always below everything that concerns an existing page
       priority: BASE.ingest + Math.max(0, 99 - i),
       raw: [r.path],
       reason: `raw/${r.path} was added ${r.downloadedAt.slice(0, 10)} and no page cites it.`,
       action: "raw_read it, then wiki_write what it adds with the file in sources.",
-    });
+    };
+    ingestOrder.set(item, i);
+    items.push(item);
   });
 
   const wanted = opts.kind ? items.filter((i) => i.kind === opts.kind) : items;
-  wanted.sort((a, b) => b.priority - a.priority || (a.page ?? a.raw?.[0] ?? "").localeCompare(b.page ?? b.raw?.[0] ?? ""));
+  // Equal priority: unread files keep the newest-first order they were found in (the
+  // priority stops counting down after a hundred of them), everything else by name.
+  wanted.sort((a, b) =>
+    b.priority - a.priority ||
+    (ingestOrder.get(a) ?? 0) - (ingestOrder.get(b) ?? 0) ||
+    (a.page ?? a.raw?.[0] ?? "").localeCompare(b.page ?? b.raw?.[0] ?? ""));
   const summary = { rewrite: 0, reconcile: 0, review: 0, ingest: 0, total: items.length };
   for (const i of items) summary[i.kind]++;
   const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));

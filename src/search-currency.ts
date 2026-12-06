@@ -52,27 +52,45 @@ export function rankByCurrency(
   const changedAt = applyFactors(results, currencyOf);
   const order = results.map((r, i) => ({ r, i }));
   order.sort((a, b) => b.r.score - a.r.score || a.i - b.i);
-  // Near-ties: newer content first. One pass over neighbours keeps this a small, local
-  // correction that cannot carry a result far from where its score put it.
-  for (let k = 0; k + 1 < order.length; k++) {
-    const hi = order[k]!;
-    const lo = order[k + 1]!;
-    if (hi.r.path === lo.r.path) continue;
-    if (hi.r.score <= 0 || hi.r.score - lo.r.score > TIE_TOLERANCE * hi.r.score) continue;
-    const a = changedAt.get(hi.r.path);
-    const b = changedAt.get(lo.r.path);
-    if (a !== undefined && b !== undefined && b > a) {
-      order[k] = lo;
-      order[k + 1] = hi;
-      // keep scores in rank order, so the envelope still sees top1 >= top2
-      const s = lo.r.score;
-      lo.r.score = hi.r.score;
-      hi.r.score = s;
-      lo.r.promoted = "newer content than the next result, at an equal match";
-    }
+  // Near-ties: newer content first. A group is every result within the tolerance of the
+  // group's best score, so a result is never carried further than a tie allows.
+  for (let start = 0; start < order.length; ) {
+    const top = order[start]!.r.score;
+    let end = start + 1;
+    while (end < order.length && top > 0 && top - order[end]!.r.score <= TIE_TOLERANCE * top) end++;
+    if (end - start > 1) reorderTie(order, start, end, changedAt);
+    start = end;
   }
   for (let k = 0; k < order.length; k++) results[k] = order[k]!.r;
   return results;
+}
+
+/**
+ * Inside one tie (`order[start..end)`), put the results with a known date newest first.
+ * Results without a date stay where they are: no date, no claim. Scores are handed out
+ * again in descending order, so the envelope still sees top1 >= top2.
+ */
+function reorderTie(
+  order: Array<{ r: SearchResult; i: number }>,
+  start: number,
+  end: number,
+  changedAt: Map<string, number>,
+): void {
+  const slots: number[] = [];
+  for (let k = start; k < end; k++) if (changedAt.has(order[k]!.r.path)) slots.push(k);
+  if (slots.length < 2) return;
+  const before = slots.map((k) => order[k]!);
+  const dated = [...before].sort((a, b) => changedAt.get(b.r.path)! - changedAt.get(a.r.path)! || a.i - b.i);
+  if (dated.every((d, n) => d === before[n])) return;
+  const scores = before.map((d) => d.r.score); // descending already
+  dated.forEach((d, n) => {
+    if (d !== before[n]) {
+      const from = before.indexOf(d);
+      if (from > n) d.r.promoted = "newer content than an equally good match";
+    }
+    d.r.score = scores[n]!;
+    order[slots[n]!] = d;
+  });
 }
 
 function applyFactors(

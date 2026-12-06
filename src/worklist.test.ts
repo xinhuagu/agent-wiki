@@ -1,5 +1,5 @@
 import { describe, it, expect, afterAll } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Wiki } from "./wiki.js";
@@ -117,6 +117,25 @@ describe("wiki_admin worklist", () => {
     expect((await call(wiki, "wiki_admin", { action: "worklist" })).summary.review).toBe(0);
   });
 
+  it("keeps unread files newest first beyond the first hundred", async () => {
+    const wiki = fresh();
+    const stamp = (i: number) => new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString();
+    for (let i = 0; i < 120; i++) {
+      // names in the opposite order to their age, so sorting by name would be wrong
+      const name = `f-${String(999 - i).padStart(3, "0")}.txt`;
+      wiki.rawAdd(name, { content: `file ${i}` });
+      const meta = join(wiki.config.rawDir, `${name}.meta.yaml`);
+      writeFileSync(meta, readFileSync(meta, "utf-8").replace(/downloadedAt: .*/, `downloadedAt: '${stamp(i)}'`));
+    }
+    const list = await call(wiki, "wiki_admin", { action: "worklist", limit: 200 });
+    expect(list.summary.ingest).toBe(120);
+    const dates = list.items.map((i: { reason: string; raw: string[] }) => i.raw[0]);
+    // newest (i = 119, name f-880) first, oldest (i = 0, name f-999) last
+    expect(dates[0]).toBe("f-880.txt");
+    expect(dates[119]).toBe("f-999.txt");
+    expect(dates).toEqual([...dates].sort());
+  });
+
   it("within a kind, the page more pages rest on comes first", async () => {
     const wiki = fresh();
     wiki.rawAdd("a.md", { content: "a" });
@@ -184,6 +203,17 @@ describe("search ranking by currency", () => {
     const apart = [hit("older.md", 10), hit("newer.md", 9)];
     rankByCurrency(apart, (p) => ({ changedAt: when[p] }));
     expect(apart.map((r) => r.path)).toEqual(["older.md", "newer.md"]);
+
+    // a tie of three: the newest comes first whatever order relevance gave them
+    const three = [hit("oldest.md", 10), hit("middle.md", 10), hit("newest.md", 10), hit("far.md", 5)];
+    const age: Record<string, number> = { "oldest.md": 1, "middle.md": 2, "newest.md": 3, "far.md": 9 };
+    rankByCurrency(three, (p) => ({ changedAt: age[p] }));
+    expect(three.map((r) => r.path)).toEqual(["newest.md", "middle.md", "oldest.md", "far.md"]);
+    expect(three.map((r) => r.score)).toEqual([10, 10, 10, 5]);
+    // a chain of small steps is not one tie: 10, 9.8, 9.6 — the third is 4% below the first
+    const chain = [hit("a.md", 10), hit("b.md", 9.8), hit("c.md", 9.6)];
+    rankByCurrency(chain, (p) => ({ changedAt: { "a.md": 1, "b.md": 2, "c.md": 3 }[p] }));
+    expect(chain.map((r) => r.path)).toEqual(["b.md", "a.md", "c.md"]);
 
     const unknown = [hit("older.md", 10), hit("newer.md", 9.9)];
     rankByCurrency(unknown, (p) => (p === "newer.md" ? { changedAt: 2000 } : {}));

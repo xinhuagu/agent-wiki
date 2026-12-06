@@ -32,7 +32,7 @@ describe("okf trust helpers", () => {
   it("sameContent ignores whitespace and how links are written, nothing else", () => {
     expect(sameContent("YOLO is fast.\n\nSee history.", "YOLO  is fast.\nSee [[yolo-history|history]].\n")).toBe(true);
     expect(sameContent("See yolo-history.", "See [[yolo-history]].")).toBe(true);
-    expect(sameContent("See the docs.", "See [the docs](https://example.com/docs).")).toBe(true);
+    expect(sameContent("See the docs.", "See [the docs](https://example.com/docs).")).toBe(false);
     expect(sameContent("YOLO is fast.", "YOLO is slow.")).toBe(false);
     expect(sameContent("Released in 2015.", "Released in 2016.")).toBe(false);
   });
@@ -47,6 +47,12 @@ describe("okf trust helpers", () => {
     expect(sameContent("```\n[[not-a-link]]\n```", "```\nnot-a-link\n```")).toBe(false);
     expect(sameContent("```\na = 1\n\n\nb = 2\n```", "```\na = 1\n\nb = 2\n```")).toBe(false); // blank lines inside code
     expect(sameContent("Para one.\n\n\nPara two.", "Para one.\n\nPara two.")).toBe(true);
+    // a link written out inside a code span is an example, not a link
+    expect(sameContent("Use `[service](https://staging.example)` here", "Use `[service](https://production.example)` here")).toBe(false);
+    // an external link's address is content; a link to another page is not
+    expect(sameContent("Use [service](https://staging.example) here", "Use [service](https://production.example) here")).toBe(false);
+    expect(sameContent("See [history](yolo-history.md).", "See [history](/topics/yolo-history.md).")).toBe(true);
+    expect(sameContent("See history.", "See [history](yolo-history.md).")).toBe(true);
   });
 
   it("okfTrust says when a review no longer counts", () => {

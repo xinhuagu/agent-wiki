@@ -292,7 +292,8 @@ Result: done.
 
 - `wiki_write` writes `generated: { by, at }`. `by` is the new `actor` argument
   or `agent-wiki/<version>` (open decision 5: both, the tool by default). `at`
-  moves only when the body changes beyond whitespace and link syntax, so
+  moves only when the body changes beyond whitespace and the syntax of links
+  between pages (code and external addresses are compared exactly), so
   auto-linking and frontmatter edits do not invalidate a review (§5.2).
 - `agent-wiki verify <page> --by <actor>` and `wiki_admin` `action: "verify"`
   append a `verified` event and change nothing else.

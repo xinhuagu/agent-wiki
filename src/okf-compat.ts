@@ -445,6 +445,10 @@ export function sameContent(a: string, b: string): boolean {
  * to one space. Code is kept character for character, because there whitespace and line
  * breaks carry meaning (an indented Python line that moves out of its block is a change).
  */
+const SPAN_LITERALS: Record<string, string> = {
+  " ": "\u0001", "\t": "\u0002", "[": "\u0003", "]": "\u0004", "(": "\u0005", ")": "\u0006", "!": "\u0007",
+};
+
 function contentKey(body: string): string {
   const CODE = "\u0000";
   const text = replaceWikilinks(body.replace(/\r\n/g, "\n"), (target, alias) => alias ?? target);
@@ -453,7 +457,14 @@ function contentKey(body: string): string {
   const out: string[] = [];
   let prose = "";
   const flushProse = () => {
-    const flat = prose.replace(/(?<!!)\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/\s+/g, " ").trim();
+    // A link to another page is flattened to its text: adding or repairing one is a
+    // trivial edit. A link to an external address keeps its destination, because where
+    // a citation points is part of what the page says.
+    const flat = prose
+      .replace(/(?<!!)\[([^\]]*)\]\(([^)\s]*)\)/g, (whole, text: string, dest: string) =>
+        HAS_SCHEME.test(dest) || dest.startsWith("//") ? whole : text)
+      .replace(/\s+/g, " ")
+      .trim();
     if (flat !== "") out.push(flat);
     prose = "";
   };
@@ -481,8 +492,9 @@ function contentKey(body: string): string {
     for (let k = 0; k < line.length; k++) {
       if (mask[k] === CODE) {
         if (piece !== "" && !piece.endsWith(CODE) && mask[k - 1] !== CODE) piece += CODE;
-        // whitespace inside a span must survive the collapsing of prose whitespace
-        piece += line[k] === " " ? "\u0001" : line[k] === "\t" ? "\u0002" : line[k];
+        // What is inside a span is literal: its whitespace must survive the collapsing
+        // of prose whitespace, and its brackets must not be read as a link to flatten.
+        piece += SPAN_LITERALS[line[k]!] ?? line[k];
         if (mask[k + 1] !== CODE) piece += CODE;
       } else {
         piece += line[k];

@@ -259,14 +259,26 @@ Hybrid mode re-ranks BM25 candidates using dense vector similarity, improving re
 
 **Setup** (one-time, ~90 MB model download):
 
-1. Add to `.agent-wiki.yaml`:
+1. Install an embedding package where agent-wiki is installed. It does not come with agent-wiki: it brings ONNX Runtime and sharp, several hundred MB, and hybrid search is off by default.
+
+   | How you run agent-wiki | Install |
+   |------------------------|---------|
+   | In a project | `npm install @huggingface/transformers` |
+   | Installed globally | `npm install -g @huggingface/transformers` |
+   | With npx | Name both packages: `npx -y -p @agent-wiki/mcp -p @huggingface/transformers agent-wiki serve ...` |
+
+   `@xenova/transformers`, the older name of the same library, is used if it is the one installed.
+
+2. Add to `.agent-wiki.yaml`:
 
 ```yaml
 search:
   hybrid: true
 ```
 
-2. Run `wiki_admin` with `action: "rebuild"` once to embed all existing pages. The sentence-transformer model (`Xenova/all-MiniLM-L6-v2`) is downloaded from HuggingFace Hub and cached locally.
+3. Run `wiki_admin` with `action: "rebuild"` once to embed all existing pages. The sentence-transformer model (`Xenova/all-MiniLM-L6-v2`) is downloaded from HuggingFace Hub and cached locally.
+
+To check: `wiki_config` shows `search.embeddings` as `{"available": true, "package": "@huggingface/transformers"}`, or the reason it is not available.
 
 After setup, every `wiki_write` automatically embeds the new page — no manual steps needed.
 
@@ -285,10 +297,12 @@ After setup, every `wiki_write` automatically embeds the new page — no manual 
 |-----|---------|-------------|
 | `search.hybrid` | `false` | Enable hybrid mode |
 | `search.model` | `Xenova/all-MiniLM-L6-v2` | Sentence-transformer model |
-| `search.bm25_weight` | `0.5` | Weight for the normalized BM25 score |
-| `search.vector_weight` | `0.5` | Weight for cosine similarity |
+| `search.bm25_weight` | `0.6` | Weight for the normalized BM25 score |
+| `search.vector_weight` | `0.4` | Weight for cosine similarity |
 
-**Graceful degradation:** If the embedding model fails or `@xenova/transformers` is unavailable, `wiki_search` silently falls back to pure BM25 — searches never fail.
+**Graceful degradation:** If no embedding package is installed or the model does not load, `wiki_search` falls back to pure BM25, so searches never fail, and the server says so once on stderr. A `wiki_admin` rebuild then reports `Vector index not rebuilt` with the reason and leaves the stored vectors as they are.
+
+**Upgrading:** earlier versions installed `@xenova/transformers` with agent-wiki; this one does not. A wiki with `search.hybrid: true` searches with BM25 only until an embedding package is installed (step 1). The stored vectors stay valid: both packages load the same quantized model file.
 
 **Vector index persistence:** Embeddings are cached in `wiki/.search-vectors.json`. The index is invalidated and rebuilt automatically if you change `search.model`.
 

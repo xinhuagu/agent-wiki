@@ -20,7 +20,9 @@ lint:
   check_contradictions: true
   check_integrity: true
 
-# Hybrid BM25+vector search (optional — off by default)
+# Hybrid BM25+vector search (optional — off by default).
+# Needs an embedding package next to agent-wiki: npm install @huggingface/transformers
+# (see docs/tools.md#hybrid-bm25vector-search).
 search:
   hybrid: false                   # set to true to enable semantic re-ranking
   model: "Xenova/all-MiniLM-L6-v2"  # sentence-transformer model (~90 MB)

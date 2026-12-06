@@ -46,6 +46,7 @@ import type { SerializedCallBoundLineageEntry } from "./cobol/call-boundary-line
 import type { SerializedDb2LineageEntry } from "./cobol/db2-table-lineage.js";
 import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
 import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./cobol/graph.js";
+import { embeddingStatus } from "./embeddings.js";
 
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
@@ -3044,6 +3045,7 @@ export async function handleTool(
       const searchInfo: Record<string, unknown> = { ...cfg.search };
       if (cfg.search.hybrid) {
         searchInfo.vectorCount = wiki.getVectorCount();
+        searchInfo.embeddings = await embeddingStatus();
       }
       return JSON.stringify({
         configRoot: cfg.configRoot,
@@ -3119,7 +3121,7 @@ export async function handleTool(
       wiki.refreshSourceDriftIndex(pageCache);
 
       // Rebuild vector index if hybrid search is enabled
-      let vectorStats: { pagesProcessed: number; errors: number } | undefined;
+      let vectorStats: { pagesProcessed: number; errors: number; unavailable?: string } | undefined;
       if (wiki.config.search.hybrid) {
         vectorStats = await wiki.rebuildVectorIndex().catch(() => undefined);
       }
@@ -3128,7 +3130,9 @@ export async function handleTool(
       if (graphStats) {
         parts.push(`Knowledge graph: ${graphStats.nodes} nodes, ${graphStats.edges} edges`);
       }
-      if (vectorStats) {
+      if (vectorStats?.unavailable) {
+        parts.push(`Vector index not rebuilt: ${vectorStats.unavailable}`);
+      } else if (vectorStats) {
         parts.push(`Vector index: ${vectorStats.pagesProcessed} pages embedded${vectorStats.errors > 0 ? `, ${vectorStats.errors} errors` : ""}`);
       }
 

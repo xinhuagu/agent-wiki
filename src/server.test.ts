@@ -1953,9 +1953,6 @@ describe("SearchEngine hybrid vector API", () => {
     engine.updateVector("beta.md", [0.99, Math.sqrt(1 - 0.99 ** 2)]);
 
     // Mock embedText to return [1, 0] for any query
-    (engine as any).embedPipeline = {
-      // The pipeline call returns an object with .data
-    };
     vi.spyOn(engine as any, "embedText").mockResolvedValue([1, 0]);
 
     // BM25 should find both pages if we search "topic" (in titles)

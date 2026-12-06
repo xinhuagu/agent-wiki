@@ -32,6 +32,7 @@ import { extractText, extractDocument, guessMime } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
 import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
 import { DEFAULT_FETCH_POLICY, guardedFetch, writeBodyCapped, type FetchPolicy } from "./fetch-guard.js";
+import { EmbeddingUnavailableError } from "./embeddings.js";
 
 // ── Types ─────────────────────────────────────────────────────────
 
@@ -2137,8 +2138,9 @@ _Chronological view of all knowledge in this wiki._
   }
 
   /** Rebuild the full vector index for all pages (used by wiki_rebuild when hybrid is on).
-   *  Returns counts of pages processed and pages that failed (e.g. embedding errors). */
-  async rebuildVectorIndex(): Promise<{ pagesProcessed: number; errors: number }> {
+   *  Returns counts of pages processed and pages that failed. When no embedding package is
+   *  installed, or the model does not load, it stops at once and says why in `unavailable`. */
+  async rebuildVectorIndex(): Promise<{ pagesProcessed: number; errors: number; unavailable?: string }> {
     const pages = this.listAllPages();
     let pagesProcessed = 0;
     let errors = 0;
@@ -2150,7 +2152,9 @@ _Chronological view of all knowledge in this wiki._
         const embedding = await this.searchEngine.embedText(text);
         this.searchEngine.updateVector(pagePath, embedding);
         pagesProcessed++;
-      } catch {
+      } catch (err) {
+        // Without a package or model no page can be embedded: stop, and keep the stored vectors.
+        if (err instanceof EmbeddingUnavailableError) return { pagesProcessed, errors, unavailable: err.message };
         errors++;
       }
     }

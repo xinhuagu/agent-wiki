@@ -317,10 +317,15 @@ const REFERENT_LOOKBACK = 3;
  * `sentenceAt`: the subject of the sentence before it. A sentence that itself only points
  * back is passed over, up to REFERENT_LOOKBACK sentences. The search stops at a heading,
  * at the start of the text, and at a sentence whose subject cannot be read; `fallback`
- * (the page) is the answer then. Stopping there, instead of reaching further back, keeps a
+ * (the page) is the answer then. A sentence passed over that names a part ("Its
+ * successor") keeps that part: the answer is then the successor of what it points to. Stopping there, instead of reaching further back, keeps a
  * subject from an older sentence from being taken for the current one.
  */
 export function resolveReferent(text: string, sentenceAt: number, fallback: string): string {
+  // "Its successor ..." on the way back: the referent is the successor of what that
+  // sentence points to. Parts are collected nearest last: "yolo successor paper".
+  const parts: string[] = [];
+  const withParts = (base: string) => [base, ...parts].join(" ");
   let end = sentenceAt;
   for (let n = 0; n < REFERENT_LOOKBACK; n++) {
     let last = end - 1;
@@ -339,10 +344,11 @@ export function resolveReferent(text: string, sentenceAt: number, fallback: stri
     if (!verb) break;
     const found = dateClaimSubject(sentence, verb.index);
     if (found === null) break;
-    if ("subject" in found) return found.subject;
+    if ("subject" in found) return withParts(found.subject);
+    if (found.rest) parts.unshift(found.rest);
     end = start;
   }
-  return fallback;
+  return withParts(fallback);
 }
 
 /** True when `tokens` contains the words of `name` in a row. */

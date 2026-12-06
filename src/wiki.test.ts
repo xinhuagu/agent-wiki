@@ -1678,6 +1678,15 @@ describe("wiki.lint", () => {
     expect(wiki.lint().contradictions.map((c) => c.subject)).toEqual(["yolo"]);
   });
 
+  it("keeps a possessive part when 'it' points back through it", () => {
+    const wiki = freshWiki();
+    wiki.write("a.md", page("Detectors", "YOLO is a detector. Its successor was released in 2016. It was announced in 2015.", "[yolo]"));
+    wiki.write("b.md", page("Successor", "YOLO successor was announced in 2017.", "[yolo]"));
+    wiki.write("c.md", page("YOLO", "YOLO was announced in 2014.", "[yolo]"));
+    const found = wiki.lint().contradictions;
+    expect(found.map((c) => [c.subject, c.claim, c.pageA, c.pageB])).toEqual([["yolo successor", "announced in year", "a.md", "b.md"]]);
+  });
+
   it("does not carry an older subject over a sentence about something else", () => {
     const wiki = freshWiki();
     wiki.write("a.md", page("Stack", "YOLO was released in 2015. Darknet is a framework. It was announced in 2013.", "[ml]"));
@@ -2872,6 +2881,10 @@ describe("resolveReferent", () => {
     ["YOLO is a detector. Detection works on images. It was released in 2015.", "page"],
     ["YOLO is a detector.\n\n## History\n\nIt was released in 2015.", "page"],
     ["YOLO is a detector. It is fast. It is small. It is free. It was released in 2015.", "page"],
+    ["YOLO is a detector. Its successor was released in 2016. It was announced in 2015.", "yolo successor"],
+    ["YOLO is a detector. Its successor is fast. It is small. It was announced in 2015.", "yolo successor"],
+    ["Its successor was released in 2016. It was announced in 2015.", "page successor"],
+    ["YOLO is a detector. Its successor is fast. Its paper is long. It was published in 2016.", "yolo successor paper"],
   ])("%s", (text, expected) => {
     expect(referentOf(text)).toBe(expected);
   });

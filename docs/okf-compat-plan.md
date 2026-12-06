@@ -1,7 +1,7 @@
 # OKF v0.3 Compatibility Plan
 
-Status: in progress. Phases 0 and 1 are done; import, export, trust recording and
-the upstream proposal are not implemented yet.
+Status: in progress. Phases 0 and 1 are done and merged (#62); import, export,
+trust recording and the upstream proposal are not implemented yet.
 
 This plan makes `agent-wiki` able to read and write bundles of the
 **Open Knowledge Format (OKF) v0.3**, the specification published by Google
@@ -269,6 +269,48 @@ These need the owner's call before the phase that depends on them.
    changes generated files that users may have tooling around.
 7. **Upstream fixtures** (phase 1). The sample bundles are Apache 2.0. Either
    vendor a copy under `test/fixtures/` or fetch them in CI.
+
+8. **A Markdown parser instead of the hand-written link scanner** (any time).
+   Phase 1 reads Markdown links with a scanner in `src/okf-compat.ts`, because
+   the project has no Markdown parser dependency. It covers inline, reference
+   and shortcut links, destinations in angle brackets or with balanced
+   parentheses, backslash escapes, and code that must be skipped: fenced (by
+   length and character, also inside blockquotes and list items), indented, and
+   code spans, including across a line break. It is not a CommonMark
+   implementation, and review of #62 kept finding further edge cases, two per
+   round. The decision taken for now: stop there and merge.
+
+   The alternative is to parse the page body with a real parser and walk the
+   link nodes.
+
+   - Candidates: `micromark` with `mdast-util-from-markdown` (CommonMark and,
+     with its extension, the GFM tables and footnotes OKF §4.2 names), or
+     `markdown-it`.
+   - Gain: links, reference definitions and every kind of code are found by
+     construction, so this class of bug ends. The parser also gives exact
+     positions, which the graph's snippets and the exporter (phase 3: rewriting
+     `[[wikilinks]]` as Markdown links) both need. The same pass could read
+     OKF footnotes for per-claim provenance.
+   - Cost: one more runtime dependency in a package that so far parses pages
+     with regular expressions; a parse of every page on every index build, so
+     it needs measuring on a large wiki; `[[wikilinks]]` are not Markdown and
+     still need their own handling.
+   - What stays the same: `extractLinks` and `scanLinks` keep their signatures,
+     so only the inside of `okf-compat.ts` changes, and the existing tests are
+     the acceptance suite.
+
+   Reasons to pick it up: phase 3 turns out to need positions the scanner
+   cannot give reliably, or a real bundle hits one of the gaps below.
+
+   Known gaps of the scanner at the time of merging:
+   - A fence opened inside a blockquote and never closed should end where the
+     blockquote ends. The scanner keeps it open to the end of the page, so
+     links after such a quote are missed. (Reported in the last review round of
+     #62, not fixed.)
+   - Link text with brackets nested more than one level deep.
+   - HTML blocks and inline HTML are read as text.
+   - Setext headings, tables and other block structure are not interpreted;
+     only code is told apart from prose.
 
 ## Not in scope
 

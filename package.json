@@ -52,18 +52,17 @@
     "node": ">=20.19.0 || >=22.13.0 || >=24"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@xenova/transformers": "^2.17.2",
-    "adm-zip": "^0.5.16",
+    "adm-zip": "^0.6.1",
     "commander": "^13.1.0",
     "gray-matter": "^4.0.3",
-    "js-yaml": "^4.1.0",
+    "js-yaml": "^4.3.2",
     "mammoth": "^1.8.0",
     "pdfjs-dist": "^5.6.205",
     "xlsx": "^0.18.5"
   },
   "devDependencies": {
-    "@types/adm-zip": "^0.5.7",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.15.3",
     "@vitest/coverage-v8": "^4.1.2",

@@ -236,11 +236,11 @@ export function disputeSides(page: Pick<WikiPage, "frontmatter">): Array<{ page:
 }
 
 /**
- * Disputes recorded in `pages` that are still open between two pages of `scope`. One is
+ * Disputes recorded in `pages` that are still open. One is
  * closed when it was withdrawn, or when either excerpt no longer occurs in its page: the
  * page was changed at that point, so nobody has to remember to close it.
  */
-function recordedDisputes(pages: Map<string, WikiPage>, scope: Map<string, WikiPage>): Contradiction[] {
+function recordedDisputes(pages: Map<string, WikiPage>): Contradiction[] {
   const out: Contradiction[] = [];
   for (const page of pages.values()) {
     const meta = (page.frontmatter.dispute ?? {}) as Record<string, unknown>;
@@ -248,8 +248,8 @@ function recordedDisputes(pages: Map<string, WikiPage>, scope: Map<string, WikiP
     const sides = disputeSides(page);
     if (!sides) continue;
     const [a, b] = sides as [{ page: string; excerpt: string }, { page: string; excerpt: string }];
-    const pageA = scope.get(a.page);
-    const pageB = scope.get(b.page);
+    const pageA = pages.get(a.page);
+    const pageB = pages.get(b.page);
     if (!pageA || !pageB) continue;
     if (!normalizePassage(pageA.content).includes(normalizePassage(a.excerpt))) continue;
     if (!normalizePassage(pageB.content).includes(normalizePassage(b.excerpt))) continue;
@@ -257,6 +257,18 @@ function recordedDisputes(pages: Map<string, WikiPage>, scope: Map<string, WikiP
     out.push({ claim, kind: "recorded", pageA: a.page, excerptA: a.excerpt, pageB: b.page, excerptB: b.excerpt, severity: "error" });
   }
   return out;
+}
+
+/** Whether two pages are close enough for their claims to be compared: they share a tag,
+ *  or one links to the other. */
+export function pagesRelated(a: string, pA: Pick<WikiPage, "tags" | "links">, b: string, pB: Pick<WikiPage, "tags" | "links">): boolean {
+  if (pA.tags.some((t) => pB.tags.includes(t))) return true;
+  const slugA = basename(a, ".md");
+  const slugB = basename(b, ".md");
+  const pathA = a.replace(/\.md$/, "");
+  const pathB = b.replace(/\.md$/, "");
+  return pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB)
+    || pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
 }
 
 function contradictionPairKey(a: string, b: string): string {
@@ -2545,6 +2557,8 @@ _Chronological view of all knowledge in this wiki._
     pageMap: Map<string, WikiPage>,
     settled: Map<string, Map<string, string>>,
     limit: number,
+    /** Only pairs that include this page. */
+    focus?: string,
   ): {
     active: Contradiction[];
     reconciled: Array<Contradiction & { resolution: string }>;
@@ -2626,17 +2640,8 @@ _Chronological view of all knowledge in this wiki._
     // Topic isolation: only report contradictions between related pages
     // (pages that share a tag or have a direct [[link]] between them).
     // Unrelated pages sharing a number are almost never a real contradiction.
-    const related = (a: string, b: string): boolean => {
-      const pA = pageMap.get(a)!;
-      const pB = pageMap.get(b)!;
-      if (pA.tags.some((t) => pB.tags.includes(t))) return true;
-      const slugA = basename(a, ".md");
-      const slugB = basename(b, ".md");
-      const pathA = a.replace(/\.md$/, "");
-      const pathB = b.replace(/\.md$/, "");
-      return pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB)
-        || pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
-    };
+    const related = (a: string, b: string): boolean => pagesRelated(a, pageMap.get(a)!, b, pageMap.get(b)!);
+    const involves = (a: Claim, b: Claim): boolean => focus === undefined || a.page === focus || b.page === focus;
     // The first occurrence per page; a page does not contradict itself.
     const firstPerPage = <T extends Claim>(entries: T[]): T[] => {
       const byPage = new Map<string, T>();
@@ -2671,11 +2676,12 @@ _Chronological view of all knowledge in this wiki._
 
     dates: for (const { label, subject, entries } of dateClaims.values()) {
       const unique = firstPerPage(entries);
+      if (focus !== undefined && !unique.some((e) => e.page === focus)) continue;
       for (let i = 0; i < unique.length; i++) {
         for (let j = i + 1; j < unique.length; j++) {
           const a = unique[i]!;
           const b = unique[j]!;
-          if (a.value === b.value || !related(a.page, b.page)) continue;
+          if (!involves(a, b) || a.value === b.value || !related(a.page, b.page)) continue;
           if (!add("date", label, subject, a, b)) break dates;
         }
       }
@@ -2688,11 +2694,12 @@ _Chronological view of all knowledge in this wiki._
     if (!truncated) {
       numbers: for (const [key, entries] of numericClaims) {
         const unique = firstPerPage(entries);
+        if (focus !== undefined && !unique.some((e) => e.page === focus)) continue;
         for (let i = 0; i < unique.length; i++) {
           for (let j = i + 1; j < unique.length; j++) {
             const a = unique[i]!;
             const b = unique[j]!;
-            if (a.value === b.value) continue;
+            if (!involves(a, b) || a.value === b.value) continue;
             const titleA = titles.get(a.page)!;
             const titleB = titles.get(b.page)!;
             const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
@@ -2742,6 +2749,9 @@ _Chronological view of all knowledge in this wiki._
       /** Only contradictions between these two pages. Detection reads just the two, so
        *  the answer does not depend on how many contradictions the rest of the wiki has. */
       between?: [string, string];
+      /** Only contradictions that involve this page. Detection reads it and the pages
+       *  related to it (shared tag or link), and compares only pairs that include it. */
+      around?: string;
       /** Most open contradictions to collect (default MAX_DETECTED_CONTRADICTIONS). */
       limit?: number;
     },
@@ -2764,18 +2774,33 @@ _Chronological view of all knowledge in this wiki._
       settled.set(key, byClaim);
     }
     let scope = pages;
+    const focus = opts?.between ? undefined : opts?.around;
     if (opts?.between) {
       scope = new Map();
       for (const p of opts.between) {
         const page = pages.get(p);
         if (page) scope.set(p, page);
       }
+    } else if (focus !== undefined) {
+      scope = new Map();
+      const center = pages.get(focus);
+      if (center) {
+        scope.set(focus, center);
+        for (const [p, page] of pages) {
+          if (p !== focus && pagesRelated(focus, center, p, page)) scope.set(p, page);
+        }
+      }
     }
-    const state = this.detectContradictions(scope, settled, opts?.limit ?? MAX_DETECTED_CONTRADICTIONS);
+    const state = this.detectContradictions(scope, settled, opts?.limit ?? MAX_DETECTED_CONTRADICTIONS, focus);
     // Recorded disputes count like detected ones: search, worklist, export and reconcile
-    // read them from here. The detector finding the same claim makes one, not two.
+    // read them from here. The detector finding the same claim makes one, not two. A
+    // dispute need not be between related pages, so it is looked up in all pages.
+    const inScope = focus !== undefined
+      ? (c: Contradiction) => c.pageA === focus || c.pageB === focus
+      : (c: Contradiction) => scope.has(c.pageA) && scope.has(c.pageB);
     const seen = new Set([...state.active, ...state.reconciled].map((c) => `${contradictionPairKey(c.pageA, c.pageB)}\u0000${c.claim}`));
-    for (const c of recordedDisputes(pages, scope)) {
+    for (const c of recordedDisputes(pages)) {
+      if (!inScope(c)) continue;
       const pair = contradictionPairKey(c.pageA, c.pageB);
       if (seen.has(`${pair}\u0000${c.claim}`)) continue;
       seen.add(`${pair}\u0000${c.claim}`);
@@ -2797,16 +2822,62 @@ _Chronological view of all knowledge in this wiki._
       add(c.pageA, { page: c.pageB, claim: c.claim, excerpt: c.excerptA, counterExcerpt: c.excerptB, severity: c.severity });
       add(c.pageB, { page: c.pageA, claim: c.claim, excerpt: c.excerptB, counterExcerpt: c.excerptA, severity: c.severity });
     }
-    const index: ContradictionIndex = {
+    return this.writeContradictionIndex({
       version: 1,
       builtAt: new Date().toISOString(),
       pages,
       reconciled: state.reconciled.length,
-    };
+    });
+  }
+
+  private writeContradictionIndex(index: ContradictionIndex): ContradictionIndex {
     const file = join(this.config.workspace, CONTRADICTION_INDEX_FILE);
     writeFileSync(file, JSON.stringify(index));
     this.contradictionIndexCache = { mtimeMs: statSync(file).mtimeMs, index };
     return index;
+  }
+
+  /**
+   * After `pagePath` was written or deleted: what it now contradicts, with the persisted
+   * index brought up to date for it. Pairs that do not include the page cannot have
+   * changed, so only its own entries are replaced; a reconciliation or dispute page
+   * changes other pairs, so writing or deleting one refreshes the whole index. Without an
+   * index (no lint or rebuild yet) none is created.
+   */
+  contradictionsAfterChange(
+    pagePath: string,
+    opts?: {
+      pages?: Map<string, WikiPage>;
+      /** The page was a reconciliation or dispute page before the change. */
+      wasDecision?: boolean;
+    },
+  ): Contradiction[] {
+    const path = pagePath.replace(/\\/g, "/");
+    // A deleted page needs no page read at all.
+    let pages = opts?.pages;
+    const allPages = () => (pages ??= this.buildPageCache());
+    const page = pages ? pages.get(path) : isSystemPage(path) ? undefined : this.read(path) ?? undefined;
+    const index = this.contradictionIndex();
+    if (opts?.wasDecision || (page !== undefined && (isReconciliationPage(page) || isDisputePage(page)))) {
+      const state = this.contradictionState(allPages());
+      if (index) this.saveContradictionIndex(state);
+      return state.active.filter((c) => c.pageA === path || c.pageB === path);
+    }
+    const active = page ? this.contradictionState(allPages(), { around: path }).active : [];
+    if (index) {
+      const next: Record<string, ContradictionIndexEntry[]> = {};
+      for (const [p, entries] of Object.entries(index.pages)) {
+        if (p === path) continue;
+        const kept = entries.filter((e) => e.page !== path);
+        if (kept.length > 0) next[p] = kept;
+      }
+      for (const c of active) {
+        (next[c.pageA] ??= []).push({ page: c.pageB, claim: c.claim, excerpt: c.excerptA, counterExcerpt: c.excerptB, severity: c.severity });
+        (next[c.pageB] ??= []).push({ page: c.pageA, claim: c.claim, excerpt: c.excerptB, counterExcerpt: c.excerptA, severity: c.severity });
+      }
+      this.writeContradictionIndex({ ...index, builtAt: new Date().toISOString(), pages: next });
+    }
+    return active;
   }
 
   /** Detect contradictions and persist the page → counter-pages index. Called by lint,

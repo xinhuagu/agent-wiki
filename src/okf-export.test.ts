@@ -367,6 +367,22 @@ describe("export: edge cases and refusals", () => {
     expect(r.bundle.raw_files).toBe(0);
   });
 
+  it("keeps the derivation of a page that is also cited, and encodes link fragments", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    wiki.write("a.md", "---\ntitle: A\ntype: note\nsynthesis: true\n---\n## Some heading\n\nText.");
+    wiki.write("sum.md", "---\ntitle: Sum\ntype: synthesis\nsynthesis: true\nsources: [a.md]\nderived_from: [a.md]\n---\nSee [[a#Some heading (1)]] and [[a#plain|there]].");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r).toMatchObject({ ok: true, findings: [], links_unresolved: [] });
+    expect(fmOf(out, "sum.md").sources).toEqual([{ resource: "/a.md", "x-agent-wiki-relation": "derived_from" }]);
+    expect(read(out, "sum.md")).toContain("See [A](a.md#Some%20heading%20%281%29) and [there](a.md#plain).");
+
+    const second = Wiki.init(dir("ws2"));
+    expect((await admin(second, { action: "import", path: out })).ok).toBe(true);
+    expect(second.read("sum.md")!.derivedFrom).toEqual(["a.md"]);
+    expect(second.read("sum.md")!.links).toEqual(["/a"]);
+  });
+
   it("keeps a resource that is already an OKF mapping, which resolves from its own page", async () => {
     const wiki = Wiki.init(dir("ws"));
     mkdirSync(join(wiki.config.wikiDir, "topics"), { recursive: true });

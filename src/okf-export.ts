@@ -337,7 +337,8 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     replaceWikilinks(body, (rawTarget, alias) => {
       const hash = rawTarget.indexOf("#");
       const target = hash === -1 ? rawTarget : rawTarget.slice(0, hash);
-      const anchor = hash === -1 ? "" : rawTarget.slice(hash);
+      // The fragment is part of the destination: a space in it would end the link.
+      const anchor = hash === -1 ? "" : `#${linkDestination(rawTarget.slice(hash + 1).trim())}`;
       const dest = resolveWikilink(target);
       if (dest === null) {
         report.links_unresolved.push({ page: fromRel, link: rawTarget });
@@ -422,7 +423,20 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
         if (typeof d !== "string" || d.trim() === "") continue;
         const norm = d.trim().replace(/\\/g, "/").replace(/^\/+/, "");
         const resource = bundlePath(resolveWikilink(norm) ?? (norm.toLowerCase().endsWith(".md") ? norm : `${norm}.md`));
-        if (seen.has(resource)) continue;
+        if (seen.has(resource)) {
+          // Cited and derived from: the entry that is already there gets the marker.
+          const at = entries.findIndex((e) => {
+            if (!e || typeof e !== "object" || Array.isArray(e)) return false;
+            const r = (e as Record<string, unknown>).resource;
+            if (typeof r !== "string") return false;
+            const inBundle = resolveBundlePath(r, page.rel);
+            return r === resource || (inBundle !== null && bundlePath(inBundle) === resource);
+          });
+          if (at !== -1 && (entries[at] as Record<string, unknown>)["x-agent-wiki-relation"] === undefined) {
+            entries[at] = { ...(entries[at] as Record<string, unknown>), "x-agent-wiki-relation": "derived_from" };
+          }
+          continue;
+        }
         seen.add(resource);
         entries.push({ resource, "x-agent-wiki-relation": "derived_from" });
       }

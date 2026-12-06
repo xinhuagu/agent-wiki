@@ -161,7 +161,7 @@ export function describeSourceDrift(d: Pick<SourceDriftEntry, "reason" | "newerV
 }
 
 /** A `sources` entry as a path under raw/, or null for a URL. */
-function rawPathOfSource(source: string): string | null {
+export function rawPathOfSource(source: string): string | null {
   const t = source.trim();
   if (t === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return null;
   // Collapse "./" and "x/../" so that a citation written as raw/./report.md or

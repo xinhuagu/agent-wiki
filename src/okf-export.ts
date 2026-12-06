@@ -26,10 +26,10 @@ import {
 } from "node:fs";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import yaml from "js-yaml";
-import { AGENT_WIKI_EXTENSION_KEYS, parseOkfTimestamp, replaceWikilinks } from "./okf-compat.js";
+import { AGENT_WIKI_EXTENSION_KEYS, parseOkfTimestamp, replaceWikilinks, resolveBundlePath } from "./okf-compat.js";
 import { OKF_SPEC_VERSION, checkOkfBundle, readFrontmatter, type OkfFinding } from "./okf-import.js";
 import { OKF_MANIFEST_FILENAME } from "./okf.js";
-import { safePath, type Wiki } from "./wiki.js";
+import { rawPathOfSource, safePath, type Wiki } from "./wiki.js";
 import { VERSION } from "./version.js";
 
 /** Where cited raw files go inside the bundle. */
@@ -332,11 +332,22 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     return `/${dest}`;
   };
   /** A cited location as an OKF `resource`: a URL, or a path from the bundle root. */
+  /**
+   * A native string citation as an OKF `resource`: a URL as it is, a raw file as its path
+   * in the bundle, a wiki page as a path from the bundle root. Raw files are found the way
+   * wiki_write finds them when it seals a page: `raw/report.pdf`, `./raw/report.pdf` and
+   * the bare `report.pdf` all name raw/report.pdf.
+   */
   const toResource = (entry: string): string => {
     const s = entry.trim();
     if (HAS_SCHEME.test(s) || s.startsWith("//") || s.startsWith("/")) return s;
-    const norm = s.replace(/\\/g, "/");
-    if (norm.startsWith("raw/") && !existsSync(join(wikiDir, norm))) return needRaw(norm.slice(4));
+    const norm = s.replace(/\\/g, "/").replace(/^\.\//, "");
+    const rawRel = rawPathOfSource(s);
+    if (rawRel !== null) {
+      const inRaw = existsSync(join(rawDir, rawRel)) && lstatSync(join(rawDir, rawRel)).isFile();
+      // An explicit raw/ prefix names the raw layer even when the file is gone (reported).
+      if (inRaw || norm.startsWith("raw/")) return needRaw(rawRel);
+    }
     if (pagePaths.has(norm)) return `/${norm}`;
     if (pagePaths.has(`${norm}.md`)) return `/${norm}.md`;
     return s;
@@ -358,10 +369,10 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
           entries.push(mapped);
           seen.add(String(mapped.resource));
         } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof (entry as Record<string, unknown>).resource === "string") {
-          const e = entry as Record<string, unknown>;
-          const resource = toResource(e.resource as string);
-          entries.push(resource === e.resource ? e : { ...e, resource });
-          seen.add(resource);
+          // Already an OKF entry: its resource resolves from this page (§6.2) and is kept.
+          entries.push(entry);
+          const inBundle = resolveBundlePath((entry as Record<string, unknown>).resource as string, page.rel);
+          seen.add(inBundle === null ? String((entry as Record<string, unknown>).resource) : `/${inBundle}`);
         } else {
           entries.push(entry);
         }

@@ -86,7 +86,8 @@ function danglingReferences(root: string): string[] {
     const fm = readFrontmatter(text);
     if (fm.state !== "ok") continue;
     for (const s of (Array.isArray(fm.data.sources) ? fm.data.sources : []) as Array<Record<string, unknown>>) {
-      const target = typeof s.resource === "string" ? resolveBundlePath(s.resource, rel) : null;
+      // like the upstream validator: a resource with whitespace is a description, not a path
+      const target = typeof s.resource === "string" && !/\s/.test(s.resource) ? resolveBundlePath(s.resource, rel) : null;
       if (target !== null && !existsSync(join(root, target))) missing.push(`${rel} sources -> ${s.resource}`);
     }
   }
@@ -299,6 +300,37 @@ describe("export: edge cases and refusals", () => {
     expect(read(out, "references/raw/report.md.raw.txt")).toBe("the Markdown report");
     expect(sources[0]!["x-agent-wiki-sha256"]).not.toBe(sources[1]!["x-agent-wiki-sha256"]);
     expect(new Set(r.written).size).toBe(r.written.length);
+  });
+
+  it("finds raw citations written without the raw/ prefix, as wiki_write does", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    wiki.rawAdd("paper-yolo-v1.pdf", { content: "pdf" });
+    wiki.rawAdd("sub/deep.md", { content: "deep" });
+    wiki.write("a.md", "---\ntitle: A\ntype: note\nsources: [paper-yolo-v1.pdf, ./raw/sub/deep.md, \"Interview with the author, 2024\"]\n---\nText.");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r).toMatchObject({ ok: true, findings: [] });
+    const native = wiki.read("a.md")!.frontmatter.sources_sha as Record<string, string>;
+    expect(fmOf(out, "a.md").sources).toEqual([
+      { resource: "/references/raw/paper-yolo-v1.pdf", "x-agent-wiki-sha256": native["paper-yolo-v1.pdf"] },
+      { resource: "/references/raw/sub/deep.md.txt", "x-agent-wiki-sha256": native["./raw/sub/deep.md"] },
+      { resource: "Interview with the author, 2024" },
+    ]);
+    expect(read(out, "references/raw/sub/deep.md.txt")).toBe("deep");
+    expect(danglingReferences(out)).toEqual([]);
+  });
+
+  it("keeps a resource that is already an OKF mapping, which resolves from its own page", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    mkdirSync(join(wiki.config.wikiDir, "topics"), { recursive: true });
+    const summary = "---\ntype: Note\ntitle: Summary\nsources:\n  - resource: details.md\n---\nSee [[details]] for more.\n";
+    writeFileSync(join(wiki.config.wikiDir, "topics/summary.md"), summary);
+    writeFileSync(join(wiki.config.wikiDir, "topics/details.md"), "---\ntype: Note\ntitle: Topic details\n---\nNear.\n");
+    writeFileSync(join(wiki.config.wikiDir, "details.md"), "---\ntype: Note\ntitle: Root details\n---\nFar.\n");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r.ok).toBe(true);
+    expect(fmOf(out, "topics/summary.md").sources).toEqual([{ resource: "details.md" }]); // still topics/details.md
   });
 
   it("a page written by agent-wiki is native again: a cleared flag does not come back", async () => {

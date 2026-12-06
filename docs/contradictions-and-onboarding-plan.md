@@ -72,7 +72,7 @@ those pages dropped from `strong` to `weak` in search. 5,000 such pages made lin
 fail: the index was larger than a string can hold.
 
 Now a date claim is about the words before its verb ("Product 3 was released"),
-with "it" and "this paper" taken as what was named before. A number is about its
+with "it" and "this paper" taken as the subject of the sentence before. A number is about its
 own page, and about the other page when the sentence names it. The claim labels
 did not change, so reconciliation pages still match. Detection stops at 10,000
 open contradictions (settled ones do not count), search names at most three

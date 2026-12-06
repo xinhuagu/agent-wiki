@@ -305,6 +305,46 @@ export function dateClaimSubject(
   return { subject: tokens.join(" ") };
 }
 
+/** Verbs that end the subject of an ordinary sentence: auxiliaries, copulas, modals and the
+ *  date-claim verbs. A sentence without one of these is not read for a subject. */
+const SENTENCE_VERB = /\b(?:is|are|was|were|has|have|had|will|would|can|could|may|might|must|shall|should|does|did|became|becomes|remains|remained|published|released|founded|created|introduced|launched|announced|born|died)\b/i;
+
+/** Sentences looked back over to find what "it" refers to. */
+const REFERENT_LOOKBACK = 3;
+
+/**
+ * What "it" (or "this paper", or nothing) refers to in the sentence starting at
+ * `sentenceAt`: the subject of the sentence before it. A sentence that itself only points
+ * back is passed over, up to REFERENT_LOOKBACK sentences. The search stops at a heading,
+ * at the start of the text, and at a sentence whose subject cannot be read; `fallback`
+ * (the page) is the answer then. Stopping there, instead of reaching further back, keeps a
+ * subject from an older sentence from being taken for the current one.
+ */
+export function resolveReferent(text: string, sentenceAt: number, fallback: string): string {
+  let end = sentenceAt;
+  for (let n = 0; n < REFERENT_LOOKBACK; n++) {
+    let last = end - 1;
+    while (last >= 0 && /\s/.test(text[last]!)) last--;
+    if (last < 0) break;
+    const start = sentenceStart(text, last);
+    const sentence = text.slice(start, last + 1);
+    if (/^\s*#{1,6}\s/.test(sentence)) break;
+    if (claimTokens(sentence).length === 0) {
+      // A list marker or stray punctuation, not a sentence: step over it.
+      end = start;
+      n--;
+      continue;
+    }
+    const verb = SENTENCE_VERB.exec(sentence);
+    if (!verb) break;
+    const found = dateClaimSubject(sentence, verb.index);
+    if (found === null) break;
+    if ("subject" in found) return found.subject;
+    end = start;
+  }
+  return fallback;
+}
+
 /** True when `tokens` contains the words of `name` in a row. */
 function mentionsName(tokens: string, name: string): boolean {
   return name !== "" && ` ${tokens} `.includes(` ${name} `);
@@ -2467,21 +2507,20 @@ _Chronological view of all knowledge in this wiki._
       titles.set(pagePath, title);
 
       // Extract date claims: "published in 2021", "released March 2021", "born 2021-03-15"
-      // What "it" refers to: the last subject named under the current heading, else the page.
-      let antecedent = title;
-      let lastIdx = 0;
       const datePatterns = content.matchAll(
         /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi
       );
       for (const m of datePatterns) {
         const idx = m.index ?? 0;
-        if (/\n#{1,6}\s/.test(content.slice(lastIdx, idx))) antecedent = title;
-        lastIdx = idx;
         const found = dateClaimSubject(content, idx);
         let subject: string;
-        if (found === null) subject = antecedent;
-        else if ("subject" in found) subject = antecedent = found.subject;
-        else subject = found.rest ? `${antecedent} ${found.rest}` : antecedent;
+        if (found !== null && "subject" in found) {
+          subject = found.subject;
+        } else {
+          // "It was released", "Released in": what the sentence before is about, else the page.
+          const referent = resolveReferent(content, sentenceStart(content, idx), title);
+          subject = found?.rest ? `${referent} ${found.rest}` : referent;
+        }
 
         const year = m[1]!.slice(0, 4); // normalize ISO dates to year only for key
         const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();

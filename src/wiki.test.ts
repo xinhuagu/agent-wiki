@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, safePath, dateClaimSubject, MAX_DETECTED_CONTRADICTIONS } from "./wiki.js";
+import { Wiki, safePath, dateClaimSubject, resolveReferent, MAX_DETECTED_CONTRADICTIONS } from "./wiki.js";
 import type { WikiPage, LintReport, RawDocument } from "./wiki.js";
 
 /** Helper: rawAdd for single file — asserts non-array return. */
@@ -1671,6 +1671,22 @@ describe("wiki.lint", () => {
     expect(wiki.lint().contradictions.map((c) => c.subject)).toEqual(["yolo"]);
   });
 
+  it("reads 'it' as the subject of the sentence before, with or without a date in it", () => {
+    const wiki = freshWiki();
+    wiki.write("overview.md", page("Detector Overview", "YOLO is a detector. It was released in 2015.", "[yolo]"));
+    wiki.write("history.md", page("Detector History", "YOLO was released in 2018.", "[yolo]"));
+    expect(wiki.lint().contradictions.map((c) => c.subject)).toEqual(["yolo"]);
+  });
+
+  it("does not carry an older subject over a sentence about something else", () => {
+    const wiki = freshWiki();
+    wiki.write("a.md", page("Stack", "YOLO was released in 2015. Darknet is a framework. It was announced in 2013.", "[ml]"));
+    wiki.write("b.md", page("YOLO", "YOLO was announced in 2016.", "[ml]"));
+    wiki.write("c.md", page("Darknet", "Darknet was announced in 2012.", "[ml]"));
+    const found = wiki.lint().contradictions;
+    expect(found.map((c) => [c.subject, c.pageA, c.pageB])).toEqual([["darknet", "a.md", "c.md"]]);
+  });
+
   it("finds the subject across a relative clause and a parenthesis", () => {
     const wiki = freshWiki();
     wiki.write("a.md", page("A", "YOLO, which was released in 2015, is fast.", "[yolo]"));
@@ -2838,5 +2854,25 @@ describe("dateClaimSubject", () => {
     ["Its successor was released in 2016.", { refers: true, rest: "successor" }],
   ])("%s", (text, expected) => {
     expect(subjectOf(text)).toEqual(expected);
+  });
+});
+
+describe("resolveReferent", () => {
+  // What the last sentence of `text` refers to, with "page" as the fallback.
+  const referentOf = (text: string) => resolveReferent(text, text.lastIndexOf("It "), "page");
+
+  it.each([
+    ["YOLO is a detector. It was released in 2015.", "yolo"],
+    ["YOLO was released in 2015. It was announced in 2014.", "yolo"],
+    ["YOLO is a detector. It is fast. It was released in 2015.", "yolo"],
+    ["- YOLO is a detector\n- It was released in 2015", "yolo"],
+    ["YOLO is a detector.\n\nIt was released in 2015.", "yolo"],
+    ["YOLO was released in 2015. Darknet is a framework. It was announced in 2013.", "darknet"],
+    ["It was released in 2015.", "page"],
+    ["YOLO is a detector. Detection works on images. It was released in 2015.", "page"],
+    ["YOLO is a detector.\n\n## History\n\nIt was released in 2015.", "page"],
+    ["YOLO is a detector. It is fast. It is small. It is free. It was released in 2015.", "page"],
+  ])("%s", (text, expected) => {
+    expect(referentOf(text)).toBe(expected);
   });
 });

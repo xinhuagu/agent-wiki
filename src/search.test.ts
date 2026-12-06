@@ -225,6 +225,26 @@ describe("buildSearchDoc", () => {
 });
 
 describe("buildIndex", () => {
+  it("builds the same index from pages it has tokenized before as from new ones", () => {
+    const pages = [
+      makePage({ path: "a.md", title: "Alpha", tags: ["x"], content: "alpha beta beta", frontmatter: { note: "delta" } }),
+      makePage({ path: "b.md", title: "Beta", content: "beta gamma" }),
+      makePage({ path: "c.md", title: "Gamma Ray", content: "gamma gamma alpha" }),
+    ];
+    const first = buildIndex(pages);
+    const again = buildIndex(pages); // same page objects: tokens reused
+    const fresh = buildIndex(pages.map((p) => ({ ...p }))); // new objects: tokenized anew
+    expect(again).toEqual(fresh);
+    expect(first).toEqual(fresh);
+    expect([...again.docs.keys()]).toEqual([...fresh.docs.keys()]);
+    expect([...again.postings.get("gamma")!.keys()]).toEqual([...fresh.postings.get("gamma")!.keys()]);
+
+    // A changed page is a new object, and only it is tokenized again.
+    const changed = [pages[0]!, makePage({ path: "b.md", title: "Beta", content: "epsilon" }), pages[2]!];
+    expect(buildIndex(changed)).toEqual(buildIndex(changed.map((p) => ({ ...p }))));
+    expect(buildIndex(changed).postings.has("epsilon")).toBe(true);
+  });
+
   it("builds inverted index with correct postings", () => {
     const pages = [
       makePage({ path: "a.md", title: "Alpha", content: "alpha beta" }),

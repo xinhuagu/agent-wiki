@@ -317,6 +317,47 @@ export function buildSearchDoc(page: WikiPage): SearchDoc {
 
 // ── Inverted Index ────────────────────────────────────────────────
 
+/** A page's search document, with its term counts per field and its distinct terms. */
+interface PreparedDoc {
+  doc: SearchDoc;
+  counts: Array<[FieldName, Map<string, number>]>;
+  seenTerms: string[];
+}
+
+/**
+ * Tokenizing is most of what building the index costs, and every write rebuilds it.
+ * Wiki.read returns the same page object while the page's file is unchanged, so keyed by
+ * that object an unchanged page is tokenized once. The index built from prepared
+ * documents is the one built from scratch, in the same order.
+ */
+const preparedDocs = new WeakMap<WikiPage, PreparedDoc>();
+
+function prepareDoc(page: WikiPage): PreparedDoc {
+  const hit = preparedDocs.get(page);
+  if (hit) return hit;
+  const doc = buildSearchDoc(page);
+  const fieldTermsMap: Record<FieldName, string[]> = {
+    title: doc.fields.titleTerms,
+    tags: doc.fields.tagTerms,
+    slug: doc.fields.slugTerms,
+    frontmatter: doc.fields.frontmatterTerms,
+    body: doc.fields.bodyTerms,
+  };
+  const seenTerms = new Set<string>();
+  const counts: PreparedDoc["counts"] = [];
+  for (const [field, terms] of Object.entries(fieldTermsMap) as [FieldName, string[]][]) {
+    const termCounts = new Map<string, number>();
+    for (const term of terms) {
+      termCounts.set(term, (termCounts.get(term) ?? 0) + 1);
+      seenTerms.add(term);
+    }
+    counts.push([field, termCounts]);
+  }
+  const prepared = { doc, counts, seenTerms: [...seenTerms] };
+  preparedDocs.set(page, prepared);
+  return prepared;
+}
+
 /** Build an inverted index from a collection of pages.
  *  Postings are stored as Map<term, Map<docPath, FieldTF>> for O(1) lookup. */
 export function buildIndex(pages: Iterable<WikiPage>): SearchIndex {
@@ -327,30 +368,14 @@ export function buildIndex(pages: Iterable<WikiPage>): SearchIndex {
   const totals = { title: 0, tags: 0, slug: 0, frontmatter: 0, body: 0 };
 
   for (const page of pages) {
-    const doc = buildSearchDoc(page);
+    const { doc, counts, seenTerms } = prepareDoc(page);
     docs.set(doc.path, doc);
 
     for (const field of Object.keys(totals) as FieldName[]) {
       totals[field] += doc.lengths[field];
     }
 
-    const seenTerms = new Set<string>();
-
-    const fieldTermsMap: Record<FieldName, string[]> = {
-      title: doc.fields.titleTerms,
-      tags: doc.fields.tagTerms,
-      slug: doc.fields.slugTerms,
-      frontmatter: doc.fields.frontmatterTerms,
-      body: doc.fields.bodyTerms,
-    };
-
-    for (const [field, terms] of Object.entries(fieldTermsMap) as [FieldName, string[]][]) {
-      const termCounts = new Map<string, number>();
-      for (const term of terms) {
-        termCounts.set(term, (termCounts.get(term) ?? 0) + 1);
-        seenTerms.add(term);
-      }
-
+    for (const [field, termCounts] of counts) {
       for (const [term, count] of termCounts) {
         let docMap = postings.get(term);
         if (!docMap) {

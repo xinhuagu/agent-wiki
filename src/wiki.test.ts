@@ -1999,6 +1999,26 @@ describe("wiki.autoLink", () => {
     expect(linksAdded).toBe(1);
   });
 
+  it("still links a title written with letters that case-fold to it (ſ, K)", () => {
+    const wiki = freshWiki();
+    wiki.write("sale-plan.md", "---\ntitle: Sale Plan\n---\nBody.");
+    wiki.write("kelvin-scale.md", "---\ntitle: Kelvin Scale\n---\nBody.");
+    const content = "---\ntitle: Survey\n---\nSee the ſale plan and the Kelvin scale.";
+    const { content: out, linksAdded } = wiki.autoLink(content, "survey.md");
+    expect(out).toContain("[[sale-plan|ſale plan]]");
+    expect(out).toContain("[[kelvin-scale|Kelvin scale]]");
+    expect(linksAdded).toBe(2);
+  });
+
+  it("links the same way across many pages, of which few occur in the text", () => {
+    const wiki = freshWiki();
+    for (let i = 0; i < 300; i++) wiki.write(`topic-${i}.md`, `---\ntitle: Topic Number ${i}\n---\nBody.`);
+    const content = "---\ntitle: Survey\n---\nTopic Number 12 and topic number 250, not Topic Number 3000.";
+    const { content: out, linksAdded } = wiki.autoLink(content, "survey.md");
+    expect(out).toContain("[[topic-12|Topic Number 12]] and [[topic-250|topic number 250]], not Topic Number 3000.");
+    expect(linksAdded).toBe(2);
+  });
+
   it("returns unchanged content when no titles match", () => {
     const wiki = freshWiki();
     wiki.write("concept-yolo.md", "---\ntitle: YOLO\ntags: [yolo]\n---\nBody.");

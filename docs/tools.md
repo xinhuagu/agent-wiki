@@ -529,7 +529,7 @@ See [`okf-compat-plan.md`](okf-compat-plan.md) for what is still planned.
 
 Each contradiction carries its `subject`, and the lint message names it: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label itself (`released in year`) is unchanged, so existing reconciliation pages keep settling what they settled.
 
-**Limits.** Detection stops after 10,000 contradictions; lint then sets `contradictionsTruncated` and says the list is incomplete. A `lint` response through MCP lists the first 50 and reports `contradictionsTotal`; `wiki_admin` `worklist` with `kind: "reconcile"` lists all of them by priority.
+**Limits.** Detection stops after 10,000 open contradictions; lint then sets `contradictionsTruncated` and says the list is incomplete. Settled contradictions do not count, so reconciling the first ones brings the next ones into view, and `reconcile` reads only its two pages, so any pair can be reconciled whatever the limit. A `lint` response through MCP lists the first 50 and reports `contradictionsTotal`; `wiki_admin` `worklist` with `kind: "reconcile"` lists all of them by priority.
 
 **Index.** `lint` and `rebuild` persist `.contradiction-index.json` in the workspace: for each disputed page, the pages it disagrees with. Search reads this file (one `stat` per query, re-read only when it changed) and never runs detection itself. Without the file, search does nothing extra.
 

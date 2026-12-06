@@ -74,9 +74,10 @@ fail: the index was larger than a string can hold.
 Now a date claim is about the words before its verb ("Product 3 was released"),
 with "it" and "this paper" taken as what was named before. A number is about its
 own page, and about the other page when the sentence names it. The claim labels
-did not change, so reconciliation pages still match. Detection stops at 10,000,
-search names at most three counter pages, and a lint response lists 50. The rules
-are in [tools.md](tools.md#contradictions).
+did not change, so reconciliation pages still match. Detection stops at 10,000
+open contradictions (settled ones do not count), search names at most three
+counter pages, and a lint response lists 50. The rules are in
+[tools.md](tools.md#contradictions).
 
 The same 200 pages now give none. The A1 set should include sibling pages of this
 kind among the tempting non-contradictions.

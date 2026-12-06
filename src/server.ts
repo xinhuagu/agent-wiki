@@ -1979,7 +1979,8 @@ function reconcilePages(
 
   const between = <T extends { pageA: string; pageB: string }>(list: T[]) =>
     list.filter((c) => (c.pageA === a.path && c.pageB === b.path) || (c.pageA === b.path && c.pageB === a.path));
-  const state = wiki.contradictionState();
+  // Detection over these two pages only: a pair is found whatever the rest of the wiki holds.
+  const state = wiki.contradictionState(undefined, { between: [a.path, b.path] });
   const open = between(state.active);
   const settled = between(state.reconciled);
   const sideOf = (c: { pageA: string; excerptA: string; excerptB: string }, page: WikiPage) =>

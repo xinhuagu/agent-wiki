@@ -219,9 +219,9 @@ function contradictionPairKey(a: string, b: string): string {
 // a parser: the words before a date claim's verb, or, for a number, which of the two
 // pages the sentence names.
 
-/** Most contradictions lint will collect in one run. Past this the patterns are matching
- *  noise, and the index would grow without bound (a run over 5,000 sibling pages once
- *  produced more JSON than a string can hold). */
+/** Most open contradictions lint will collect in one run; settled ones do not count. Past
+ *  this the patterns are matching noise, and the index would grow without bound (a run over
+ *  5,000 sibling pages once produced more JSON than a string can hold). */
 export const MAX_DETECTED_CONTRADICTIONS = 10_000;
 
 /** Words between a subject and its verb: "Kubernetes was first released". */
@@ -2434,11 +2434,21 @@ _Chronological view of all knowledge in this wiki._
    *  - Extended date patterns: ISO dates and "Month YYYY" in addition to bare years
    *  - Same subject: two statements are compared only when they are about the same thing
    *    (see dateClaimSubject; for numbers, the page they stand on or the page they name)
-   *  - Bounded: stops at MAX_DETECTED_CONTRADICTIONS and says so
+   *  - Bounded: stops after `limit` open contradictions and says so; settled ones are
+   *    sorted out here so that they do not use up the limit
    */
-  private detectContradictions(pageMap: Map<string, WikiPage>): { found: Contradiction[]; truncated: boolean } {
+  private detectContradictions(
+    pageMap: Map<string, WikiPage>,
+    settled: Map<string, Map<string, string>>,
+    limit: number,
+  ): {
+    active: Contradiction[];
+    reconciled: Array<Contradiction & { resolution: string }>;
+    truncated: boolean;
+  } {
     type Claim = { page: string; excerpt: string; value: number; rawValue: string };
-    const contradictions: Contradiction[] = [];
+    const active: Contradiction[] = [];
+    const reconciled: Array<Contradiction & { resolution: string }> = [];
     let truncated = false;
 
     // Date claims are grouped by predicate and subject, so only statements about the same
@@ -2530,12 +2540,10 @@ _Chronological view of all knowledge in this wiki._
       for (const e of entries) if (!byPage.has(e.page)) byPage.set(e.page, e);
       return [...byPage.values()];
     };
+    // A contradiction a reconciliation page settles does not count toward the limit:
+    // settling the first ones must bring the next ones into view.
     const add = (claim: string, subject: string, a: Claim, b: Claim): boolean => {
-      if (contradictions.length >= MAX_DETECTED_CONTRADICTIONS) {
-        truncated = true;
-        return false;
-      }
-      contradictions.push({
+      const c: Contradiction = {
         claim: claim.replace(/\bn\b/gi, "?"),
         subject,
         pageA: a.page,
@@ -2543,7 +2551,17 @@ _Chronological view of all knowledge in this wiki._
         pageB: b.page,
         excerptB: b.excerpt,
         severity: Math.abs(a.value - b.value) > 10 ? "error" : "warning",
-      });
+      };
+      const resolution = settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(c.claim);
+      if (resolution) {
+        reconciled.push({ ...c, resolution });
+        return true;
+      }
+      if (active.length >= limit) {
+        truncated = true;
+        return false;
+      }
+      active.push(c);
       return true;
     };
 
@@ -2583,7 +2601,7 @@ _Chronological view of all knowledge in this wiki._
       }
     }
 
-    return { found: contradictions, truncated };
+    return { active, reconciled, truncated };
   }
 
   /**
@@ -2613,10 +2631,19 @@ _Chronological view of all knowledge in this wiki._
    * `reconciled_claims`; a contradiction is settled only when both match, so a new
    * disagreement between the same two pages is still reported.
    */
-  contradictionState(pageMap?: Map<string, WikiPage>): {
+  contradictionState(
+    pageMap?: Map<string, WikiPage>,
+    opts?: {
+      /** Only contradictions between these two pages. Detection reads just the two, so
+       *  the answer does not depend on how many contradictions the rest of the wiki has. */
+      between?: [string, string];
+      /** Most open contradictions to collect (default MAX_DETECTED_CONTRADICTIONS). */
+      limit?: number;
+    },
+  ): {
     active: Contradiction[];
     reconciled: Array<Contradiction & { resolution: string }>;
-    /** Detection stopped at MAX_DETECTED_CONTRADICTIONS; both lists are incomplete. */
+    /** Detection stopped at the limit of open contradictions; `active` is incomplete. */
     truncated: boolean;
   } {
     const pages = pageMap ?? this.buildPageCache();
@@ -2631,15 +2658,15 @@ _Chronological view of all knowledge in this wiki._
       for (const c of claims) byClaim.set(String(c), pagePath);
       settled.set(key, byClaim);
     }
-    const active: Contradiction[] = [];
-    const reconciled: Array<Contradiction & { resolution: string }> = [];
-    const { found, truncated } = this.detectContradictions(pages);
-    for (const c of found) {
-      const resolution = settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(c.claim);
-      if (resolution) reconciled.push({ ...c, resolution });
-      else active.push(c);
+    let scope = pages;
+    if (opts?.between) {
+      scope = new Map();
+      for (const p of opts.between) {
+        const page = pages.get(p);
+        if (page) scope.set(p, page);
+      }
     }
-    return { active, reconciled, truncated };
+    return this.detectContradictions(scope, settled, opts?.limit ?? MAX_DETECTED_CONTRADICTIONS);
   }
 
   private contradictionIndexCache: { mtimeMs: number; index: ContradictionIndex } | null = null;

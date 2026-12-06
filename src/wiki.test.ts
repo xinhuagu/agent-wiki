@@ -1708,6 +1708,39 @@ describe("wiki.lint", () => {
     expect(report.issues.some((i) => i.message.startsWith("Contradiction detection stopped"))).toBe(true);
   });
 
+  // Four pages, four years for one subject: six contradictions.
+  const javaNotes = (wiki: Wiki) => {
+    for (let i = 0; i < 4; i++) {
+      wiki.write(`java-${i}.md`, page(`Java Note ${i}`, `Java was released in ${1990 + i}.`, "[java]"));
+    }
+  };
+
+  it("does not count settled contradictions toward the limit", () => {
+    const wiki = freshWiki();
+    javaNotes(wiki);
+    const all = wiki.contradictionState().active;
+    expect(all).toHaveLength(6);
+    all.slice(0, 5).forEach((c, i) => {
+      wiki.write(`settled-${i}.md`, `---\ntitle: Settled ${i}\ntype: synthesis\nreconciles: [${c.pageA}, ${c.pageB}]\nreconciled_claims: ["released in year"]\n---\nSettled.`);
+    });
+    // Settling the first five must bring the sixth into view, even with room for five.
+    const state = wiki.contradictionState(undefined, { limit: 5 });
+    expect(state.reconciled).toHaveLength(5);
+    expect(state.active).toEqual([all[5]]);
+    expect(state.truncated).toBe(false);
+  });
+
+  it("finds the contradictions between two pages whatever the limit", () => {
+    const wiki = freshWiki();
+    javaNotes(wiki);
+    const full = wiki.contradictionState(undefined, { limit: 1 });
+    expect(full.truncated).toBe(true);
+    expect(full.active.map((c) => [c.pageA, c.pageB])).toEqual([["java-0.md", "java-1.md"]]);
+    const pair = wiki.contradictionState(undefined, { between: ["java-2.md", "java-3.md"], limit: 1 });
+    expect(pair.truncated).toBe(false);
+    expect(pair.active.map((c) => [c.pageA, c.pageB])).toEqual([["java-2.md", "java-3.md"]]);
+  });
+
   it("auto-fixes missing frontmatter when apply_fixes is true", () => {
     const wiki = freshWiki();
     // Write a page with no frontmatter directly

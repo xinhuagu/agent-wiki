@@ -153,4 +153,60 @@ describe("extractDocument", () => {
     writeFileSync(binPath, "binary stuff");
     await expect(extractDocument(binPath)).rejects.toThrow(/unsupported/i);
   });
+
+  it("extracts PDF text per page, one line per text line", async () => {
+    const pdfPath = join(TEST_ROOT, "paper.pdf");
+    writeFileSync(pdfPath, pdfWithPages([["Hello PDF", "second line"], [], ["Page three"]]));
+
+    const all = await extractDocument(pdfPath);
+    expect(all.format).toBe("pdf");
+    expect(all.metadata?.totalPages).toBe(3);
+    expect(all.segments).toEqual([
+      { text: "Hello PDF\nsecond line", source: { file: pdfPath, page: 1 } },
+      { text: "Page three", source: { file: pdfPath, page: 3 } },
+    ]);
+
+    const some = await extractDocument(pdfPath, "3");
+    expect(some.segments.map((s) => s.source.page)).toEqual([3]);
+    const none = await extractDocument(pdfPath, "9");
+    expect(none.segments).toEqual([]);
+    expect(none.metadata?.totalPages).toBe(3);
+  });
+
+  it("rejects a file that is not a PDF", async () => {
+    const pdfPath = join(TEST_ROOT, "fake.pdf");
+    writeFileSync(pdfPath, "%PDF fake");
+    await expect(extractDocument(pdfPath)).rejects.toThrow();
+  });
 });
+
+/** A PDF whose pages hold the given lines in Helvetica, 20 points apart. */
+function pdfWithPages(pages: string[][]): Buffer {
+  const objects: string[] = [];
+  const add = (body: string) => { objects.push(body); }; // object number = index + 1
+  add("<< /Type /Catalog /Pages 2 0 R >>");
+  add(""); // the page tree, filled in below
+  add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  const kids: number[] = [];
+  for (const lines of pages) {
+    const ops = lines.map((line, i) => `${i === 0 ? "72 720 Td" : "0 -20 Td"} (${line}) Tj`).join(" ");
+    const stream = `BT /F1 12 Tf ${ops} ET`;
+    add(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+    const contents = objects.length;
+    add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contents} 0 R >>`);
+    kids.push(objects.length);
+  }
+  objects[1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(" ")}] /Count ${kids.length} >>`;
+
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((body, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${body}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  out += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, "latin1");
+}

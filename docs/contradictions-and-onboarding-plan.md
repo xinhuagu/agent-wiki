@@ -1,0 +1,284 @@
+# Plan: contradictions that are worth trusting, and a first hour that works
+
+Status: proposed. Nothing in this document is implemented yet.
+
+Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
+
+1. **Contradiction detection is narrow.** It finds two kinds of statement and
+   nothing else, so most real disagreements between pages go unseen.
+2. **The first hour is hard.** A new user gets an empty directory, 16 tools and
+   600 lines of tool documentation.
+
+This document says what to build for each, in what order, and how to tell that
+it is done. Part A and part B do not depend on each other.
+
+## Part A: contradictions
+
+### What exists
+
+`detectContradictions` in `src/wiki.ts` extracts two kinds of claim with regular
+expressions and compares them between pages that share a tag or link to each
+other:
+
+| Kind | Recognised | Limits |
+|------|-----------|--------|
+| Date | one of nine verbs (published, released, founded, created, introduced, launched, announced, born, died) followed by a year, a month and year, or an ISO date | Compared by year only. "Released 2021-03-01" and "released 2021-11-30" agree. |
+| Number | a number followed by one of: `%`, fps, ms, s, mAP, AP, parameters, params, layers, million, billion, k | The unit list comes from machine-learning papers. Euros, days, users, versions, gigabytes are not seen. |
+
+Around that, the machinery is complete: an index that search reads to lower
+confidence, reconciliation pages that settle a contradiction per claim, export
+as `x-agent-wiki-disputed-by`, and the worklist.
+
+What is missing:
+
+- **Anything that is not a date or a measured number.** "Supports batch mode" and
+  "batch mode is not supported". "Owned by team A" and "owned by team B".
+- **A way to record a contradiction that somebody noticed.** The only source of
+  contradictions is the detector. A reader who sees two pages disagree has
+  nowhere to put that.
+- **Timing.** Detection runs in lint. A page that contradicts another is written
+  without a word, and the finding appears whenever lint next runs.
+- **Any measure of how good the detector is.** There is no labelled set, so
+  nobody knows its precision, and a change to a pattern cannot be judged.
+
+### The idea
+
+Whether two sentences contradict each other is a question about meaning.
+Answering it takes a language model. agent-wiki has none, and should not get
+one: it would need a key, cost money per lint run, and make lint results
+unrepeatable.
+
+The caller is a language model. So the work is divided:
+
+- **The server finds and keeps.** It proposes pairs of passages that are about
+  the same thing, records what was decided about them, and applies the
+  consequences (search, worklist, export). All of this is deterministic.
+- **The agent judges.** It reads a proposed pair and says: these disagree, or
+  they do not.
+
+The deterministic detector stays, and gets better. It costs nothing to run and
+catches the cases where being wrong matters most: numbers and dates.
+
+### Phases
+
+Ordered so that each one is useful alone.
+
+**A1. A labelled set, and the detector's score on it.** *Small.*
+
+A fixture of page pairs, each labelled as contradiction or not, with the kind
+(date, number, negation, attribute, none). Around 60 pairs, half of them not
+contradictions and chosen to be tempting: the same number about different
+things, the same fact in different units, a statement and its correction on a
+reconciled pair. A test prints precision and recall per kind and fails when
+precision falls below the recorded baseline.
+
+This comes first because every later phase changes what is detected, and
+without it there is no telling whether a change helped.
+
+Done when the test runs in CI and the baseline numbers are written into this
+document.
+
+**A2. Recording a dispute.** *Medium.*
+
+`wiki_admin` `action: "dispute"` with `page_a`, `page_b`, `excerpt_a`,
+`excerpt_b`, an optional `claim` label, `by` (an actor, as for `verify`) and
+`note`.
+
+- Each excerpt must occur in its page, word for word. This keeps a dispute
+  attached to text and not to an impression.
+- A recorded dispute behaves like a detected one everywhere: search lowers
+  confidence, the worklist lists it under `reconcile`, export writes
+  `x-agent-wiki-disputed-by`, and `reconcile` settles it.
+- **It ends by itself.** When either excerpt no longer occurs in its page, the
+  page has been changed at that point and the dispute is closed. Nobody has to
+  remember to withdraw it.
+- A dispute can be withdrawn explicitly (`action: "dispute"` with
+  `withdraw: true`) when it was recorded by mistake.
+
+Done when a dispute recorded between two pages that the detector does not flag
+lowers the envelope of a search that hits either page, appears in the worklist,
+survives a rebuild, and disappears after one of the two pages is corrected.
+
+**A3. Telling the writer at once.** *Small.*
+
+The result of `wiki_write` gains `possible_conflicts`: what the detector finds
+between the page just written and the pages related to it, and any recorded
+dispute that names the page. The write is never refused. A conflict may be the
+point of the write: the new page may be the correct one.
+
+Done when writing a page that states a different year than a tagged neighbour
+returns that neighbour and both excerpts in the same call, and a page with no
+conflict returns the field empty or not at all.
+
+**A4. A wider deterministic detector.** *Medium.* Needs A1.
+
+In this order, each one kept only if precision on the labelled set holds:
+
+1. Dates compared at the precision both sides give. Two ISO dates in the same
+   year are different dates.
+2. Units from configuration instead of a fixed list, with a general default set
+   (currency, time spans, sizes, counts with a noun).
+3. Version numbers: "requires Java 17" and "requires Java 21".
+4. Negation of the same predicate between related pages: "supports X" and "does
+   not support X". The riskiest of the four; it ships only if its precision on
+   the set is as good as the date detector's.
+5. Frontmatter: two pages of the same `type` that describe the same thing (same
+   title or alias) and give different values for the same key.
+
+Done when recall on the labelled set has improved by a margin recorded here and
+precision has not dropped.
+
+**A5. Candidates for the agent to judge.** *Large.* Needs A2.
+
+`wiki_admin` `action: "dispute-candidates"` returns pairs of passages that are
+likely to be about the same thing: from pages that share a tag, a link or an
+alias, the paragraphs that score highest against each other with the existing
+search index. Each pair comes with both passages in full, so the agent can
+judge without further reads.
+
+- The server does not judge. It ranks by how much two passages overlap.
+- Output is bounded: a limit on pairs and on characters per passage.
+- A verdict is recorded. "These disagree" is `action: "dispute"`. "These do not"
+  is remembered with a hash of both passages, and the pair is not proposed again
+  until one of the passages changes. Without this the same pairs come back on
+  every call and the feature is unusable.
+
+Done when, on the labelled set, the true contradictions that the detector
+misses appear among the first candidates for their pages at a rate recorded
+here, and a pair judged "no conflict" is not proposed a second time.
+
+### Not in this plan
+
+- A language model inside the server.
+- Refusing a write because of a conflict.
+- Contradictions between a page and its own source. That is a different check
+  (does the page say what the source says) and deserves its own plan.
+
+## Part B: the first hour
+
+### What exists
+
+`agent-wiki init` creates an empty workspace. The MCP server exposes 16 tools;
+`wiki_admin` alone has a dozen actions. `docs/tools.md` is about 600 lines. The
+state of a workspace is spread over three reports: `lint`, `raw_coverage` and
+`evidence-report`. The README opens with a feature table.
+
+Nothing shows a newcomer what the tool is for. Its distinguishing features
+(noticing that a source changed, that two pages disagree, that a review no
+longer counts) only appear after a workspace has lived for a while.
+
+### The idea
+
+Three actions should cover nine uses out of ten: put material in, ask a
+question, see what is due. Everything else stays, but not at the door.
+
+### Phases
+
+**B1. A workspace with something in it.** *Medium.*
+
+`agent-wiki init --demo` creates a small workspace in which each of the four
+worklist kinds occurs once: a page whose source has changed, two pages that
+disagree, a page reviewed and then rewritten, and a raw file nobody has read.
+Around eight pages and five raw files, written for this purpose, on one small
+invented subject.
+
+After `init --demo`, three commands show what the tool does:
+
+```bash
+agent-wiki worklist                     # four things are due, and why
+agent-wiki call wiki_search '{"query":"..."}'   # an answer that says it is disputed
+agent-wiki call wiki_search '{"query":"something that is not there"}'   # an honest "not found"
+```
+
+The demo content is also the fixture for an end-to-end test, so it cannot rot.
+
+Done when the three commands above, run in a fresh demo workspace, give the
+output that the README shows.
+
+**B2. One command for the state of a workspace.** *Small.*
+
+`agent-wiki status` and `wiki_admin` `action: "status"`: pages and how many have
+sources, raw files and how many are cited, what is due by kind, when lint last
+ran, the version. One screen. It reads the reports that exist and computes
+nothing new.
+
+Done when every number in it can be traced to one of the existing reports and
+agrees with it.
+
+**B3. A short tool list for agents.** *Medium.*
+
+A setting, `tools: core`, under which the server lists six tools: `raw_ingest`,
+`raw_read`, `wiki_read`, `wiki_write`, `wiki_search`, and `wiki_admin` with
+`worklist`, `status`, `lint`, `verify`, `reconcile` and `dispute` only. The full
+list remains the default, so nothing changes for existing setups.
+
+Fewer tools means fewer wrong tool choices and a smaller prompt. The handlers
+are untouched; only what is listed changes.
+
+Done when a server started with `tools: core` lists six tools, a call to a tool
+outside the list is refused with a message that names the setting, and the
+skill documentation has a version for the core set.
+
+**B4. Messages that say what to do.** *Medium.*
+
+Go through every lint message and every error the tools return, and bring them
+to the form the worklist uses: what is the matter, in plain words, and what to
+do next. "Sealed hash of raw/report.pdf does not match" becomes "raw/report.pdf
+was changed after this page was written. Read it again and rewrite the page."
+Field names stay available in the structured output for programs.
+
+Done when no lint message and no error requires knowing an internal term to act
+on it, checked by a list in this document of every message before and after.
+
+**B5. A README that starts with an example.** *Small.* Needs B1.
+
+The README opens with the demo: install, `init --demo`, the three commands,
+their output. Then what makes the tool different, in three sentences. The
+feature table moves down. `docs/tools.md` gets a short first section, "the five
+tools you need", in front of the reference.
+
+Done when someone who has not seen the project can say after one screen what it
+is for.
+
+## Order
+
+| Step | Why here |
+|------|----------|
+| A1 | Makes every later change to detection measurable |
+| A2, A3 | The two smallest changes with an immediate effect |
+| B1, B2 | The demo needs the worklist that exists; A2 makes its contradiction richer but is not required |
+| B5 | Needs the demo |
+| A4 | Needs A1 |
+| B3, B4 | Independent; any time |
+| A5 | Largest, and needs A2 |
+
+## Open decisions
+
+1. **Where a recorded dispute lives.**
+   - (a) As a small page, `dispute-<hash>.md`, like reconciliation pages.
+   - (b) In the frontmatter of both pages.
+   - (c) In a dot-file next to the contradiction index.
+
+   Proposal: (a). It is visible, it can carry the note, it survives a rebuild
+   and an export without extra work, and it follows the pattern reconciliation
+   already set. (b) changes two pages for a statement about their relation and
+   would move `generated` questions onto them. (c) is invisible and does not
+   travel with the wiki.
+
+2. **Who may record a dispute.** Any caller, with the actor recorded and the
+   action logged, as for `verify`. The alternative, humans only, would stop
+   agents from doing the judging that A5 is built on.
+
+3. **The subject of the demo workspace.** Proposal: a small invented payment
+   batch system (jobs, files, a schedule, an owner), because it shows the kind
+   of knowledge the tool is best at: operational facts that change and must be
+   traced. The alternative is a neutral subject such as a fictional product
+   manual.
+
+4. **Whether `tools: core` becomes the default later.** Not in this plan. It
+   would change what existing setups see. Worth deciding after the core set has
+   been used for a while.
+
+5. **Precision threshold for A4.** Proposal: no new pattern ships below the
+   precision the date detector reaches on the labelled set. A contradiction
+   warning that is often wrong teaches people to ignore all of them.

@@ -1,0 +1,262 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import AdmZip from "adm-zip";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { formatCellNumber, isDateFormat, readXlsx } from "./xlsx-reader.js";
+import { extractDocument } from "./extraction.js";
+
+const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const RELS_NS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"';
+
+interface SheetSpec {
+  name: string;
+  /** The <sheetData> content, or the whole part when it starts with "<?xml" or "<x:". */
+  rows?: string;
+  chart?: boolean;
+}
+
+/** An .xlsx file built from XML parts, so each test shows exactly what the reader gets. */
+function workbook(
+  sheets: SheetSpec[],
+  opts: { strings?: string[] | string; styles?: string; date1904?: boolean; absoluteTargets?: boolean } = {},
+): Buffer {
+  const zip = new AdmZip();
+  const add = (name: string, text: string) => zip.addFile(name, Buffer.from(text, "utf-8"));
+  add("_rels/.rels", `<Relationships ${RELS_NS}><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`);
+  const rels: string[] = [];
+  const entries: string[] = [];
+  // Parts are numbered backwards, so workbook order and file order differ.
+  sheets.forEach((s, i) => {
+    const n = sheets.length - i;
+    const target = s.chart ? `chartsheets/sheet${n}.xml` : `worksheets/sheet${n}.xml`;
+    rels.push(`<Relationship Id="rId${i + 10}" Type="${REL}/${s.chart ? "chartsheet" : "worksheet"}" Target="${opts.absoluteTargets ? `/xl/${target}` : target}"/>`);
+    entries.push(`<sheet name="${s.name}" sheetId="${i + 1}" r:id="rId${i + 10}"/>`);
+    const part = s.rows?.startsWith("<x:") || s.rows?.startsWith("<?xml") ? s.rows : `<worksheet ${NS}><sheetData>${s.rows ?? ""}</sheetData></worksheet>`;
+    add(`xl/${target}`, part);
+  });
+  if (opts.strings !== undefined) {
+    rels.push(`<Relationship Id="rId2" Type="${REL}/sharedStrings" Target="sharedStrings.xml"/>`);
+    const items = typeof opts.strings === "string" ? opts.strings : opts.strings.map((t) => `<si><t>${t}</t></si>`).join("");
+    add("xl/sharedStrings.xml", `<sst ${NS}>${items}</sst>`);
+  }
+  if (opts.styles !== undefined) {
+    rels.push(`<Relationship Id="rId3" Type="${REL}/styles" Target="styles.xml"/>`);
+    add("xl/styles.xml", `<styleSheet ${NS}>${opts.styles}</styleSheet>`);
+  }
+  add("xl/_rels/workbook.xml.rels", `<Relationships ${RELS_NS}>${rels.join("")}</Relationships>`);
+  add("xl/workbook.xml", `<workbook ${NS}>${opts.date1904 ? '<workbookPr date1904="1"/>' : ""}<sheets>${entries.join("")}</sheets></workbook>`);
+  return zip.toBuffer();
+}
+
+/** Styles whose cell style index i has number format formats[i]. */
+function stylesWith(formats: string[]): string {
+  const numFmts = formats.map((code, i) => `<numFmt numFmtId="${164 + i}" formatCode="${code.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"/>`);
+  const xfs = formats.map((_, i) => `<xf numFmtId="${164 + i}" fontId="0"/>`);
+  return `<numFmts count="${formats.length}">${numFmts.join("")}</numFmts>` +
+    `<cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs>` +
+    `<cellXfs count="${formats.length}">${xfs.join("")}</cellXfs>`;
+}
+
+const csv = (buf: Buffer, sheet?: string) => readXlsx(buf, { sheet }).sheets.map((s) => s.csv);
+
+describe("formatCellNumber", () => {
+  // Expected values are what SheetJS showed for the same cells, except where noted.
+  it.each([
+    [1234.5, "General", "1234.5"],
+    [0.1 + 0.2, "General", "0.3"],
+    [1 / 3, "General", "0.333333333333333"], // SheetJS: 0.333333333 (Excel's cell width)
+    [123456789012345, "General", "123456789012345"], // SheetJS: 1.23457E+14
+    [1e-7, "General", "1E-07"],
+    [1234567.891, "#,##0.00", "1,234,567.89"],
+    [-1234.5, "#,##0.00", "-1,234.50"],
+    [0.256, "0%", "26%"],
+    [0.25678, "0.00%", "25.68%"],
+    [12345.678, "0.00E+00", "1.23E+04"],
+    [0.000123, "0.00E+00", "1.23E-04"],
+    [1234.5, '"$"#,##0.00', "$1,234.50"],
+    [-1234.5, '"$"#,##0.00_);("$"#,##0.00)', "($1,234.50)"],
+    [-1234.5, "#,##0;(#,##0)", "(1,235)"],
+    [1234.5, "[$€-407] #,##0.00", "€ 1,234.50"],
+    [1234.5, "#,##0.00 [$€-407]", "1,234.50 €"],
+    [42, "000000", "000042"],
+    [0.5, "#.##", ".5"],
+    [1234.5678, "0.0#", "1234.57"],
+    [1234.5, "0.0#", "1234.5"],
+    [1234567, "#,##0,", "1,235"],
+    [1234567, '#,##0.0,,"M"', "1.2M"],
+    [12.5, '0.00\\ "kg"', "12.50 kg"],
+    [0, '0;-0;"zero"', "zero"],
+    [-3, "0;[Red]-0", "-3"],
+    [1234.5, '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', "$1,234.50"], // SheetJS pads: " $1,234.50 "
+    [-1234.5, '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', "$(1,234.50)"],
+    [0, '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', "$-"],
+    [5, "0;-0;;@", "5"],
+    [0, "0;-0;;@", ""],
+    [0.5, "# ?/?", "0.5"], // fractions are not modelled: General
+    [-0.001, "0.00", "0.00"], // no "-0.00"
+    [100, "[>=100]0;0.00", "100"], // conditions are not modelled: General
+  ])("%s with %s → %s", (value, format, expected) => {
+    expect(formatCellNumber(value, format)).toBe(expected);
+  });
+
+  it.each([
+    [45366, "m/d/yyyy", "2024-03-15"],
+    [45366, "d-mmm-yy", "2024-03-15"],
+    [45366, "mmm yyyy", "2024-03-15"],
+    [45366.604224537, "m/d/yyyy h:mm", "2024-03-15 14:30"],
+    [45366.604224537, "yyyy-mm-dd hh:mm:ss", "2024-03-15 14:30:05"],
+    [0.604224537, "h:mm:ss AM/PM", "14:30:05"],
+    [0.378472222, "h:mm", "09:05"],
+    [1.104166667, "[h]:mm:ss", "26:30:00"],
+    [1, "yyyy-mm-dd", "1900-01-01"],
+    [59, "yyyy-mm-dd", "1900-02-28"],
+    [60, "yyyy-mm-dd", "1900-02-29"],
+    [61, "yyyy-mm-dd", "1900-03-01"],
+    [0.99999999, "hh:mm:ss", "00:00:00"],
+  ])("date %s with %s → %s", (value, format, expected) => {
+    expect(formatCellNumber(value, format)).toBe(expected);
+  });
+
+  it("counts from 1904 when the workbook says so", () => {
+    expect(formatCellNumber(43904, "yyyy-mm-dd", true)).toBe("2024-03-15");
+  });
+
+  it.each([
+    ["m/d/yyyy", true], ["h:mm", true], ["[h]:mm:ss", true], ['yyyy"年"m"月"d"日"', true],
+    ["0.00", false], ["0.00E+00", false], ['0.00 "days"', false], ["General", false], ["@", false],
+  ])("isDateFormat(%s) → %s", (format, expected) => {
+    expect(isDateFormat(format)).toBe(expected);
+  });
+});
+
+describe("readXlsx", () => {
+  it("reads strings, numbers, booleans, errors and formulas", () => {
+    const buf = workbook([{
+      name: "Data",
+      rows:
+        '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="inlineStr"><is><t>inline</t></is></c></row>' +
+        '<row r="2"><c r="A2"><v>42</v></c><c r="B2" t="b"><v>1</v></c><c r="C2" t="b"><v>0</v></c><c r="D2" t="e"><v>#DIV/0!</v></c></row>' +
+        '<row r="3"><c r="A3" t="str"><f>A2&amp;"x"</f><v>42x</v></c><c r="B3"><f>SUM(A1:A2)</f></c><c r="C3"><f>1/0</f><v></v></c></row>',
+    }], { strings: ["name", "a &amp; b"] });
+    expect(csv(buf)).toEqual([
+      "name,a & b,inline,\n42,TRUE,FALSE,#DIV/0!\n42x,=SUM(A1:A2),=1/0,",
+    ]);
+  });
+
+  it("joins rich-text runs, leaves phonetic hints out and decodes escapes", () => {
+    const strings =
+      "<si><r><rPr><b/></rPr><t>bold</t></r><r><t xml:space=\"preserve\"> and plain</t></r></si>" +
+      "<si><t>東京</t><rPh sb=\"0\" eb=\"2\"><t>とうきょう</t></rPh><phoneticPr fontId=\"1\"/></si>" +
+      "<si><t>line_x000D__x000A_two &#x41;&#66;</t></si>" +
+      "<si/>";
+    const buf = workbook([{
+      name: "S",
+      rows: '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>9</v></c><c r="F1"><v>1</v></c></row>',
+    }], { strings });
+    expect(csv(buf)).toEqual(['bold and plain,東京,"line\r\ntwo AB",,,1']);
+  });
+
+  it("shows numbers through their cell style", () => {
+    const buf = workbook([{
+      name: "N",
+      rows: '<row r="1"><c r="A1" s="0"><v>0.256</v></c><c r="B1" s="1"><v>1234.5</v></c><c r="C1" s="2"><v>45366</v></c><c r="D1" s="7"><v>3</v></c></row>',
+    }], { styles: stylesWith(["0%", "#,##0.00", "m/d/yyyy"]) });
+    expect(csv(buf)).toEqual(['26%,"1,234.50",2024-03-15,3']);
+  });
+
+  it("uses built-in formats by id and the 1904 date system", () => {
+    const styles = '<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="14"/><xf numFmtId="10"/></cellXfs>';
+    const buf = workbook([{ name: "B", rows: '<row r="1"><c r="A1" s="1"><v>43904</v></c><c r="B1" s="2"><v>0.5</v></c></row>' }], { styles, date1904: true });
+    expect(csv(buf)).toEqual(["2024-03-15,50.00%"]);
+  });
+
+  it("drops empty rows, starts at the leftmost used column and keeps columns aligned", () => {
+    const buf = workbook([{
+      name: "Gaps",
+      rows:
+        '<row r="1"/>' +
+        '<row r="2"><c r="C2"><v>1</v></c><c r="D2" s="0"/></row>' +
+        '<row r="3"><c r="A3" s="1"/></row>' +
+        '<row r="5"><c r="E5"><v>2</v></c></row>',
+    }]);
+    expect(csv(buf)).toEqual(["1,,\n,,2"]);
+  });
+
+  it("places cells and rows that have no reference after the previous one", () => {
+    const buf = workbook([{ name: "NoRef", rows: "<row><c><v>1</v></c><c><v>2</v></c></row><row><c r=\"B2\"><v>3</v></c><c><v>4</v></c></row>" }]);
+    expect(csv(buf)).toEqual(["1,2,\n,3,4"]);
+  });
+
+  it("quotes fields that hold commas, quotes or line breaks", () => {
+    const buf = workbook([{ name: "Q", rows: '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c></row>' }],
+      { strings: ["a,b", 'say &quot;hi&quot;', "two\nlines", "  padded  "] });
+    expect(csv(buf)).toEqual(['"a,b","say ""hi""","two\nlines",  padded  ']);
+  });
+
+  it("lists sheets in workbook order, skips chart sheets and reads one sheet on request", () => {
+    const buf = workbook([
+      { name: "First", rows: '<row r="1"><c r="A1"><v>1</v></c></row>' },
+      { name: "Chart", chart: true, rows: "<chartsheet/>" },
+      { name: "Third", rows: '<row r="1"><c r="A1"><v>3</v></c></row>' },
+    ]);
+    const all = readXlsx(buf);
+    expect(all.sheetNames).toEqual(["First", "Chart", "Third"]);
+    expect(all.sheets.map((s) => [s.name, s.csv])).toEqual([["First", "1"], ["Third", "3"]]);
+    expect(readXlsx(buf, { sheet: "Third" }).sheets.map((s) => s.name)).toEqual(["Third"]);
+    expect(readXlsx(buf, { sheet: "Missing" }).sheets).toEqual([]);
+  });
+
+  it("reads prefixed element names and absolute relationship targets", () => {
+    const part = '<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData>' +
+      '<x:row r="1"><x:c r="A1" t="inlineStr"><x:is><x:t>prefixed</x:t></x:is></x:c><x:c r="B1"><x:v>7</x:v></x:c></x:row>' +
+      "</x:sheetData></x:worksheet>";
+    expect(csv(workbook([{ name: "P", rows: part }], { absoluteTargets: true }))).toEqual(["prefixed,7"]);
+  });
+
+  it("refuses what is not a workbook, and parts over the size limit", () => {
+    expect(() => readXlsx(Buffer.from("not a zip at all"))).toThrow(/not a zip archive/);
+    const empty = new AdmZip();
+    empty.addFile("hello.txt", Buffer.from("hi"));
+    expect(() => readXlsx(empty.toBuffer())).toThrow(/no workbook part/);
+    const big = workbook([{ name: "Big", rows: `<row r="1"><c r="A1" t="inlineStr"><is><t>${"x".repeat(5000)}</t></is></c></row>` }]);
+    expect(() => readXlsx(big, { maxPartBytes: 1000 })).toThrow(/inflates to \d+ bytes, over the limit of 1000/);
+  });
+
+  it("reads malformed XML in one pass", () => {
+    // Unclosed tags with no ">" after them: a tag pattern that may run past the next "<" scans
+    // to the end of the part from each of them, and this input would take hours, not milliseconds.
+    const part = `<?xml version="1.0"?><worksheet ${NS}><sheetData><row r="1"><c r="A1"><v>1</v></c></row>` +
+      "<row <c ".repeat(200_000);
+    expect(csv(workbook([{ name: "Bad", rows: part }]))).toEqual(["1"]);
+  });
+});
+
+describe("extractDocument for .xlsx", () => {
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "xlsx-reader-")); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("returns one segment per sheet with its header row", async () => {
+    const path = join(dir, "payroll.xlsx");
+    writeFileSync(path, workbook([
+      { name: "Staff", rows: '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row><row r="2"><c r="A2" t="s"><v>2</v></c><c r="B2"><v>5200</v></c></row>' },
+      { name: "Blank" },
+      { name: "Notes", rows: '<row r="1"><c r="A1" t="inlineStr"><is><t>checked</t></is></c></row>' },
+    ], { strings: ["name", "salary", "Ada"] }));
+
+    const all = await extractDocument(path);
+    expect(all.format).toBe("xlsx");
+    expect(all.metadata?.sheetNames).toEqual(["Staff", "Blank", "Notes"]);
+    expect(all.segments).toEqual([
+      { text: "name,salary\nAda,5200", source: { file: path, sheet: "Staff" }, columnHeaders: "name,salary" },
+      { text: "checked", source: { file: path, sheet: "Notes" }, columnHeaders: undefined },
+    ]);
+
+    const one = await extractDocument(path, undefined, "Notes");
+    expect(one.segments.map((s) => s.source.sheet)).toEqual(["Notes"]);
+    const none = await extractDocument(path, undefined, "");
+    expect(none.segments).toHaveLength(2); // an empty sheet name means every sheet, as before
+  });
+});

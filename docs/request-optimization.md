@@ -39,6 +39,8 @@ When you specify a pagination parameter, `raw_read` bypasses the 10K truncation 
 
 **XLSX tip:** always read without `sheet` first — the response lists all available sheet names so you can then target each one individually.
 
+**How sheets read:** each sheet comes back as CSV, one line per row that has values, starting at the leftmost column in use. Numbers appear as their format shows them (`1,234.50`, `26%`, `$1,234.50`). Dates and times appear as ISO 8601 (`2024-03-15`, `2024-03-15 14:30`, `14:30:05`), whatever the sheet's display format, so `03/04/24` cannot be read two ways. A formula shows the value saved with the file; one that was never calculated shows its formula text (`=SUM(B2:B9)`). Only `.xlsx` is read, not `.xls` or `.xlsb`.
+
 **DOCX/text tip:** use `next_offset` from the response to paginate: if `truncated: true`, call again with `offset: <next_offset>`.
 
 ---

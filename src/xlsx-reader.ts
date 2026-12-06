@@ -1,0 +1,536 @@
+/**
+ * Reads the cells of an .xlsx workbook as CSV text, one block per worksheet.
+ *
+ * This replaces the `xlsx` (SheetJS) package. Its last release on npm, 0.18.5, has two
+ * advisories on the reading path (prototype pollution, ReDoS) and no fixed release there.
+ * An .xlsx file is a zip of XML parts, and extraction needs only the cell values, so this
+ * reads them directly. The XML is scanned once, tag by tag, so time grows with the size of
+ * the file whatever it contains.
+ *
+ * What it reads: shared and inline strings (rich-text runs joined, phonetic hints left out),
+ * numbers, booleans, errors, and the value each formula had when the file was last saved.
+ * A formula that was never calculated (written by a tool, never opened in a spreadsheet
+ * program) shows as its formula text, `=SUM(A1:A3)`.
+ *
+ * Numbers are written the way their number format shows them for the common formats:
+ * decimals, thousands separators, percent, currency and other literal text, scientific.
+ * Dates and times are written as ISO 8601 (2024-03-15, 2024-03-15 14:30, 14:30:05) rather
+ * than in the file's display format, so that 03/04/24 cannot be read two ways.
+ *
+ * Rows without values are left out. Each row has a field for every column from the
+ * leftmost to the rightmost column with a value, so the columns line up.
+ *
+ * Not read: .xls and .xlsb (different formats), styles, comments, charts, merged-cell fill.
+ */
+
+import AdmZip from "adm-zip";
+import { posix } from "node:path";
+
+export interface XlsxSheet {
+  name: string;
+  csv: string;
+}
+
+export interface XlsxWorkbook {
+  /** Every sheet in workbook order, chart sheets included. */
+  sheetNames: string[];
+  /** The worksheets read, in workbook order. */
+  sheets: XlsxSheet[];
+}
+
+export interface XlsxReadOptions {
+  /** Read only the sheet with this name. */
+  sheet?: string;
+  /** Refuse any part that would inflate past this many bytes. Default 256 MiB. */
+  maxPartBytes?: number;
+}
+
+const DEFAULT_MAX_PART_BYTES = 256 * 1024 * 1024;
+
+// ── XML ──────────────────────────────────────────────────────────
+
+interface Tag {
+  /** Local name: <x:row> is "row". */
+  name: string;
+  close: boolean;
+  selfClose: boolean;
+  attrs: string;
+  /** Offsets of the tag in the document. */
+  start: number;
+  end: number;
+}
+
+/** Every element tag in `xml`, in order. A tag cannot contain < or >, so no match looks past
+ *  the next one: one pass over the text, however malformed. Comments, processing instructions
+ *  and CDATA are not tags here. */
+function* tags(xml: string): Generator<Tag> {
+  for (const m of xml.matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)([^<>]*?)(\/?)>/g)) {
+    yield {
+      name: m[2]!,
+      close: m[1] === "/",
+      selfClose: m[4] === "/",
+      attrs: m[3]!,
+      start: m.index!,
+      end: m.index! + m[0].length,
+    };
+  }
+}
+
+/** An element's attributes, keyed by local name (r:id is "id"). */
+function attributes(text: string): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const m of text.matchAll(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+    const local = m[1]!.slice(m[1]!.lastIndexOf(":") + 1);
+    out.set(local, decodeXml(m[2] ?? m[3] ?? ""));
+  }
+  return out;
+}
+
+const XML_ENTITIES: Record<string, string> = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'" };
+
+function decodeXml(text: string): string {
+  if (!text.includes("&")) return text;
+  return text.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|lt|gt|amp|quot|apos);/gi, (whole, name: string) => {
+    if (name[0] === "#") {
+      const code = /^#x/i.test(name) ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+    }
+    return XML_ENTITIES[name.toLowerCase()] ?? whole;
+  });
+}
+
+/** Cell text as Excel stores it: XML-escaped, and characters XML cannot carry as _xHHHH_. */
+function decodeCellText(text: string): string {
+  return decodeXml(text).replace(/_x([0-9a-f]{4})_/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+// ── Package parts ────────────────────────────────────────────────
+
+interface Relationship {
+  type: string;
+  target: string;
+}
+
+/** The relationships of a part, with targets resolved to part names. */
+function relationships(xml: string | null, partName: string): Map<string, Relationship> {
+  const out = new Map<string, Relationship>();
+  if (!xml) return out;
+  const dir = posix.dirname(partName);
+  for (const tag of tags(xml)) {
+    if (tag.close || tag.name !== "Relationship") continue;
+    const a = attributes(tag.attrs);
+    const id = a.get("Id");
+    const target = a.get("Target");
+    if (!id || !target || a.get("TargetMode") === "External") continue;
+    const resolved = target.startsWith("/") ? target.slice(1) : posix.normalize(posix.join(dir, target));
+    out.set(id, { type: a.get("Type") ?? "", target: resolved });
+  }
+  return out;
+}
+
+function relsPartFor(partName: string): string {
+  return posix.join(posix.dirname(partName), "_rels", `${posix.basename(partName)}.rels`);
+}
+
+function firstOfType(rels: Map<string, Relationship>, suffix: string): string | undefined {
+  for (const r of rels.values()) if (r.type.endsWith(suffix)) return r.target;
+  return undefined;
+}
+
+// ── Number formats ───────────────────────────────────────────────
+
+/** Built-in formats by id. Dates are written as ISO whatever the code, so 14 and 22 need only be dates. */
+const BUILTIN_FORMATS: Record<number, string> = {
+  0: "General", 1: "0", 2: "0.00", 3: "#,##0", 4: "#,##0.00",
+  5: '"$"#,##0_);("$"#,##0)', 6: '"$"#,##0_);[Red]("$"#,##0)',
+  7: '"$"#,##0.00_);("$"#,##0.00)', 8: '"$"#,##0.00_);[Red]("$"#,##0.00)',
+  9: "0%", 10: "0.00%", 11: "0.00E+00", 12: "# ?/?", 13: "# ??/??",
+  14: "yyyy-mm-dd", 15: "d-mmm-yy", 16: "d-mmm", 17: "mmm-yy",
+  18: "h:mm AM/PM", 19: "h:mm:ss AM/PM", 20: "h:mm", 21: "h:mm:ss", 22: "yyyy-mm-dd h:mm",
+  37: "#,##0_);(#,##0)", 38: "#,##0_);[Red](#,##0)", 39: "#,##0.00_);(#,##0.00)", 40: "#,##0.00_);[Red](#,##0.00)",
+  45: "mm:ss", 46: "[h]:mm:ss", 47: "mm:ss.0", 48: "##0.0E+0", 49: "@",
+};
+
+/** Built-in ids that are dates in East Asian locales, where the code itself depends on the locale. */
+const isLocaleDateId = (id: number) => (id >= 27 && id <= 36) || (id >= 50 && id <= 58);
+
+interface FormatChar {
+  ch: string;
+  /** Shown as written: quoted text, escaped characters, currency symbols. */
+  literal: boolean;
+}
+
+/** Split a format code into sections at the semicolons that are not quoted or escaped. */
+function formatSections(code: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i]!;
+    if (ch === '"') {
+      const end = code.indexOf('"', i + 1);
+      const stop = end === -1 ? code.length : end + 1;
+      current += code.slice(i, stop);
+      i = stop - 1;
+    } else if (ch === "\\" && i + 1 < code.length) {
+      current += code.slice(i, i + 2);
+      i++;
+    } else if (ch === ";") {
+      out.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  out.push(current);
+  return out;
+}
+
+/** The characters of one section, each marked literal or not. Padding (_x), fill (*x), colours,
+ *  conditions and locale tags are dropped; [$€-407] becomes the literal €. */
+function formatChars(section: string): FormatChar[] {
+  const out: FormatChar[] = [];
+  const push = (text: string, literal: boolean) => { for (const ch of text) out.push({ ch, literal }); };
+  for (let i = 0; i < section.length; i++) {
+    const ch = section[i]!;
+    if (ch === '"') {
+      const end = section.indexOf('"', i + 1);
+      const stop = end === -1 ? section.length : end;
+      push(section.slice(i + 1, stop), true);
+      i = stop;
+    } else if (ch === "\\") {
+      push(section[i + 1] ?? "", true);
+      i++;
+    } else if (ch === "_" || ch === "*") {
+      i++; // the next character only sets a width
+    } else if (ch === "[") {
+      const end = section.indexOf("]", i + 1);
+      const stop = end === -1 ? section.length : end;
+      const inner = section.slice(i + 1, stop);
+      if (inner.startsWith("$")) push(inner.slice(1).split("-")[0]!, true);
+      else if (/^(h+|m+|s+)$/i.test(inner)) push(`[${inner}]`, false); // elapsed time
+      i = stop;
+    } else {
+      push(ch, false);
+    }
+  }
+  return out;
+}
+
+const codeOf = (chars: FormatChar[]) => chars.filter((c) => !c.literal).map((c) => c.ch).join("");
+
+function isDateCode(code: string): boolean {
+  return !/general/i.test(code) && /[ymdhs]|am\/pm|a\/p/i.test(code.replace(/E[+-]/gi, ""));
+}
+
+/** Whether a number format shows its value as a date or time. */
+export function isDateFormat(format: string): boolean {
+  return isDateCode(codeOf(formatChars(formatSections(format)[0] ?? "")));
+}
+
+/** A number as Excel's General format shows it, without its width limit. */
+function generalNumber(value: number): string {
+  if (Number.isInteger(value) && Math.abs(value) < 1e21) return String(value);
+  return String(Number(value.toPrecision(15))).replace(/e([+-])(\d)$/, "e$10$2").replace("e", "E");
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** A serial date-time as ISO 8601: date, date and time, or time alone. */
+function formatDate(serial: number, code: string, date1904: boolean): string {
+  const elapsed = /\[(h+|m+|s+)\]/i.test(code);
+  const hasTime = elapsed || /[hs]|am\/pm|a\/p/i.test(code);
+  const hasDate = !elapsed && (/[yd]/i.test(code) || (/m/i.test(code) && !hasTime));
+  const withSeconds = /s/i.test(code);
+  const clock = (totalSeconds: number) => {
+    const h = Math.floor(totalSeconds / 3600);
+    const m = Math.floor(totalSeconds / 60) % 60;
+    return `${pad2(h)}:${pad2(m)}${withSeconds ? `:${pad2(totalSeconds % 60)}` : ""}`;
+  };
+
+  if (elapsed) return `${serial < 0 ? "-" : ""}${clock(Math.round(Math.abs(serial) * 86400))}`;
+  let days = Math.floor(serial);
+  let seconds = Math.round((serial - days) * 86400);
+  if (seconds >= 86400) { seconds -= 86400; days += 1; }
+  if (!hasDate) return clock(seconds);
+
+  let date: string;
+  if (!date1904 && days === 60) {
+    date = "1900-02-29"; // Excel counts 1900 as a leap year, and serial 60 is that day
+  } else {
+    // 1900 system: serial 1 is 1900-01-01; serials before the false leap day are one day off.
+    const base = date1904 ? Date.UTC(1904, 0, 1) : Date.UTC(1899, 11, 30);
+    const d = new Date(base + (!date1904 && days < 60 ? days + 1 : days) * 86_400_000);
+    date = `${String(d.getUTCFullYear()).padStart(4, "0")}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  }
+  return hasTime ? `${date} ${clock(seconds)}` : date;
+}
+
+const isDigitSlot = (c: FormatChar | undefined) => !!c && !c.literal && /[0#?]/.test(c.ch);
+
+/** Show `value` with the number format `format`. Formats not modelled here fall back to General. */
+export function formatCellNumber(value: number, format: string, date1904 = false): string {
+  if (!Number.isFinite(value)) return String(value);
+  if (!format || /^general$/i.test(format.trim())) return generalNumber(value);
+  const sections = formatSections(format);
+  if (sections.some((s) => /\[[<>=]/.test(s))) return generalNumber(value); // conditional sections
+
+  // A negative value in a format with a negative section shows its magnitude there: (1,234).
+  const ownSign = value < 0 && sections.length >= 2;
+  const section = ownSign ? sections[1]! : value === 0 && sections.length >= 3 ? sections[2]! : sections[0]!;
+  const v = ownSign ? -value : value;
+  const chars = formatChars(section);
+  const code = codeOf(chars);
+  if (chars.length === 0) return ""; // an empty section hides the value
+  if (/general/i.test(code)) {
+    return chars.map((c) => c.ch).join("").replace(/general/i, generalNumber(v));
+  }
+  if (isDateCode(code)) return formatDate(value, code, date1904);
+  if (!/[0#?]/.test(code) && !code.includes("@")) return chars.map((c) => c.ch).join(""); // text only: "zero"
+  if (code.includes("/") || code.includes("@") || Math.abs(v) >= 1e21) {
+    return generalNumber(value); // fractions and text formats
+  }
+
+  const first = chars.findIndex(isDigitSlot);
+  let last = chars.length - 1;
+  while (!isDigitSlot(chars[last])) last--;
+  const exponent = chars.findIndex((c, i) => i > first && !c.literal && /^e$/i.test(c.ch) && /^[+-]$/.test(chars[i + 1]?.ch ?? ""));
+
+  let scale = 1;
+  for (const c of chars) if (!c.literal && c.ch === "%") scale *= 100;
+  // Commas straight after the last digit slot divide by a thousand each: #,##0, shows thousands.
+  let after = last + 1;
+  while (chars[after] && !chars[after]!.literal && chars[after]!.ch === ",") { scale /= 1000; after++; }
+
+  const digits = codeOf(chars.slice(first, exponent >= 0 ? exponent : last + 1));
+  const [intCode = "", fracCode = ""] = digits.split(".");
+  const maxDecimals = (fracCode.match(/[0#?]/g) ?? []).length;
+  const minDecimals = (fracCode.match(/0/g) ?? []).length;
+  const minInt = (intCode.match(/0/g) ?? []).length;
+  const magnitude = Math.abs(v * scale);
+
+  let body: string;
+  if (exponent >= 0) {
+    const [mantissa = "", exp = "0"] = magnitude.toExponential(maxDecimals).split("e");
+    const e = Number(exp);
+    const expWidth = codeOf(chars.slice(exponent + 2)).match(/^[0#?]+/)?.[0].length ?? 1;
+    const sign = e < 0 ? "-" : chars[exponent + 1]!.ch === "+" ? "+" : "";
+    body = `${mantissa}E${sign}${String(Math.abs(e)).padStart(expWidth, "0")}`;
+  } else {
+    let [intPart = "", fracPart = ""] = magnitude.toFixed(maxDecimals).split(".");
+    // Optional decimal slots (# and ?) drop trailing zeros; required ones (0) keep them.
+    while (fracPart.length > minDecimals && fracPart.endsWith("0")) fracPart = fracPart.slice(0, -1);
+    if (minInt === 0 && intPart === "0") intPart = "";
+    intPart = intPart.padStart(minInt, "0");
+    if (/[0#?],+[0#?]/.test(intCode)) intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    body = fracPart ? `${intPart}.${fracPart}` : intPart;
+  }
+
+  const text = (from: number, to: number) => chars.slice(from, to).map((c) => c.ch).join("");
+  const prefix = text(0, first);
+  const suffix = text(after, chars.length);
+  const minus = value < 0 && !ownSign && /[1-9]/.test(body) ? "-" : "";
+  return `${minus}${prefix}${body}${suffix}`;
+}
+
+// ── Workbook parts ───────────────────────────────────────────────
+
+/** The number format of each cell style, by style index. */
+function readStyles(xml: string | null): string[] {
+  if (!xml) return [];
+  const custom = new Map<number, string>();
+  const formats: string[] = [];
+  let inCellXfs = false;
+  for (const tag of tags(xml)) {
+    if (tag.name === "cellXfs") {
+      inCellXfs = !tag.close && !tag.selfClose;
+    } else if (tag.name === "numFmt" && !tag.close) {
+      const a = attributes(tag.attrs);
+      const id = Number(a.get("numFmtId"));
+      if (Number.isInteger(id)) custom.set(id, a.get("formatCode") ?? "General");
+    } else if (tag.name === "xf" && inCellXfs && !tag.close) {
+      const id = Number(attributes(tag.attrs).get("numFmtId") ?? 0);
+      formats.push(custom.get(id) ?? BUILTIN_FORMATS[id] ?? (isLocaleDateId(id) ? "yyyy-mm-dd" : "General"));
+    }
+  }
+  return formats;
+}
+
+/** The text of each string item (<si>): every <t>, phonetic runs (<rPh>) left out. */
+function readSharedStrings(xml: string | null): string[] {
+  if (!xml) return [];
+  const out: string[] = [];
+  let current: string | null = null;
+  let phonetic = false;
+  let textFrom = -1;
+  for (const tag of tags(xml)) {
+    if (tag.name === "si") {
+      if (tag.selfClose) out.push("");
+      else if (!tag.close) current = "";
+      else if (current !== null) { out.push(decodeCellText(current)); current = null; }
+    } else if (tag.name === "rPh") {
+      phonetic = !tag.close && !tag.selfClose;
+    } else if (tag.name === "t" && current !== null && !phonetic) {
+      if (tag.close && textFrom >= 0) current += xml.slice(textFrom, tag.start);
+      textFrom = !tag.close && !tag.selfClose ? tag.end : -1;
+    }
+  }
+  return out;
+}
+
+function columnIndex(letters: string): number {
+  let n = 0;
+  for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+const csvField = (text: string) => (/[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text);
+
+interface CellState {
+  col: number;
+  type: string;
+  style: number;
+  value?: string;
+  formula?: string;
+  inline: string | null;
+}
+
+function readSheet(xml: string, strings: string[], formats: string[], date1904: boolean): string {
+  const rows = new Map<number, Map<number, string>>();
+  let minCol = Infinity;
+  let maxCol = -1;
+  let row = -1;
+  let col = -1;
+  let cell: CellState | null = null;
+  let textFrom = -1;
+  let phonetic = false;
+
+  const finish = (c: CellState) => {
+    let text: string;
+    if (c.type === "inlineStr") text = decodeCellText(c.inline ?? "");
+    else if (c.value === undefined || c.value === "") text = c.formula ? `=${decodeXml(c.formula)}` : "";
+    else if (c.type === "s") text = strings[Number(c.value)] ?? "";
+    else if (c.type === "b") text = c.value.trim() === "1" ? "TRUE" : "FALSE";
+    else if (c.type === "str" || c.type === "e") text = decodeCellText(c.value);
+    else if (c.type === "d") text = decodeXml(c.value).replace(/T00:00:00(\.0+)?Z?$/, "").replace(/(\.0+)?Z$/, "").replace("T", " ");
+    else {
+      const n = Number(c.value);
+      text = Number.isNaN(n) || c.value.trim() === ""
+        ? decodeXml(c.value)
+        : formatCellNumber(n, formats[c.style] ?? "General", date1904);
+    }
+    if (text === "") return;
+    let cells = rows.get(row);
+    if (!cells) rows.set(row, (cells = new Map()));
+    cells.set(c.col, text);
+    minCol = Math.min(minCol, c.col);
+    maxCol = Math.max(maxCol, c.col);
+  };
+
+  for (const tag of tags(xml)) {
+    switch (tag.name) {
+      case "row":
+        if (!tag.close) {
+          const r = Number(attributes(tag.attrs).get("r"));
+          row = Number.isInteger(r) && r > 0 ? r - 1 : row + 1;
+          col = -1;
+        }
+        break;
+      case "c":
+        if (tag.close) {
+          if (cell) finish(cell);
+          cell = null;
+        } else {
+          const a = attributes(tag.attrs);
+          const ref = a.get("r")?.match(/^\$?([A-Z]{1,3})\$?\d+$/i);
+          col = ref ? columnIndex(ref[1]!) : col + 1;
+          const style = Number(a.get("s") ?? 0);
+          cell = { col, type: a.get("t") ?? "n", style: Number.isInteger(style) ? style : 0, inline: null };
+          if (tag.selfClose) cell = null; // no value
+        }
+        break;
+      case "v":
+      case "f":
+        if (!cell) break;
+        if (tag.close && textFrom >= 0) {
+          cell[tag.name === "v" ? "value" : "formula"] = xml.slice(textFrom, tag.start);
+          textFrom = -1;
+        } else if (!tag.close && !tag.selfClose) {
+          textFrom = tag.end;
+        }
+        break;
+      case "is":
+        if (cell && !tag.close) cell.inline = "";
+        break;
+      case "rPh":
+        phonetic = !tag.close && !tag.selfClose;
+        break;
+      case "t":
+        if (!cell || cell.inline === null || phonetic) break;
+        if (tag.close && textFrom >= 0) {
+          cell.inline += xml.slice(textFrom, tag.start);
+          textFrom = -1;
+        } else if (!tag.close && !tag.selfClose) {
+          textFrom = tag.end;
+        }
+        break;
+    }
+  }
+
+  const lines: string[] = [];
+  for (const index of [...rows.keys()].sort((x, y) => x - y)) {
+    const cells = rows.get(index)!;
+    const fields: string[] = [];
+    for (let c = minCol; c <= maxCol; c++) fields.push(csvField(cells.get(c) ?? ""));
+    lines.push(fields.join(","));
+  }
+  return lines.join("\n");
+}
+
+/** Read the worksheets of an .xlsx file (a path or its contents) as CSV text. */
+export function readXlsx(file: string | Buffer, options: XlsxReadOptions = {}): XlsxWorkbook {
+  const maxPartBytes = options.maxPartBytes ?? DEFAULT_MAX_PART_BYTES;
+  let zip: AdmZip;
+  try {
+    zip = new AdmZip(file);
+  } catch (err) {
+    throw new Error(`Not an .xlsx workbook: it is not a zip archive (${(err as Error).message}).`);
+  }
+  // Part names are compared without regard to case (Open Packaging Conventions).
+  const entries = new Map(zip.getEntries().map((e) => [e.entryName.replace(/^\/+/, "").toLowerCase(), e]));
+  const part = (name: string): string | null => {
+    const entry = entries.get(name.toLowerCase());
+    if (!entry || entry.isDirectory) return null;
+    if (entry.header.size > maxPartBytes) {
+      throw new Error(`Not read: ${name} in this workbook inflates to ${entry.header.size} bytes, over the limit of ${maxPartBytes}.`);
+    }
+    return entry.getData().toString("utf-8");
+  };
+
+  const workbookName = firstOfType(relationships(part("_rels/.rels"), ""), "/officeDocument") ?? "xl/workbook.xml";
+  const workbook = part(workbookName);
+  if (!workbook) throw new Error("Not an .xlsx workbook: it has no workbook part.");
+  const rels = relationships(part(relsPartFor(workbookName)), workbookName);
+  const dir = posix.dirname(workbookName);
+  const strings = readSharedStrings(part(firstOfType(rels, "/sharedStrings") ?? posix.join(dir, "sharedStrings.xml")));
+  const formats = readStyles(part(firstOfType(rels, "/styles") ?? posix.join(dir, "styles.xml")));
+
+  let date1904 = false;
+  const sheetNames: string[] = [];
+  const sheets: XlsxSheet[] = [];
+  for (const tag of tags(workbook)) {
+    if (tag.close) continue;
+    if (tag.name === "workbookPr") {
+      date1904 = /^(1|true)$/i.test(attributes(tag.attrs).get("date1904") ?? "");
+    } else if (tag.name === "sheet") {
+      const a = attributes(tag.attrs);
+      const name = a.get("name") ?? "";
+      sheetNames.push(name);
+      if (options.sheet !== undefined && name !== options.sheet) continue;
+      const rel = rels.get(a.get("id") ?? "");
+      if (!rel || !rel.type.endsWith("/worksheet")) continue; // chart and dialog sheets have no cells
+      const xml = part(rel.target);
+      if (xml) sheets.push({ name, csv: readSheet(xml, strings, formats, date1904) });
+    }
+  }
+  return { sheetNames, sheets };
+}

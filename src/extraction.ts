@@ -198,15 +198,10 @@ export async function extractDocument(filePath: string, pages?: string, sheet?: 
   }
 
   if (ext === ".xlsx") {
-    const XLSX = await import("xlsx");
-    const wb = XLSX.readFile(filePath);
-    const sheetNames = wb.SheetNames;
+    const { readXlsx } = await import("./xlsx-reader.js");
+    const { sheetNames, sheets } = readXlsx(filePath, { sheet: sheet || undefined });
     const segments: ExtractionSegment[] = [];
-    const sheetsToRead = sheet ? sheetNames.filter(n => n === sheet) : sheetNames;
-    for (const name of sheetsToRead) {
-      const ws = wb.Sheets[name];
-      if (!ws) continue;
-      const csv = XLSX.utils.sheet_to_csv(ws);
+    for (const { name, csv } of sheets) {
       const trimmed = csv.trim();
       if (trimmed) {
         // Capture the header row so chunkSegments can prepend it to non-first chunks.

@@ -466,6 +466,16 @@ function contentKey(body: string): string {
       out.push(`${CODE}${line}`);
       continue;
     }
+    // An empty line between two lines of code belongs to the code block.
+    if (line === "" && out.length > 0 && prose === "" && out[out.length - 1]!.startsWith(CODE)) {
+      let next = i + 1;
+      while (next < lines.length && lines[next] === "") next++;
+      const nextMask = masked[next] ?? "";
+      if (next < lines.length && nextMask !== "" && !/[^\u0000]/.test(nextMask)) {
+        out.push(CODE);
+        continue;
+      }
+    }
     // prose, possibly with code spans: the spans exact, the rest as prose
     let piece = "";
     for (let k = 0; k < line.length; k++) {

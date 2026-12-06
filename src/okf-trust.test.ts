@@ -45,6 +45,8 @@ describe("okf trust helpers", () => {
     expect(sameContent("Run `a b`  now.", "Run `a b` now.")).toBe(true);
     expect(sameContent("Text\n\n    indented code\n", "Text\n\n      indented code\n")).toBe(false);
     expect(sameContent("```\n[[not-a-link]]\n```", "```\nnot-a-link\n```")).toBe(false);
+    expect(sameContent("```\na = 1\n\n\nb = 2\n```", "```\na = 1\n\nb = 2\n```")).toBe(false); // blank lines inside code
+    expect(sameContent("Para one.\n\n\nPara two.", "Para one.\n\nPara two.")).toBe(true);
   });
 
   it("okfTrust says when a review no longer counts", () => {

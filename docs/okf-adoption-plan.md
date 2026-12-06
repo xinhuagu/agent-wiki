@@ -1,5 +1,10 @@
 # OKF Adoption Plan
 
+> **Note (December 2026):** "OKF" in this document means agent-wiki's own package
+> format, not the Open Knowledge Format specification published by Google Cloud.
+> Phases 3 to 5 below are replaced by
+> [`okf-compat-plan.md`](okf-compat-plan.md), which targets the upstream format.
+
 This document evaluates whether `agent-wiki` can adopt the Open Knowledge
 Format (OKF) direction described in
 [`open-knowledge-format.md`](open-knowledge-format.md), based on the current

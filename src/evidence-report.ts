@@ -378,7 +378,7 @@ function aggregateSourceDrift(wiki: Wiki): SourceDriftSection {
   };
 }
 
-function aggregateSourceCoverage(wiki: Wiki): SourceCoverage {
+export function aggregateSourceCoverage(wiki: Wiki): SourceCoverage {
   let total = 0;
   let grounded = 0;
   let synthesis = 0;

@@ -47,6 +47,7 @@ import type { SerializedDb2LineageEntry } from "./cobol/db2-table-lineage.js";
 import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
 import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./cobol/graph.js";
 import { recordDispute, withdrawDispute } from "./disputes.js";
+import { buildStatus, pagesWithoutSources } from "./status.js";
 
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
@@ -471,13 +472,17 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
           "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
           "- `dispute`: Record that two pages disagree when lint does not see it (\"supports batch mode\" against \"does not support batch mode\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
+          "- `worklist`: What needs attention, most urgent first: pages to rewrite because a cited source changed, pairs of pages to reconcile, reviews that lapsed, raw files no page cites. Each item says why and what to do. Filter with `kind`, cap with `limit`.\n" +
+          "- `status`: The state of the workspace in one answer: pages and how many cite sources, raw files and how many are cited, what is due by kind, when lint last ran, the version. Start here in an unfamiliar workspace.\n" +
+          "- `verify`: Record that `by` (an OKF actor such as human:ana) checked `page` against its sources.\n" +
+          "- `export`: Write the wiki as an OKF v0.3 bundle to `out`.\n" +
           "- `import`: Import an Open Knowledge Format (OKF) v0.3 bundle from `path` (a directory or a .zip) into wiki/. The bundle is checked first and refused, with the rule it breaks, when it is not conformant; nothing is converted. Refuses to replace existing files unless `overwrite` is true. Set `dry_run` to check and list what would be copied without writing.",
         inputSchema: {
           type: "object" as const,
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "import", "export", "verify", "worklist"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "import", "export", "verify", "worklist", "status"],
               description: "Administration action to perform",
             },
             path: {
@@ -3056,6 +3061,15 @@ export async function handleTool(
       return JSON.stringify({ ...list, evidence }, null, 2);
     }
 
+    case "wiki_status": {
+      const st = buildStatus(wiki);
+      const evidence = strongDeterministic(
+        `${st.pages.total} page(s), ${pagesWithoutSources(st.pages)} without sources; ${st.raw.total} raw file(s), ${st.raw.uncited} not cited; ` +
+          `${st.due.total} item(s) due; lint ${st.lastLint ? `last ran ${st.lastLint.at}` : "has not run"}.`,
+      );
+      return JSON.stringify({ ...st, evidence }, null, 2);
+    }
+
     case "wiki_verify": {
       const page = args.page;
       const by = args.by;
@@ -4050,7 +4064,8 @@ export async function handleTool(
         case "export": return handleTool(wiki, "wiki_export", args, opts);
         case "verify": return handleTool(wiki, "wiki_verify", args, opts);
         case "worklist": return handleTool(wiki, "wiki_worklist", args, opts);
-        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | import`);
+        case "status": return handleTool(wiki, "wiki_status", args, opts);
+        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | dispute | import | export | verify | worklist | status`);
       }
     }
 

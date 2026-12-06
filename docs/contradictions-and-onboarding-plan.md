@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0 to A3, B1 and B5 below are done; A0 was not part of the original plan.
+Status: proposed. A0 to A3, B1, B2 and B5 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -286,7 +286,7 @@ it prints how far the answer can be trusted and what to write when nothing
 matches. The test compares the README's example output with what the commands
 print, masking only dates and scores.
 
-**B2. One command for the state of a workspace.** *Small.*
+**B2. One command for the state of a workspace.** *Small.* Done.
 
 `agent-wiki status` and `wiki_admin` `action: "status"`: pages and how many have
 sources, raw files and how many are cited, what is due by kind, when lint last
@@ -295,6 +295,13 @@ nothing new.
 
 Done when every number in it can be traced to one of the existing reports and
 agrees with it.
+
+As built (`src/status.ts`, tested in `src/status.test.ts` against each report):
+pages come from the evidence report's source coverage, raw files from
+`raw_coverage`, what is due from the worklist summary, the last lint from
+`wiki/log.md`. Raw files a page does not cite can outnumber the `ingest` items:
+a newer version of a cited file is listed as the reason to rewrite that page,
+not as something to ingest.
 
 **B3. A short tool list for agents.** *Medium.*
 

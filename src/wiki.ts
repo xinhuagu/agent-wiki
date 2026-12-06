@@ -71,6 +71,8 @@ export interface RawDocument {
 export interface LintIssue {
   severity: "error" | "warning" | "info";
   page: string;
+  /** For a contradiction: the other page of the pair. */
+  otherPage?: string;
   message: string;
   suggestion?: string;
   autoFixable: boolean;
@@ -442,9 +444,12 @@ function resolveBooleanFlag(envValue: string | undefined, yamlValue: unknown, de
   return defaultValue;
 }
 
-/** Check if a page path is a system page.
- *  Root-level: index.md, log.md, timeline.md, evidence-report.md.
- *  Nested: any * /index.md — reserved for auto-generated directory indexes. */
+/** The error for adding a file to raw/ under a name that is taken. */
+function rawExists(filename: string): string {
+  return `raw/${filename} already exists, and files in raw/ never change. To add a newer copy, call raw_ingest ` +
+    `again with auto_version: true (it is stored next to it as a new version); to add a different file, give another filename.`;
+}
+
 /** `lint.units` from .agent-wiki.yaml: each entry a unit name, or `{ name, as, factor }`
  *  for a multiple of another unit. Entries that are neither are ignored. */
 function configuredUnits(value: unknown): ConfiguredUnit[] {
@@ -462,6 +467,9 @@ function configuredUnits(value: unknown): ConfiguredUnit[] {
   return out;
 }
 
+/** Check if a page path is a system page.
+ *  Root-level: index.md, log.md, timeline.md, evidence-report.md.
+ *  Nested: any * /index.md — reserved for auto-generated directory indexes. */
 export function isSystemPage(pagePath: string): boolean {
   const normalized = pagePath.replace(/\\/g, "/");
   if (SYSTEM_PAGES.has(normalized)) return true;
@@ -475,20 +483,20 @@ export function isSystemPage(pagePath: string): boolean {
  */
 export function safePath(base: string, userPath: string): string {
   if (!userPath || typeof userPath !== "string") {
-    throw new Error("Path must be a non-empty string");
+    throw new Error('A path is required, relative to wiki/ or raw/, e.g. "notes/cutoff.md".');
   }
   // Reject absolute paths outright
   if (userPath.startsWith("/") || userPath.startsWith("\\")) {
-    throw new Error(`Absolute paths are not allowed: "${userPath}"`);
+    throw new Error(`"${userPath}" is an absolute path. Give the path relative to wiki/ or raw/, e.g. "notes/cutoff.md".`);
   }
   // Reject null bytes (poison byte attack)
   if (userPath.includes("\0")) {
-    throw new Error("Path contains null bytes");
+    throw new Error("The path contains a null byte. Give a plain path relative to wiki/ or raw/.");
   }
   const resolved = resolve(base, userPath);
   const normalizedBase = resolve(base);
   if (!resolved.startsWith(normalizedBase + "/")) {
-    throw new Error(`Path traversal detected: "${userPath}" escapes the allowed directory`);
+    throw new Error(`"${userPath}" leads outside the folder it has to stay in (wiki/ or raw/). Give a path inside it, without "..".`);
   }
   return resolved;
 }
@@ -878,9 +886,9 @@ _Chronological view of all knowledge in this wiki._
     );
     if (!allowed) {
       throw new Error(
-        `sourcePath "${originalPath}" is outside allowed directories. ` +
-        `Allowed: [${this.config.allowedSourceDirs.join(", ")}]. ` +
-        `Configure security.allowed_source_dirs in .agent-wiki.yaml to widen access.`
+        `source_path "${originalPath}" is outside the folders files may be copied from ` +
+        `(${this.config.allowedSourceDirs.join(", ")}). Copy the file into one of them, or pass its ` +
+        `text as content, or add its folder to security.allowed_source_dirs in .agent-wiki.yaml.`
       );
     }
   }
@@ -909,8 +917,8 @@ _Chronological view of all knowledge in this wiki._
 
     if (filtered.length === 0) {
       throw new Error(
-        `No files found in directory "${dirPath}"` +
-        (opts.pattern ? ` matching pattern "${opts.pattern}"` : "")
+        `No files found in the folder "${dirPath}"` +
+        (opts.pattern ? ` matching "${opts.pattern}". Check the path and the pattern.` : ". Check the path.")
       );
     }
 
@@ -977,7 +985,7 @@ _Chronological view of all knowledge in this wiki._
 
     // Immutability guard — never overwrite existing raw files
     if (existsSync(rawPath)) {
-      throw new Error(`Raw file already exists: ${actualFilename}. Raw files are immutable.`);
+      throw new Error(rawExists(actualFilename));
     }
 
     mkdirSync(dirname(rawPath), { recursive: true });
@@ -990,11 +998,11 @@ _Chronological view of all knowledge in this wiki._
       const resolvedSource = resolve(opts.sourcePath);
       this._validateSourcePath(resolvedSource, opts.sourcePath);
       if (!existsSync(resolvedSource)) {
-        throw new Error("Either content or a valid sourcePath is required");
+        throw new Error(`source_path "${opts.sourcePath}" does not exist on this machine. Check the path, or pass the text as content.`);
       }
       copyFileSync(resolvedSource, rawPath);
     } else {
-      throw new Error("Either content or a valid sourcePath is required");
+      throw new Error("Nothing to add: give content (the text of the file) or source_path (a file on this machine).");
     }
 
     // Compute hash and size
@@ -1055,6 +1063,26 @@ _Chronological view of all knowledge in this wiki._
     }
 
     return `${root}_v${maxVersion + 1}${ext}`;
+  }
+
+  /**
+   * Record a file that was put into raw/ without raw_ingest: write its metadata sidecar
+   * from the file as it is now, so that later changes to it are noticed. Where it came
+   * from is not known and is not made up.
+   */
+  rawRecord(relativePath: string): RawDocument {
+    const fullPath = safePath(this.config.rawDir, relativePath);
+    const buf = readFileSync(fullPath);
+    const doc: RawDocument = {
+      path: relativePath,
+      downloadedAt: statSync(fullPath).mtime.toISOString(),
+      sha256: createHash("sha256").update(buf).digest("hex"),
+      size: buf.length,
+      mimeType: guessMime(relativePath),
+      description: "Found in raw/ without a record; recorded by lint as it was then. Where it came from is not known.",
+    };
+    writeFileSync(fullPath + ".meta.yaml", yaml.dump(doc, { lineWidth: 100 }));
+    return doc;
   }
 
   /**
@@ -1502,7 +1530,7 @@ _Chronological view of all knowledge in this wiki._
     // ── Immutability guard ──
     const rawPath = safePath(this.config.rawDir, inferredFilename);
     if (existsSync(rawPath)) {
-      throw new Error(`Raw file already exists: ${inferredFilename}. Raw files are immutable.`);
+      throw new Error(rawExists(inferredFilename));
     }
 
     mkdirSync(dirname(rawPath), { recursive: true });
@@ -1516,7 +1544,7 @@ _Chronological view of all knowledge in this wiki._
     });
 
     if (!response.ok) {
-      throw new Error(`Download failed: HTTP ${response.status} ${response.statusText} — ${resolvedUrl}`);
+      throw new Error(`Download failed: ${resolvedUrl} answered HTTP ${response.status} ${response.statusText}. Check the URL; if the site needs a login, download the file yourself and add it with raw_ingest mode add.`);
     }
 
     // Update filename extension based on content-type if it was generic
@@ -1586,12 +1614,12 @@ _Chronological view of all knowledge in this wiki._
     // Re-check with potentially updated filename
     const finalPath = safePath(this.config.rawDir, inferredFilename);
     if (finalPath !== rawPath && existsSync(finalPath)) {
-      throw new Error(`Raw file already exists: ${inferredFilename}. Raw files are immutable.`);
+      throw new Error(rawExists(inferredFilename));
     }
 
     // Stream to file
     const body = response.body;
-    if (!body) throw new Error("Empty response body");
+    if (!body) throw new Error(`${resolvedUrl} sent no content. Try again later, or download the file yourself and add it with raw_ingest mode add.`);
 
     const nodeStream = Readable.fromWeb(body as any);
     const fileStream = createWriteStream(finalPath);
@@ -1740,7 +1768,7 @@ _Chronological view of all knowledge in this wiki._
     }
     // Guard: nested */index.md paths are reserved for auto-generated directory indexes
     if (isSystemPage(pagePath) && !SYSTEM_PAGES.has(pagePath)) {
-      throw new Error(`Cannot write to reserved path: ${pagePath}. Nested */index.md is auto-generated by wiki_rebuild.`);
+      throw new Error(`${pagePath} is generated from the pages in its folder and rewritten on every rebuild. Write to another page in that folder; it will be listed there.`);
     }
 
     const fullPath = safePath(this.config.wikiDir, pagePath);
@@ -1818,18 +1846,16 @@ _Chronological view of all knowledge in this wiki._
           appendWriteEvent(this.config.workspace, "rejected", now);
           if (isLegacy) {
             throw new Error(
-              `wiki_write rejected: \`${pagePath}\` is tagged \`legacyUnsupported\` `
-              + `and updating it requires resolving its evidence status. `
-              + `Either add \`sources: [raw/...]\` to ground the page, or set \`synthesis: true\` `
-              + `if it genuinely synthesizes already-grounded sources. `
+              `${pagePath} was not written: this workspace accepts only pages that say what they rest on, `
+              + `and this page, written before that rule, still names no sources (legacyUnsupported). `
+              + `Add sources: [raw/...] for the raw files it is written from, or synthesis: true if it only combines other pages. `
               + `Reading the page is unaffected.`
             );
           }
           throw new Error(
-            `wiki_write rejected: \`${pagePath}\` has no \`sources\` and no \`synthesis: true\`. `
-            + `Either add \`sources: [raw/...]\` to ground the page in indexed material, `
-            + `or set \`synthesis: true\` if this page genuinely synthesizes already-grounded sources. `
-            + `(Evidence-first phase 2b is enabled — see docs/evidence-envelope.md.)`
+            `${pagePath} was not written: this workspace accepts only pages that say what they rest on `
+            + `(evidence.reject_unsupported_writes), and it names no sources. `
+            + `Add sources: [raw/...] for the raw files it is written from, or synthesis: true if it only combines other pages.`
           );
         } else if (isLegacy) {
           // Phase 2a warn mode: preserve the legacy marker, never stamp
@@ -2024,7 +2050,7 @@ _Chronological view of all knowledge in this wiki._
   delete(pagePath: string): boolean {
     // Guard: never delete system pages
     if (isSystemPage(pagePath)) {
-      throw new Error(`Cannot delete system page: ${pagePath}`);
+      throw new Error(`${pagePath} is generated by agent-wiki (an index, the log or the timeline) and cannot be deleted; it is rewritten from the other pages.`);
     }
     const fullPath = safePath(this.config.wikiDir, pagePath);
     if (!existsSync(fullPath)) return false;
@@ -2163,6 +2189,7 @@ _Chronological view of all knowledge in this wiki._
    *
    *  @param applyFixes  When true, automatically fix `autoFixable` issues:
    *    - Missing frontmatter → auto-classify + inject title/type/tags
+   *    - A raw file without a metadata record → record it as it is now
    *  Returns `fixed` count of pages that were automatically repaired. */
   lint(applyFixes = false): LintReport & { fixed: number; fixedPages: string[] } {
     const pages = this.listAllPages();
@@ -2228,8 +2255,8 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "warning",
             page: pagePath,
-            message: "Missing YAML frontmatter",
-            suggestion: "Add frontmatter with title, type, tags, and sources",
+            message: "The page has no frontmatter (the block between --- lines at the top), so it has no title, type or sources.",
+            suggestion: "Run lint with apply_fixes: true to add a title, type and tags, then add the raw files it is written from as sources: [raw/...].",
             autoFixable: true,
             category: "structure",
           });
@@ -2241,8 +2268,8 @@ _Chronological view of all knowledge in this wiki._
         report.issues.push({
           severity: "warning",
           page: pagePath,
-          message: "Missing or auto-generated title",
-          suggestion: "Add a meaningful title in frontmatter",
+          message: "The page has no title of its own; it is shown under its file name.",
+          suggestion: "Add title: <what the page is about> to its frontmatter and write it again.",
           autoFixable: false,
           category: "structure",
         });
@@ -2265,9 +2292,9 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "warning",
             page: pagePath,
-            message: "Orphan page — no other pages link here",
-            suggestion: `Add [[${fullSlug}]] to related pages or index.md`,
-            autoFixable: true,
+            message: "No other page links here, so the page is found only by search.",
+            suggestion: `Link it from a related page with [[${fullSlug}]].`,
+            autoFixable: false,
             category: "orphan",
           });
         }
@@ -2281,8 +2308,8 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "error",
             page: pagePath,
-            message: `Broken link: ${link}.md`,
-            suggestion: `Create ${link.slice(1)}.md or fix the link`,
+            message: `The link to ${link.slice(1)}.md leads to no page.`,
+            suggestion: `Create ${link.slice(1)}.md, or change the link to a page that exists.`,
             autoFixable: false,
             category: "broken-link",
           });
@@ -2298,12 +2325,12 @@ _Chronological view of all knowledge in this wiki._
         const searchQuery = bareLink.replace(/-/g, " ");
         const candidates = this.search(searchQuery, 3).map(r => r.path);
         const suggestion = candidates.length > 0
-          ? `Did you mean: ${candidates.join(", ")}? Or create ${link}.md`
-          : `Create ${link}.md or fix the link`;
+          ? `If one of ${candidates.join(", ")} is meant, link that; otherwise create ${linkPath}.`
+          : `Create ${linkPath}, or change the link to a page that exists.`;
         report.issues.push({
           severity: "error",
           page: pagePath,
-          message: `Broken link: [[${link}]]`,
+          message: `The link [[${link}]] leads to no page.`,
           suggestion,
           autoFixable: false,
           category: "broken-link",
@@ -2316,8 +2343,8 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "info",
             page: pagePath,
-            message: "No sources listed — claims are not traceable to raw documents",
-            suggestion: "Add sources to frontmatter linking to raw/ files or URLs",
+            message: "The page names no sources, so nothing in it can be traced back to a raw file.",
+            suggestion: "Add sources: [raw/<file>] to its frontmatter for the raw files it is written from, or synthesis: true if it only combines other pages.",
             autoFixable: false,
             category: "missing-source",
           });
@@ -2338,8 +2365,8 @@ _Chronological view of all knowledge in this wiki._
             report.issues.push({
               severity: "error",
               page: pagePath,
-              message: `Synthesis source missing: ${src}`,
-              suggestion: `The page this synthesis derives from no longer exists. Review and update.`,
+              message: `${src}, which this page is derived from, no longer exists.`,
+              suggestion: "Check what this page took from it: rewrite or remove that part, and take it out of derived_from.",
               autoFixable: false,
               category: "integrity",
             });
@@ -2357,8 +2384,8 @@ _Chronological view of all knowledge in this wiki._
             report.issues.push({
               severity: "info",
               page: pagePath,
-              message: `Stale content — last modified ${ageDays} days ago`,
-              suggestion: "Review and update if needed",
+              message: `The page has not changed for ${ageDays} days.`,
+              suggestion: `Check it against its sources. If it still holds, nothing needs doing; lint.check_stale_days (now ${this.config.lint.checkStaleDays}) sets when this is reported.`,
               autoFixable: false,
               category: "stale",
             });
@@ -2392,8 +2419,9 @@ _Chronological view of all knowledge in this wiki._
         report.issues.push({
           severity: c.severity,
           page: c.pageA,
-          message: `Contradiction with [[${basename(c.pageB, ".md")}]]: ${c.claim}${c.subject ? ` (about "${c.subject}")` : ""}`,
-          suggestion: `"${c.excerptA}" vs "${c.excerptB}" — review and resolve`,
+          message: `Disagrees with ${c.pageB}${c.subject ? ` about "${c.subject}"` : ""} (${c.claim}): this page says "${c.excerptA}", ${c.pageB} says "${c.excerptB}".`,
+          suggestion: `Check both against their sources, then settle it with wiki_admin action reconcile, page_a ${c.pageA}, page_b ${c.pageB}, and the page that is right as winner.`,
+          otherPage: c.pageB,
           autoFixable: false,
           category: "contradiction",
         });
@@ -2407,8 +2435,8 @@ _Chronological view of all knowledge in this wiki._
         report.issues.push({
           severity: "warning",
           page: pagePath,
-          message: `Cited source ${d.source} ${describeSourceDrift(d)}`,
-          suggestion: "Check the page against the current source, then write it again to re-seal",
+          message: `${d.source}, which this page cites, ${describeSourceDrift(d)}.`,
+          suggestion: "Read the current source, correct the page and write it again; the write records the source as it is now.",
           autoFixable: false,
           category: "source-drift",
         });
@@ -2425,17 +2453,23 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "error",
             page: `raw/${r.path}`,
-            message: "Raw file corrupted — SHA-256 mismatch",
-            suggestion: "Re-download the original source",
+            message: `raw/${r.path} was changed after it was added: its content no longer matches the fingerprint (SHA-256) recorded then. Pages that cite it may describe what it said before.`,
+            suggestion: "Files in raw/ must not change. Put the original back (from version control, or from where it came); to keep the new content instead, add it under a new name with raw_ingest and rewrite the pages that cite it.",
             autoFixable: false,
             category: "integrity",
           });
         } else if (r.status === "missing-meta") {
+          if (applyFixes) {
+            this.rawRecord(r.path);
+            fixed++;
+            fixedPages.push(`raw/${r.path}`);
+            continue;
+          }
           report.issues.push({
             severity: "warning",
             page: `raw/${r.path}`,
-            message: "Raw file has no metadata sidecar (.meta.yaml)",
-            suggestion: "Use raw_add to properly register this file",
+            message: `raw/${r.path} has no record of where it came from: it was put into raw/ directly, not with raw_ingest, so its fingerprint and source were never recorded.`,
+            suggestion: "Run lint with apply_fixes: true to record it as it is now, or move it out of raw/ and add it with raw_ingest to record where it came from.",
             autoFixable: true,
             category: "integrity",
           });
@@ -3784,10 +3818,10 @@ _Chronological view of all knowledge in this wiki._
       throw new Error(`verify: ${withMd} is a generated page; there is nothing to review in it.`);
     }
     const fullPath = safePath(this.config.wikiDir, withMd);
-    if (!existsSync(fullPath)) throw new Error(`verify: page not found: ${withMd}`);
+    if (!existsSync(fullPath)) throw new Error(`verify: page not found: ${withMd}. Give the path relative to wiki/, as wiki_search or the worklist shows it.`);
     const parsed = matter(readFileSync(fullPath, "utf-8"));
     if (Object.keys(parsed.data).length === 0) {
-      throw new Error(`verify: ${withMd} has no frontmatter to record a review in.`);
+      throw new Error(`verify: ${withMd} has no frontmatter to record a review in. Run lint with apply_fixes: true to add one, or write the page with a title and its sources first.`);
     }
     // gray-matter hands out one cached object per input text: work on a copy.
     const data: Record<string, unknown> = { ...parsed.data };

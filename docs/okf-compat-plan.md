@@ -1,6 +1,7 @@
 # OKF v0.3 Compatibility Plan
 
-Status: in progress. Phase 0 is done; the other phases are not implemented yet.
+Status: in progress. Phases 0 and 1 are done; import, export, trust recording and
+the upstream proposal are not implemented yet.
 
 This plan makes `agent-wiki` able to read and write bundles of the
 **Open Knowledge Format (OKF) v0.3**, the specification published by Google
@@ -198,6 +199,13 @@ writes upstream OKF, and what it adds.
 Done when the four upstream sample bundles (`acme_retail`, `crypto_bitcoin`,
 `ga4`, `stackoverflow`) can be placed in `wiki/` and searched, read, linted and
 graphed without errors, and a `wiki_write` to one of their concepts loses no key.
+
+Result: done. The four bundles load with every file parsed, no broken links and
+no orphans; lint reports only missing sources on concepts that have none. The
+regression test uses a small hand-written v0.3 bundle rather than a vendored
+copy of the upstream ones (open decision 7). Not covered here: rebuilding the
+index rewrites every `index.md` in agent-wiki's own form (root bundle metadata is
+kept); making that output follow §8 belongs to open decision 6.
 
 ### Phase 2: import
 

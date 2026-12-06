@@ -73,7 +73,7 @@ export function migrateExistingPagesForEvidence(
     result.totalPages++;
 
     const fm = page.frontmatter;
-    const sources = Array.isArray(fm.sources) ? (fm.sources as unknown[]) : [];
+    const sources = page.sources;
 
     // Rule 1: type: synthesis is the pre-existing convention — already legit.
     if (fm.type === "synthesis") {

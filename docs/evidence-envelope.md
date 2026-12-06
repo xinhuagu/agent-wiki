@@ -64,6 +64,7 @@ The envelope's `confidence` field has **the same semantics** across tools, but t
 | `wiki_search_read` (search-and-read) | inherits the search match's confidence, downgraded if the page itself has weak metadata (no sources, stale) |
 | `wiki_search` / `wiki_search_read`, disputed hit | a cited page listed in the contradiction index drops `strong` to `weak`; rationale names the counter-claim page |
 | `wiki_search` / `wiki_search_read`, drifted hit | a cited page whose sealed `sources_sha` no longer matches `raw/` (changed, missing, or superseded by a newer version) drops `strong` to `weak` |
+| `wiki_search` / `wiki_search_read`, not-current hit | a cited page with OKF `status` other than `stable`, or a passed or unparseable `stale_after`, drops `strong` to `weak` |
 | `wiki_admin reconcile`             | always `inferred`: the tool shows both claims, the caller decides; never `deterministic` |
 | `wiki_read("explicit/path.md")`    | only the page's own metadata (sources count, `synthesis` flag, last edit time)     |
 | `wiki_graph`                       | hop count: a direct `[[link]]` is strong; 2+ hops is weak / inferred; nothing found or depth cap hit abstains |

@@ -26,6 +26,7 @@ import { Readable } from "node:stream";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
+import { extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
@@ -1597,8 +1598,7 @@ _Chronological view of all knowledge in this wiki._
     // (auto-generated index.md / log.md / timeline.md) are excluded — they're
     // synthesis by construction, not user/agent assertions.
     if (!isSystemPage(pagePath) && !opts?._bypassEvidenceClassification) {
-      const sourcesField = parsed.data.sources;
-      const sourcesCount = Array.isArray(sourcesField) ? sourcesField.length : 0;
+      const sourcesCount = readSources(parsed.data.sources).length;
       // Both `synthesis: true` (new flag) and `type: synthesis` (pre-existing
       // convention used by compiler-generated pages and user-authored
       // synthesis pages) count as legitimate synthesis.
@@ -1691,12 +1691,10 @@ _Chronological view of all knowledge in this wiki._
     // state-restoring writes, which must not count as the author re-reading the sources.
     if (!isSystemPage(pagePath) && !opts?._bypassEvidenceClassification) {
       const sealed: Record<string, string> = {};
-      if (Array.isArray(parsed.data.sources)) {
-        for (const src of parsed.data.sources.map(String)) {
-          const rawPath = rawPathOfSource(src);
-          const sha = rawPath === null ? undefined : this.rawSha(rawPath);
-          if (sha) sealed[src] = sha;
-        }
+      for (const src of readSources(parsed.data.sources)) {
+        const rawPath = rawPathOfSource(src);
+        const sha = rawPath === null ? undefined : this.rawSha(rawPath);
+        if (sha) sealed[src] = sha;
       }
       if (Object.keys(sealed).length > 0) parsed.data.sources_sha = sealed;
       else delete parsed.data.sources_sha;
@@ -1983,17 +1981,27 @@ _Chronological view of all knowledge in this wiki._
     }
     // Reverse link index: slug → set of pages that link TO this slug
     const incomingLinks = new Map<string, Set<string>>();
+    // Markdown links name one file by its full path; they never match by basename.
+    const exactIncoming = new Map<string, Set<string>>();
     for (const [sourcePath, page] of pageMap) {
       for (const link of page.links) {
-        let targets = incomingLinks.get(link);
-        if (!targets) { targets = new Set(); incomingLinks.set(link, targets); }
+        const exact = isExactLink(link);
+        const map = exact ? exactIncoming : incomingLinks;
+        const key = exact ? link.slice(1) : link;
+        let targets = map.get(key);
+        if (!targets) { targets = new Set(); map.set(key, targets); }
         targets.add(sourcePath);
       }
     }
 
     for (const [pagePath, page] of pageMap) {
       // ── Missing frontmatter ──
-      if (Object.keys(page.frontmatter).length === 0) {
+      // index.md and log.md are exempt at every level: in an OKF bundle they are reserved
+      // names (§3.1) with no frontmatter below the root (§8, §9), and adding one would
+      // break that. A nested log.md stays an ordinary page everywhere else, so a wiki
+      // that already has one keeps it.
+      const reserved = isSystemPage(pagePath) || isOkfReservedFile(pagePath);
+      if (!reserved && Object.keys(page.frontmatter).length === 0) {
         if (applyFixes) {
           // Auto-fix: derive title from filename, auto-classify type + tags
           const titleFromFilename = basename(pagePath, ".md")
@@ -2017,7 +2025,7 @@ _Chronological view of all knowledge in this wiki._
       }
 
       // ── Missing title ──
-      if (!page.title || page.title === basename(pagePath, extname(pagePath))) {
+      if (!reserved && (!page.title || page.title === basename(pagePath, extname(pagePath)))) {
         report.issues.push({
           severity: "warning",
           page: pagePath,
@@ -2029,16 +2037,18 @@ _Chronological view of all knowledge in this wiki._
       }
 
       // ── Orphan pages ──
-      if (this.config.lint.checkOrphans && !isSystemPage(pagePath)) {
+      if (this.config.lint.checkOrphans && !reserved) {
         const slug = basename(pagePath, extname(pagePath));
         // Full relative slug: "topic/page-name" (without .md)
         const fullSlug = pagePath.endsWith(".md") ? pagePath.slice(0, -3) : pagePath;
         const slugIncoming = incomingLinks.get(slug);
         const fullSlugIncoming = incomingLinks.get(fullSlug);
+        const exactPathIncoming = exactIncoming.get(fullSlug);
         // Check that at least one *other* page links here (exclude self-links)
         const hasIncoming =
           (slugIncoming !== undefined && (slugIncoming.size > 1 || !slugIncoming.has(pagePath))) ||
-          (fullSlugIncoming !== undefined && (fullSlugIncoming.size > 1 || !fullSlugIncoming.has(pagePath)));
+          (fullSlugIncoming !== undefined && (fullSlugIncoming.size > 1 || !fullSlugIncoming.has(pagePath))) ||
+          (exactPathIncoming !== undefined && (exactPathIncoming.size > 1 || !exactPathIncoming.has(pagePath)));
         if (!hasIncoming) {
           report.issues.push({
             severity: "warning",
@@ -2053,6 +2063,19 @@ _Chronological view of all knowledge in this wiki._
 
       // ── Broken links ──
       for (const link of page.links) {
+        if (isExactLink(link)) {
+          // A Markdown link names exactly one file: no basename fallback, no guessing.
+          if (pageSet.has(link.slice(1) + ".md")) continue;
+          report.issues.push({
+            severity: "error",
+            page: pagePath,
+            message: `Broken link: ${link}.md`,
+            suggestion: `Create ${link.slice(1)}.md or fix the link`,
+            autoFixable: false,
+            category: "broken-link",
+          });
+          continue;
+        }
         const linkPath = link.endsWith(".md") ? link : link + ".md";
         // O(1) direct-path check
         if (pageSet.has(linkPath) || pageSet.has(link)) continue;
@@ -2313,8 +2336,10 @@ _Chronological view of all knowledge in this wiki._
           const sharedTag = pA.tags.some(t => pB.tags.includes(t));
           const slugB = basename(b.page, ".md");
           const slugA = basename(a.page, ".md");
-          const linkedAtoB = pA.links.includes(slugB) || pA.links.includes(b.page.replace(/\.md$/, ""));
-          const linkedBtoA = pB.links.includes(slugA) || pB.links.includes(a.page.replace(/\.md$/, ""));
+          const pathA = a.page.replace(/\.md$/, "");
+          const pathB = b.page.replace(/\.md$/, "");
+          const linkedAtoB = pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB);
+          const linkedBtoA = pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
           if (!sharedTag && !linkedAtoB && !linkedBtoA) continue;
 
           contradictions.push({
@@ -2330,6 +2355,25 @@ _Chronological view of all knowledge in this wiki._
     }
 
     return contradictions;
+  }
+
+  /**
+   * Bundle metadata on the root index.md that a rebuild must not lose. OKF §8.1 puts
+   * `okf_version`, `title`, `description` and `license` there and requires a producer that
+   * regenerates index.md to keep that frontmatter; extension keys are kept too. Returns
+   * the title to write and the other kept keys as YAML lines.
+   */
+  private rootIndexMetadata(): { title: string; kept: string[] } {
+    const fm = this.read("index.md")?.frontmatter ?? {};
+    const own = new Set(["title", "type", "created", "updated"]);
+    const keep: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(fm)) {
+      if (!own.has(key)) keep[key] = value;
+    }
+    const isBundleRoot = fm.okf_version !== undefined && typeof fm.title === "string" && fm.title.trim() !== "";
+    const title = isBundleRoot ? yaml.dump(fm.title, { lineWidth: -1 }).trim() : "Knowledge Base Index";
+    const kept = Object.keys(keep).length > 0 ? yaml.dump(keep, { lineWidth: -1 }).trimEnd().split("\n") : [];
+    return { title, kept };
   }
 
   // ── Contradiction index + reconciliation ──────────────────────
@@ -3019,6 +3063,7 @@ _Chronological view of all knowledge in this wiki._
 
     const hasTopics = Object.keys(topicPages).length > 0;
     const now = new Date().toISOString();
+    const rootMeta = this.rootIndexMetadata();
 
     if (hasTopics) {
       // ── Build per-topic sub-indexes ──
@@ -3030,10 +3075,11 @@ _Chronological view of all knowledge in this wiki._
       const topicCount = Object.keys(topicPages).length;
       let lines = [
         "---",
-        "title: Knowledge Base Index",
+        `title: ${rootMeta.title}`,
         "type: index",
         `created: "${this.read("index.md")?.created ?? now}"`,
         `updated: "${now}"`,
+        ...rootMeta.kept,
         "---",
         "",
         "# Knowledge Base Index",
@@ -3091,10 +3137,11 @@ _Chronological view of all knowledge in this wiki._
 
       let lines = [
         "---",
-        "title: Knowledge Base Index",
+        `title: ${rootMeta.title}`,
         "type: index",
         `created: "${this.read("index.md")?.created ?? now}"`,
         `updated: "${now}"`,
+        ...rootMeta.kept,
         "---",
         "",
         "# Knowledge Base Index",
@@ -3271,16 +3318,17 @@ _Chronological view of all knowledge in this wiki._
     const fm = parsed.data as Record<string, unknown>;
     const body = parsed.content.trim();
 
-    const linkMatches = body.matchAll(/\[\[([^\]]+)\]\]/g);
-    // Support [[slug|display text]] format — extract slug part only
-    const links = [...linkMatches].map((m) => m[1]!.split("|")[0]!.trim());
+    // [[slug]] / [[slug|display text]] wikilinks, plus standard Markdown links to other
+    // pages (the only link syntax OKF recognises).
+    const links = extractLinks(body, pagePath);
 
     return {
       path: pagePath,
       title: (fm.title as string) ?? basename(pagePath, extname(pagePath)),
       type: fm.type as string | undefined,
-      tags: Array.isArray(fm.tags) ? fm.tags.map(String) : [],
-      sources: Array.isArray(fm.sources) ? fm.sources.map(String) : [],
+      tags: readTags(fm.tags),
+      // Strings (agent-wiki) or mappings with a `resource` (OKF §5.1).
+      sources: readSources(fm.sources),
       content: body,
       frontmatter: fm,
       links,

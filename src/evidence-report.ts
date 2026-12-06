@@ -27,6 +27,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import matter from "gray-matter";
 import { describeSourceDrift, isSystemPage, type Wiki } from "./wiki.js";
+import { readSources } from "./okf-compat.js";
 import { readWriteCounter } from "./evidence-write-log.js";
 import { readSearchLog, type SearchEvent } from "./evidence-search-log.js";
 
@@ -411,7 +412,7 @@ function aggregateSourceCoverage(wiki: Wiki): SourceCoverage {
     // (wiki.write strips one when stamping the other).
     const isSynthesis =
       fm.synthesis === true || fm.type === "synthesis";
-    const sources = Array.isArray(fm.sources) ? fm.sources : [];
+    const sources = readSources(fm.sources);
     if (isSynthesis) {
       synthesis += 1;
     } else if (sources.length > 0) {

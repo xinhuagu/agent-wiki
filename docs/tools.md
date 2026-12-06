@@ -294,6 +294,7 @@ Every retrieval / query / read tool returns an `evidence: EvidenceEnvelope` fiel
 | `code_query dataflow_edges` | `strong` for non-empty edge lists; `absent` + `abstain` when the filter matches nothing. |
 | `wiki_graph` | A direct `[[link]]` (backlinks, 1-hop neighbors, 1-hop path) is `strong` + `deterministic`. A path or neighbourhood over 2+ hops is `weak` + `inferred`: every link is real, but a chain of links does not show the ends are related. Orphans, broken links and a `shortest_path` stopped by `max_depth` are `absent` + `unsupported` + `abstain`; an empty result the graph can vouch for (no backlinks, no path in a fully searched graph) is `absent` + `deterministic` + `abstain`. |
 | `wiki_search`, `wiki_search_read`, drifted page | A cited page whose raw source changed, disappeared or got a newer version after the page was written drops `strong` to `weak` (see [Source drift](#source-drift)). |
+| `wiki_search`, `wiki_search_read`, not-current page | A cited page whose own frontmatter says `status` is not `stable`, or whose `stale_after` has passed or cannot be parsed, drops `strong` to `weak` (see [Reading OKF v0.3 pages](#reading-okf-v03-pages)). |
 | `wiki_admin reconcile` | Always `inferred`, never `deterministic`: `weak` + `inferred` both when it shows the two claims and after a winner is recorded, with both pages and their `raw/` sources in `provenance`. `absent` + `abstain` when the pair has no open contradiction. |
 | `wiki_search`, `wiki_search_read` | Built by `buildSearchEnvelope` from BM25 score relative to the corpus floor (2.0) and the top1/top2 ratio. `wiki_search_read` further downgrades by the top read page's metadata (no sources, `synthesis: true`, `legacyUnsupported`, staleness). A cited page with an open contradiction in the index drops `strong` to `weak`, and the rationale names the counter-claim page (see [Contradictions](#contradictions)). |
 
@@ -370,6 +371,31 @@ The page's frontmatter is **not** rewritten. Drift is a relationship between a p
 **Pages written before sealing existed** have no `sources_sha`. Their baseline is unknown, so they are never downgraded; they are counted as "not sealed yet" and sealed on their next write. There is no batch re-seal: sealing every old page at once would assert that each one still matches its sources, which nobody has checked.
 
 The evidence report (`wiki_admin` `action: "evidence-report"`) has a **Source drift** section with the counts and the drifted pages, computed live.
+
+### Reading OKF v0.3 pages
+
+Pages written in upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) v0.3 shape can sit in `wiki/` next to native pages. Nothing is converted; the reader accepts both.
+
+| OKF shape | How agent-wiki reads it |
+|-----------|-------------------------|
+| `sources` as mappings with `resource` | Each `resource` counts as a source, so the page is grounded. An entry without `resource` is ignored. |
+| Markdown links `[text](target.md)` | Links, like `[[wikilinks]]`: they feed `wiki_graph`, orphan and broken-link checks. A leading `/` resolves from `wiki/`, anything else from the page's directory. Inline, reference-style and shortcut references; links in fenced, inline or indented code are skipped. A Markdown link names exactly one file: unlike a wikilink it is never matched by basename, so `[orders](/orders.md)` is broken when only `tables/orders.md` exists. In `wiki_graph` output such a link appears as a path from the wiki root with a leading slash (`/tables/orders`). |
+| One item where a list is expected | A list of one (`tags: finance`, a single `sources` or `verified` mapping). |
+| `index.md`, `log.md` at any level | Lint does not ask them for frontmatter or report them as orphans. `index.md` is a system page at every level, as before. A nested `log.md` is otherwise still an ordinary page, so a wiki that already has one keeps it. |
+| Bundle metadata on the root `index.md` (`okf_version`, `title`, `description`, `license`, `x-*`) | Kept when the index is rebuilt. |
+| Unknown keys, at any depth | Kept on write. |
+
+**Trust and lifecycle.** For the top 3 results, `wiki_search` and `wiki_search_read` read the page's own statements and put them on the result as `okf`:
+
+```json
+{ "path": "metrics/gross-margin.md", "okf": { "trust_tier": "human-reviewed", "status": "stable", "stale_after": "2026-12-31T00:00:00Z", "stale": false } }
+```
+
+- `trust_tier` is `unverified`, `machine-confirmed` or `human-reviewed`, computed from `verified` events at or after `generated.at`. Only a `human:` actor gives the top tier. A page with neither `generated` nor `verified` has no tier.
+- A result with `status` other than `stable`, or with a `stale_after` that has passed or cannot be parsed, lowers a `strong` envelope to `weak`. The rationale says why and, for a deprecated page, names what `superseded_by` points to.
+- The trust tier is shown, not acted on: it does not raise or lower the envelope yet.
+
+Exporting and importing whole bundles is planned; see [`okf-compat-plan.md`](okf-compat-plan.md).
 
 ### Contradictions
 

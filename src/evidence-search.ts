@@ -280,6 +280,52 @@ export function downgradeForLifecycle(
   };
 }
 
+/** A cited result page with what its `generated` and `verified` fields amount to. */
+export interface TrustedResult {
+  page: string;
+  /** Undefined when the page makes no trust statement (neither field is present). */
+  tier?: "unverified" | "machine-confirmed" | "human-reviewed";
+  /** A review is on file but was made before the content last changed (OKF §5.3). */
+  lapsed?: boolean;
+  /** The tier those earlier reviews gave. */
+  beforeChange?: string;
+}
+
+const TIER_RANK = { unverified: 0, "machine-confirmed": 1, "human-reviewed": 2 } as const;
+
+/**
+ * Let the OKF trust tier (§5.3) take part in a search envelope. Trust never raises
+ * confidence: how well a query matched and who checked the page are different questions.
+ *
+ *   - A cited page whose review predates its last change is named in the rationale. The
+ *     reader of that page may assume a human signed it off; nobody has read this text.
+ *   - With `minTrust`, the caller states the tier it needs. When the top cited page is
+ *     below it, `strong` becomes `weak` and the rationale says which tier the page has.
+ *     A page that makes no trust statement counts as unverified here.
+ *
+ * Returns the same envelope object when there is nothing to say, and leaves an
+ * abstaining envelope alone.
+ */
+export function applyTrust(
+  envelope: EvidenceEnvelope,
+  pages: TrustedResult[],
+  minTrust?: "machine-confirmed" | "human-reviewed",
+): EvidenceEnvelope {
+  if (envelope.abstain || pages.length === 0) return envelope;
+  const notes: string[] = [];
+  let confidence = envelope.confidence;
+  const top = pages[0]!;
+  if (minTrust && TIER_RANK[top.tier ?? "unverified"] < TIER_RANK[minTrust]) {
+    if (confidence === "strong") confidence = "weak";
+    notes.push(`wiki/${top.page} is ${top.tier ?? "unverified"}, below the requested ${minTrust}`);
+  }
+  for (const p of pages) {
+    if (p.lapsed) notes.push(`wiki/${p.page} was ${p.beforeChange ?? "reviewed"} before its last change and has not been reviewed since`);
+  }
+  if (notes.length === 0) return envelope;
+  return { ...envelope, confidence, rationale: `${envelope.rationale} Trust: ${notes.join("; ")}.` };
+}
+
 function stepDown(c: EvidenceConfidence): EvidenceConfidence {
   if (c === "strong") return "weak";
   if (c === "weak") return "absent";

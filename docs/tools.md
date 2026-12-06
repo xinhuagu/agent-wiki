@@ -22,7 +22,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `import`, or `export`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `import`, `export`, or `verify`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -393,7 +393,18 @@ Pages written in upstream [Open Knowledge Format](https://github.com/open-knowle
 
 - `trust_tier` is `unverified`, `machine-confirmed` or `human-reviewed`, computed from `verified` events at or after `generated.at`. Only a `human:` actor gives the top tier. A page with neither `generated` nor `verified` has no tier.
 - A result with `status` other than `stable`, or with a `stale_after` that has passed or cannot be parsed, lowers a `strong` envelope to `weak`. The rationale says why and, for a deprecated page, names what `superseded_by` points to.
-- The trust tier is shown, not acted on: it does not raise or lower the envelope yet.
+- The trust tier never raises the envelope. It lowers it only on request: `wiki_search` with `min_trust: "human-reviewed"` (or `"machine-confirmed"`) turns `strong` into `weak` when the top cited page is below that tier, and the rationale says which tier the page has.
+- `review_lapsed: true` means the page has a review that was made before its content last changed. The rationale then says so under `Trust:`. Confidence is not lowered for this: the page is no worse than one nobody ever reviewed, but a reader should not take the old sign-off for the new text.
+
+**Recording trust.** agent-wiki keeps both fields itself:
+
+- **`generated`** is written by `wiki_write`: `{ by, at }`. `by` is the `actor` argument, or `agent-wiki/<version>` when none is given. `at` moves only when the page content changes. A change of tags, whitespace or link syntax (including agent-wiki's own auto-linking) is a trivial edit and leaves it alone.
+- **`verified`** is appended by `agent-wiki verify <page> --by human:ana` (or `wiki_admin` with `action: "verify"`, `page`, `by`). Nothing else in the page changes. `by` is an actor: `human:<id>` for a person, `process:<id>` for an automated check, `<producer>/<version>` for an agent. Only `human:` gives the human-reviewed tier.
+- `wiki_write` does not take `generated` or `verified` from the submitted frontmatter. A write cannot add, change or remove a review.
+
+The consequence is the rule of §5.3: when a page that a human reviewed is rewritten, `generated.at` moves past the review, and the page is unverified until someone reviews the new text. The earlier review stays in the file as history.
+
+The tier is an advisory signal, not access control. Whoever can call the tool can record a review under any actor name; each review is written to the operation log.
 
 **Importing a bundle.** `agent-wiki import <path>` (or `wiki_admin` with `action: "import"`) brings a whole OKF v0.3 bundle into `wiki/`. `<path>` is a directory or a `.zip`; a tarball has to be unpacked first.
 

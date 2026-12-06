@@ -379,6 +379,33 @@ program
     }
   });
 
+program
+  .command("verify <page>")
+  .description(
+    "Record that a page was reviewed against its sources (OKF `verified`).\n" +
+    "Appends a review event; the page text and its other metadata are not changed.\n" +
+    "A review counts until the page content changes: after a rewrite the page is\n" +
+    "unverified again until someone reviews the new text.\n" +
+    "Examples:\n" +
+    "  verify concept-yolo --by human:ana\n" +
+    "  verify concept-yolo --by process:nightly-check"
+  )
+  .requiredOption("--by <actor>", "Who reviewed it: human:<id>, process:<id> or <producer>/<version>")
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (page: string, opts: { by: string; wikiPath: string; workspace?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "wiki_admin", { action: "verify", page, by: opts.by });
+      const r = JSON.parse(result as string) as { page: string; verified: { by: string; at: string }; trust_tier: string };
+      if (program.opts().json) console.log(JSON.stringify(r, null, 2));
+      else console.log(`${r.page}: verified by ${r.verified.by} at ${r.verified.at}. Trust tier: ${r.trust_tier}.`);
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  });
+
 // ── Install as skill for various agent harnesses ─────────
 program
   .command("install <target>")

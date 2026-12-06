@@ -416,6 +416,59 @@ export function parseOkfTimestamp(value: unknown): number | null {
 
 export type OkfTrustTier = "unverified" | "machine-confirmed" | "human-reviewed";
 
+/** The tiers from lowest to highest (§5.3). */
+export const OKF_TRUST_TIERS: readonly OkfTrustTier[] = ["unverified", "machine-confirmed", "human-reviewed"];
+
+/** An actor (§7): `<producer>/<version>` for agents and tools, `<scheme>:<id>` otherwise. */
+const ACTOR_RE = /^(?:[^\s/:]+\/\S+|[A-Za-z][A-Za-z0-9+.-]*:\S+)$/;
+
+export function isOkfActor(value: unknown): value is string {
+  return typeof value === "string" && ACTOR_RE.test(value);
+}
+
+/** `verified` as a list of events; one bare `{ by, at }` mapping is a list of one (§5.2). */
+export function readVerified(value: unknown): unknown[] {
+  return asList(value);
+}
+
+/**
+ * True when two page bodies say the same thing: they differ at most in whitespace and in
+ * how links are written. §5.2: a trivial edit (format, whitespace, link repair) does not
+ * change `generated.at`. agent-wiki's auto-linking is such an edit.
+ */
+export function sameContent(a: string, b: string): boolean {
+  const flat = (body: string) =>
+    replaceWikilinks(body, (target, alias) => alias ?? target)
+      .replace(/(?<!!)\[([^\]]*)\]\([^)\s]*\)/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+  return flat(a) === flat(b);
+}
+
+export interface OkfTrust {
+  tier: OkfTrustTier;
+  /**
+   * True when the tier would be higher but for §5.3: the page has a review that was made
+   * before its content last changed, and that review no longer counts.
+   */
+  lapsed: boolean;
+  /** The highest tier the reviews on file would give if they were all current. */
+  before_change?: OkfTrustTier;
+}
+
+/**
+ * The trust tier with what §5.3 lets a consumer show next to it: "verified before the
+ * last change". Undefined when the page makes no trust statement at all.
+ */
+export function okfTrust(fm: Record<string, unknown>): OkfTrust | undefined {
+  const tier = okfTrustTier(fm);
+  if (tier === undefined) return undefined;
+  const { generated: _ignored, ...withoutGenerated } = fm;
+  const ever = okfTrustTier(withoutGenerated) ?? "unverified";
+  const lapsed = OKF_TRUST_TIERS.indexOf(ever) > OKF_TRUST_TIERS.indexOf(tier);
+  return lapsed ? { tier, lapsed, before_change: ever } : { tier, lapsed };
+}
+
 /**
  * Trust tier from `generated` and `verified` (§5.3), or undefined when the page carries
  * neither family: a native agent-wiki page makes no trust statement, which is different

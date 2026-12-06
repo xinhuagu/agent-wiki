@@ -101,7 +101,7 @@ That's it. Your agent now has a persistent, structured knowledge base.
 | **Skill Install** | One-command install as native skill for Claude Code and compatible clients |
 | **Git-Native** | Plain Markdown — diffable, blameable, revertable |
 | **Package profile** | A portable workspace contract: `agent-wiki.yaml` manifest, immutable `raw/`, mutable `wiki/`, schemas, rebuildable indexes, evidence artifacts, and conformance checks (`format-check`). |
-| **OKF v0.3 (in progress)** | Reads upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) pages in place and imports and exports whole bundles (`agent-wiki import`, `agent-wiki export`). See the [compatibility plan](docs/okf-compat-plan.md). |
+| **OKF v0.3 (in progress)** | Reads upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) pages in place and imports and exports whole bundles (`agent-wiki import`, `agent-wiki export`), and records OKF trust: who generated a page and who reviewed it (`agent-wiki verify`). See the [compatibility plan](docs/okf-compat-plan.md). |
 | **3D Graph Viewer** | Built-in — realtime 3D graph of pages and `[[wikilinks]]`, edits push live over SSE. Run `agent-wiki web`. |
 
 ## Architecture

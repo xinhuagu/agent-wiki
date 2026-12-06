@@ -16,8 +16,8 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
-import { lifecycleConcerns, okfLifecycle, okfTrustTier } from "./okf-compat.js";
+import { applyTrust, type TrustedResult, buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
+import { lifecycleConcerns, okfLifecycle, okfTrust } from "./okf-compat.js";
 import { importOkfBundle } from "./okf-import.js";
 import { exportOkfBundle } from "./okf-export.js";
 import type { SearchResult } from "./search.js";
@@ -286,6 +286,10 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
               type: "string",
               description: "Provenance — why this write is happening",
             },
+            actor: {
+              type: "string",
+              description: "Who is writing, as an OKF actor: <producer>/<version> for an agent (e.g. my-agent/gpt-5), human:<id> for a person. Recorded in the page's generated.by when the content changes. Default: agent-wiki/<version>.",
+            },
             return_content: {
               type: "boolean",
               description: "If true, include the final written content in the response. Eliminates a follow-up wiki_read call. Default: false.",
@@ -422,6 +426,11 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
               type: "number",
               description: "Max total characters of inlined content across all results (only with include_content=true). Greedy — top-scoring results get content first; lower-scoring ones fall back to snippet-only when budget is exhausted. Omit for no limit.",
             },
+            min_trust: {
+              type: "string",
+              enum: ["machine-confirmed", "human-reviewed"],
+              description: "The OKF trust tier the answer needs (default: unset, trust does not affect confidence). When the top cited page is below it, evidence.confidence drops from strong to weak and the rationale says which tier the page has. Reviews are recorded with wiki_admin action:verify.",
+            },
             read_top_n: {
               type: "number",
               description: "How many unique top-scoring pages to read in full (default: unset). When set, activates combined search+read mode: deduplicates search hits, reads up to N unique pages, and returns a `pages` array alongside `results`. Max: 10.",
@@ -460,7 +469,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import", "export"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import", "export", "verify"],
               description: "Administration action to perform",
             },
             path: {
@@ -503,6 +512,14 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             dry_run: {
               type: "boolean",
               description: "[import] Check the bundle and report what would be imported without writing anything. Default: false.",
+            },
+            page: {
+              type: "string",
+              description: "[verify] The page that was reviewed, relative to wiki/",
+            },
+            by: {
+              type: "string",
+              description: "[verify] Who confirmed the page against its sources, as an OKF actor: human:<id> for a person, process:<id> for an automated check, <producer>/<version> for an agent. Only human: gives the human-reviewed tier.",
             },
             page_a: {
               type: "string",
@@ -1812,23 +1829,34 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
  * detection. The third reads the frontmatter of the cited pages (at most three) and also
  * puts their OKF trust tier and lifecycle on the result, where the page states any.
  */
+function readMinTrust(value: unknown): "machine-confirmed" | "human-reviewed" | undefined {
+  if (value === undefined || value === null || value === "" || value === "unverified") return undefined;
+  if (value === "machine-confirmed" || value === "human-reviewed") return value;
+  throw new Error(`min_trust: unknown tier "${String(value)}". Expected: machine-confirmed | human-reviewed`);
+}
+
 function withIndexDowngrades(
   wiki: Wiki,
   results: SearchResult[],
   envelope: EvidenceEnvelope,
+  minTrust?: "machine-confirmed" | "human-reviewed",
 ): EvidenceEnvelope {
   if (envelope.abstain || results.length === 0) return envelope;
   const cited = results.slice(0, PROVENANCE_LIMIT);
   let out = envelope;
   const lifecycle: Array<{ page: string; concerns: string[] }> = [];
+  const trusted: TrustedResult[] = [];
   for (const r of cited) {
     const page = wiki.read(r.path);
     if (!page) continue;
     const lc = okfLifecycle(page.frontmatter, r.path);
-    const tier = okfTrustTier(page.frontmatter);
+    const trust = okfTrust(page.frontmatter);
+    const tier = trust?.tier;
+    trusted.push({ page: r.path, tier, lapsed: trust?.lapsed, beforeChange: trust?.before_change });
     if (tier || lc.status !== undefined || lc.staleness !== "unset") {
       r.okf = {
         ...(tier ? { trust_tier: tier } : {}),
+        ...(trust?.lapsed ? { review_lapsed: true } : {}),
         ...(lc.status !== undefined ? { status: lc.status } : {}),
         ...(lc.supersededBy ? { superseded_by: lc.supersededBy } : {}),
         ...(lc.staleAfter !== undefined ? { stale_after: lc.staleAfter, stale: lc.staleness !== "fresh" } : {}),
@@ -1837,6 +1865,7 @@ function withIndexDowngrades(
     lifecycle.push({ page: r.path, concerns: lifecycleConcerns(lc) });
   }
   out = downgradeForLifecycle(out, lifecycle);
+  out = applyTrust(out, trusted, minTrust);
   const contradictions = wiki.contradictionIndex();
   if (contradictions) {
     out = downgradeForContradictions(
@@ -2563,7 +2592,8 @@ export async function handleTool(
       const writtenContent = wiki.write(
         resolvedPage,
         linkedContent,
-        args.source as string | undefined
+        args.source as string | undefined,
+        typeof args.actor === "string" && args.actor.trim() !== "" ? { actor: args.actor.trim() } : undefined,
       );
       // Auto-rebuild indexes (skipped when called from batch — batch rebuilds once at end)
       if (!opts?.skipRebuild) wiki.rebuildIndex();
@@ -2636,7 +2666,7 @@ export async function handleTool(
         : rawResults;
       const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, searchQuery, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
-      ));
+      ), readMinTrust(args.min_trust));
 
       // Knowledge gap: guide the agent when the search finds nothing
       if (results.length === 0) {
@@ -2764,7 +2794,7 @@ export async function handleTool(
 
       const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, query, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
-      ));
+      ), readMinTrust(args.min_trust));
 
       // Knowledge gap: guide the agent when the search finds nothing
       if (results.length === 0) {
@@ -2826,6 +2856,15 @@ export async function handleTool(
         rotateSearchLog(wiki.config.workspace);
       } catch { /* ignore */ }
       return JSON.stringify(report, null, 2);
+    }
+
+    case "wiki_verify": {
+      const page = args.page;
+      const by = args.by;
+      if (typeof page !== "string" || page.trim() === "") throw new Error('wiki_admin verify: "page" is required');
+      if (typeof by !== "string" || by.trim() === "") throw new Error('wiki_admin verify: "by" is required, e.g. human:ana');
+      const result = wiki.verify(page.trim(), by.trim());
+      return JSON.stringify({ ok: true, page: result.page, verified: result.event, trust_tier: result.trust.tier }, null, 2);
     }
 
     case "wiki_export": {
@@ -3798,6 +3837,7 @@ export async function handleTool(
         case "reconcile": return handleTool(wiki, "wiki_reconcile", args, opts);
         case "import": return handleTool(wiki, "wiki_import", args, opts);
         case "export": return handleTool(wiki, "wiki_export", args, opts);
+        case "verify": return handleTool(wiki, "wiki_verify", args, opts);
         default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | import`);
       }
     }

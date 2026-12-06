@@ -94,6 +94,8 @@ That's it. Your agent now has a persistent, structured knowledge base.
 | **Auto-Classification** | Zero-LLM heuristic assigns entity types and tags across 10 categories |
 | **Multi-Level Indexes** | Auto-generated `index.md` at every directory level — nested topic hierarchies with sub-topic navigation |
 | **Self-Checking Lint** | Catches contradictions, broken links, orphan pages, stale content |
+| **Worklist** | `agent-wiki worklist` lists what is due, most urgent first: pages whose source changed, contradictions, lapsed reviews, unread raw files. |
+| **Currency-aware ranking** | Retired, stale and drifted pages rank lower for stated reasons; equal matches put the newer content first. Not an age decay. |
 | **Coverage Report** | `raw_coverage` tells the agent which raw sources have not yet been compiled into any wiki page — drives active knowledge completion |
 | **Atlassian Import** | One-command Confluence pages and Jira issues with full hierarchy. Supports both Atlassian Cloud (`*.atlassian.net`) and self-hosted Server / Data Center, with auto-routed API endpoints and Bearer / Basic auth handling. |
 | **File Versioning** | Auto-version same-name files, query latest, list all versions |

@@ -1,0 +1,214 @@
+import { describe, it, expect, afterAll } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Wiki } from "./wiki.js";
+import { handleTool } from "./server.js";
+import { rankByCurrency, CURRENCY_FACTORS } from "./search-currency.js";
+import type { SearchResult } from "./search.js";
+
+// The suite runs this file twice at once (src/ and dist/): each run needs its own directory.
+const BASE = mkdtempSync(join(tmpdir(), "worklist-test-"));
+let n = 0;
+const fresh = () => Wiki.init(join(BASE, `ws-${++n}`));
+afterAll(() => rmSync(BASE, { recursive: true, force: true }));
+
+const call = async (wiki: Wiki, tool: string, args: Record<string, unknown>) =>
+  JSON.parse(await handleTool(wiki, tool, args) as string);
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const page = (title: string, body: string, fm = "") =>
+  `---\ntitle: ${title}\ntype: concept\n${fm}---\n${body}`;
+function replaceRaw(wiki: Wiki, path: string, content: string) {
+  rmSync(join(wiki.config.rawDir, path));
+  rmSync(join(wiki.config.rawDir, path + ".meta.yaml"));
+  wiki.rawAdd(path, { content });
+}
+
+describe("wiki_admin worklist", () => {
+  it("says so when nothing is due", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("a.pdf", { content: "a" });
+    wiki.write("a.md", page("A", "Text.", "sources: [raw/a.pdf]\n"));
+    const list = await call(wiki, "wiki_admin", { action: "worklist" });
+    expect(list.summary).toEqual({ rewrite: 0, reconcile: 0, review: 0, ingest: 0, total: 0 });
+    expect(list.items).toEqual([]);
+    expect(list.evidence).toMatchObject({ confidence: "strong", basis: "deterministic" });
+  });
+
+  it("puts drift, contradictions, lapsed reviews and unread files in one list, most urgent first", async () => {
+    const wiki = fresh();
+    for (const f of ["report.md", "spec.pdf", "gone.pdf", "paper.pdf", "blog.md"]) wiki.rawAdd(f, { content: `content of ${f}` });
+
+    // rewrite: three kinds of drift
+    wiki.write("quarterly.md", page("Quarterly", "Revenue summary.", "sources: [raw/report.md]\n"));
+    wiki.write("spec-notes.md", page("Spec notes", "What the spec says.", "sources: [raw/spec.pdf]\n"));
+    wiki.write("lost.md", page("Lost", "Based on a file that will vanish.", "sources: [raw/gone.pdf]\n"));
+    // two pages rest on quarterly.md, one of them a synthesis derived from it
+    wiki.write("board-deck.md", page("Board deck", "Uses [[quarterly]].", "sources: [raw/paper.pdf]\n"));
+    wiki.write("outlook.md", "---\ntitle: Outlook\ntype: synthesis\nsynthesis: true\nderived_from: [quarterly.md]\n---\nNext year.");
+    await wait(5);
+    replaceRaw(wiki, "report.md", "new numbers");
+    wiki.rawAdd("spec.pdf", { content: "second edition", autoVersion: true });
+    rmSync(join(wiki.config.rawDir, "gone.pdf"));
+
+    // reconcile
+    wiki.write("yolo-origin.md", page("YOLO Origin", "YOLO was released in 2015.", "tags: [yolo]\nsources: [raw/paper.pdf]\n"));
+    wiki.write("yolo-history.md", page("YOLO History", "YOLO was released in 2018.", "tags: [yolo]\nsources: [raw/blog.md]\n"));
+
+    // review: signed off, then rewritten; and one past its date
+    wiki.write("policy.md", page("Policy", "Refunds within 14 days.", "sources: [raw/paper.pdf]\n"));
+    wiki.verify("policy.md", "human:ana");
+    await wait(5);
+    wiki.write("policy.md", page("Policy", "Refunds within 30 days.", "sources: [raw/paper.pdf]\n"));
+    wiki.write("prices.md", page("Prices", "Price list.", 'sources: [raw/paper.pdf]\nstale_after: "2020-01-01"\n'));
+    wiki.write("retired.md", page("Retired", "Old.", 'sources: [raw/paper.pdf]\nstatus: deprecated\nstale_after: "2020-01-01"\n'));
+
+    // ingest: files nobody has read, the newer one first
+    wiki.rawAdd("old-memo.txt", { content: "memo" });
+    await wait(5);
+    wiki.rawAdd("new-memo.txt", { content: "memo 2" });
+
+    const list = await call(wiki, "wiki_admin", { action: "worklist" });
+    expect(list.summary).toEqual({ rewrite: 3, reconcile: 1, review: 2, ingest: 2, total: 8 });
+    const order = list.items.map((i: { kind: string; page?: string; raw?: string[] }) => `${i.kind} ${i.page ?? "raw/" + i.raw![0]}`);
+    expect(order).toEqual([
+      "rewrite lost.md",            // the source is gone
+      "rewrite quarterly.md",       // the source changed
+      "rewrite spec-notes.md",      // a newer version exists
+      "reconcile yolo-history.md",
+      "review policy.md",           // a human sign-off of an earlier text
+      "review prices.md",           // past its stale_after
+      "ingest raw/new-memo.txt",
+      "ingest raw/old-memo.txt",
+    ]);
+
+    const byPage = Object.fromEntries(list.items.filter((i: { page?: string }) => i.page).map((i: { page: string }) => [i.page, i]));
+    expect(byPage["quarterly.md"]).toMatchObject({ dependents: 2, raw: ["report.md"], reason: expect.stringContaining("raw/report.md has changed") });
+    expect(byPage["spec-notes.md"]).toMatchObject({ raw: ["spec_v2.pdf"], reason: expect.stringContaining("newer version") });
+    expect(byPage["lost.md"].reason).toContain("no longer exists");
+    expect(byPage["yolo-history.md"]).toMatchObject({ other_page: "yolo-origin.md", reason: expect.stringMatching(/2018.*2015/) });
+    expect(byPage["policy.md"].reason).toContain("was human-reviewed before its last change");
+    expect(byPage["prices.md"].reason).toContain("past its stale_after");
+    expect(byPage["retired.md"]).toBeUndefined();
+    // the new version of spec.pdf is the reason to rewrite spec-notes.md, not a file to ingest
+    expect(order).not.toContain("ingest raw/spec_v2.pdf");
+    for (const item of list.items) expect(item.action).toMatch(/\S/);
+
+    // filter and limit
+    const onlyReview = await call(wiki, "wiki_admin", { action: "worklist", kind: "review" });
+    expect(onlyReview.items.map((i: { page: string }) => i.page)).toEqual(["policy.md", "prices.md"]);
+    expect(onlyReview.summary.total).toBe(8);
+    const top = await call(wiki, "wiki_admin", { action: "worklist", limit: 2 });
+    expect(top.items).toHaveLength(2);
+    expect(top.truncated).toBe(true);
+    await expect(call(wiki, "wiki_admin", { action: "worklist", kind: "everything" })).rejects.toThrow(/unknown kind/);
+
+    // doing the work takes the item off the list
+    wiki.write("quarterly.md", page("Quarterly", "Revenue summary with the new numbers.", "sources: [raw/report.md]\n"));
+    wiki.verify("policy.md", "human:ana");
+    const after = await call(wiki, "wiki_admin", { action: "worklist" });
+    expect(after.summary).toMatchObject({ rewrite: 2, review: 1 });
+  });
+
+  it("within a kind, the page more pages rest on comes first", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("a.md", { content: "a" });
+    wiki.rawAdd("b.md", { content: "b" });
+    wiki.write("alone.md", page("Alone", "Text.", "sources: [raw/a.md]\n"));
+    wiki.write("hub.md", page("Hub", "Text.", "sources: [raw/b.md]\n"));
+    for (let i = 0; i < 3; i++) wiki.write(`user-${i}.md`, page(`User ${i}`, "See [[hub]].", "sources: [raw/a.md]\n".replace("a.md", "a.md")));
+    replaceRaw(wiki, "b.md", "b changed");
+    wiki.write("user-0.md", page("User 0", "See [[hub]].", "sources: [raw/b.md]\n")); // re-sealed against the new b.md
+    replaceRaw(wiki, "a.md", "a changed");
+    const list = await call(wiki, "wiki_admin", { action: "worklist", kind: "rewrite" });
+    expect(list.items[0]).toMatchObject({ page: "hub.md", dependents: 3 });
+    expect(list.items.map((i: { page: string }) => i.page)).toContain("alone.md");
+  });
+
+  it("raw_ingest names the pages that cite an earlier version of what was just added", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("spec.pdf", { content: "first edition" });
+    wiki.write("spec-notes.md", page("Spec notes", "What the spec says.", "sources: [raw/spec.pdf]\n"));
+    await wait(5);
+    const added = await call(wiki, "raw_ingest", { mode: "add", filename: "spec.pdf", content: "second edition", auto_version: true });
+    expect(added.document.path).toBe("spec_v2.pdf");
+    expect(added.affected_pages).toEqual(["spec-notes.md"]);
+    expect(added.next).toContain("1 page(s) cite an earlier version");
+    const plain = await call(wiki, "raw_ingest", { mode: "add", filename: "other.txt", content: "x" });
+    expect(plain).not.toHaveProperty("affected_pages");
+  });
+});
+
+describe("search ranking by currency", () => {
+  const hit = (path: string, score: number): SearchResult => ({ path, score, snippet: "" });
+
+  it("is not an age decay: an old page with nothing against it keeps its place", () => {
+    const results = [hit("old.md", 10), hit("new.md", 7)];
+    rankByCurrency(results, (p) => ({ changedAt: p === "old.md" ? Date.parse("2020-01-01") : Date.parse("2026-12-01") }));
+    expect(results.map((r) => r.path)).toEqual(["old.md", "new.md"]);
+    expect(results[0]).not.toHaveProperty("demoted");
+  });
+
+  it("lowers a page for stated reasons, by fixed factors, and keeps the match score visible", () => {
+    const results = [hit("retired.md", 10), hit("current.md", 6), hit("far.md", 4)];
+    rankByCurrency(results, (p) => (p === "retired.md" ? { deprecated: true } : {}));
+    expect(results.map((r) => r.path)).toEqual(["current.md", "retired.md", "far.md"]);
+    expect(results[1]).toMatchObject({ score: 10 * CURRENCY_FACTORS.deprecated, relevance: 10, demoted: ["deprecated"] });
+
+    // a clearly better match still wins against a merely stale page
+    const stale = [hit("stale.md", 10), hit("fresh.md", 5)];
+    rankByCurrency(stale, (p) => (p === "stale.md" ? { stale: true } : {}));
+    expect(stale.map((r) => r.path)).toEqual(["stale.md", "fresh.md"]);
+    expect(stale[0]!.demoted).toEqual(["past its stale_after"]);
+
+    const both = [hit("x.md", 10)];
+    rankByCurrency(both, () => ({ stale: true, drifted: true }));
+    expect(both[0]!.score).toBeCloseTo(10 * CURRENCY_FACTORS.stale * CURRENCY_FACTORS.drifted);
+  });
+
+  it("at an equal match the newer content comes first, and only then", () => {
+    const tie = [hit("older.md", 10), hit("newer.md", 9.9), hit("third.md", 5)];
+    const when: Record<string, number> = { "older.md": 1000, "newer.md": 2000, "third.md": 3000 };
+    rankByCurrency(tie, (p) => ({ changedAt: when[p] }));
+    expect(tie.map((r) => r.path)).toEqual(["newer.md", "older.md", "third.md"]);
+    expect(tie[0]).toMatchObject({ score: 10, promoted: expect.stringContaining("newer content") });
+    expect(tie[0]!.score).toBeGreaterThanOrEqual(tie[1]!.score);
+
+    const apart = [hit("older.md", 10), hit("newer.md", 9)];
+    rankByCurrency(apart, (p) => ({ changedAt: when[p] }));
+    expect(apart.map((r) => r.path)).toEqual(["older.md", "newer.md"]);
+
+    const unknown = [hit("older.md", 10), hit("newer.md", 9.9)];
+    rankByCurrency(unknown, (p) => (p === "newer.md" ? { changedAt: 2000 } : {}));
+    expect(unknown.map((r) => r.path)).toEqual(["older.md", "newer.md"]); // no date, no claim
+  });
+
+  it("wiki_search: a retired page no longer outranks its successor, and says why", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("p.pdf", { content: "p" });
+    wiki.write("refund-policy-2024.md", page("Refund policy 2024", "Refund policy: pangolin refunds within 14 days. Refund policy details for pangolin orders.",
+      "sources: [raw/p.pdf]\nstatus: deprecated\nsuperseded_by: /refund-policy.md\n"));
+    wiki.write("refund-policy.md", page("Refund policy", "Refund policy: pangolin refunds within 30 days.", "sources: [raw/p.pdf]\n"));
+    for (let i = 0; i < 6; i++) wiki.write(`filler-${i}.md`, page(`Filler ${i}`, `Unrelated text number ${i} about gardening.`, "sources: [raw/p.pdf]\n"));
+    const r = await call(wiki, "wiki_search", { query: "pangolin refund policy" });
+    expect(r.results[0].path).toBe("refund-policy.md");
+    const old = r.results.find((x: { path: string }) => x.path === "refund-policy-2024.md");
+    expect(old.demoted).toEqual(["deprecated"]);
+    expect(old.relevance).toBeGreaterThan(old.score);
+  });
+
+  it("wiki_search: of two equal matches the one rewritten later comes first", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("p.pdf", { content: "p" });
+    wiki.write("notes-a.md", page("Notes", "Pangolin scales are keratin.", "sources: [raw/p.pdf]\n"));
+    await wait(10);
+    wiki.write("notes-b.md", page("Notes", "Pangolin scales are keratin.", "sources: [raw/p.pdf]\n"));
+    for (let i = 0; i < 6; i++) wiki.write(`filler-${i}.md`, page(`Filler ${i}`, `Unrelated text number ${i} about gardening.`, "sources: [raw/p.pdf]\n"));
+    const first = await call(wiki, "wiki_search", { query: "pangolin keratin" });
+    expect(first.results[0].path).toBe("notes-b.md");
+    await wait(10);
+    wiki.write("notes-a.md", page("Notes", "Pangolin scales are keratin!", "sources: [raw/p.pdf]\n"));
+    const second = await call(wiki, "wiki_search", { query: "pangolin keratin" });
+    expect(second.results[0].path).toBe("notes-a.md");
+  });
+});

@@ -380,6 +380,52 @@ program
   });
 
 program
+  .command("worklist")
+  .description(
+    "List what needs attention, most urgent first:\n" +
+    "  rewrite    a page cites a source that has changed, is gone or has a newer version\n" +
+    "  reconcile  two pages state different things\n" +
+    "  review     a page is past its stale_after, or was changed after its last review\n" +
+    "  ingest     a raw file that no page cites yet\n" +
+    "Within a kind, pages that many other pages rest on come first."
+  )
+  .option("--kind <kind>", "Only rewrite, reconcile, review or ingest")
+  .option("--limit <n>", "Max items", "50")
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (opts: { kind?: string; limit: string; wikiPath: string; workspace?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "wiki_admin", { action: "worklist", kind: opts.kind, limit: parseInt(opts.limit, 10) || 50 });
+      const list = JSON.parse(result as string) as {
+        summary: Record<string, number>; truncated: boolean;
+        items: Array<{ kind: string; page?: string; other_page?: string; raw?: string[]; reason: string; action: string; dependents?: number }>;
+      };
+      if (program.opts().json) {
+        console.log(JSON.stringify(list, null, 2));
+        return;
+      }
+      const s = list.summary;
+      if (s.total === 0) {
+        console.log("Nothing is due: no drifted sources, no open contradictions, no lapsed reviews, no unread raw files.");
+        return;
+      }
+      console.log(`${s.total} item(s): ${s.rewrite} rewrite, ${s.reconcile} reconcile, ${s.review} review, ${s.ingest} ingest\n`);
+      for (const [i, item] of list.items.entries()) {
+        const subject = item.page ? (item.other_page ? `${item.page} vs ${item.other_page}` : item.page) : `raw/${item.raw?.[0]}`;
+        const rests = item.dependents ? `  (${item.dependents} page(s) rest on it)` : "";
+        console.log(`${String(i + 1).padStart(3)}. ${item.kind.padEnd(9)} ${subject}${rests}`);
+        console.log(`     ${item.reason}`);
+        console.log(`     -> ${item.action}`);
+      }
+      if (list.truncated) console.log(`\n... more items; raise --limit to see them.`);
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  });
+
+program
   .command("verify <page>")
   .description(
     "Record that a page was reviewed against its sources (OKF `verified`).\n" +

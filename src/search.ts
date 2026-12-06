@@ -73,6 +73,14 @@ export interface SearchResult {
   /** The ## heading of the section containing the best match, if any. */
   section?: string;
   /**
+   * Set when the page is known not to be current and `score` was lowered for it: the
+   * reasons, and under `relevance` the score the match itself earned. See search-currency.ts.
+   */
+  demoted?: string[];
+  relevance?: number;
+  /** Set when the result was put ahead of an equally good match because it is newer. */
+  promoted?: string;
+  /**
    * OKF trust and lifecycle read from the page's frontmatter, on the top results only and
    * only when the page carries any of these fields.
    */

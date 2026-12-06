@@ -1,0 +1,161 @@
+/**
+ * What needs attention in a workspace, in one list.
+ *
+ * agent-wiki already notices four things, each in its own report: a cited source that
+ * changed (lint), two pages that disagree (lint), a review that no longer counts (search),
+ * a raw file nobody has read (raw_coverage). Nothing puts them side by side or says what
+ * to do first. The worklist does: one item per thing to do, ordered by what goes wrong if
+ * it is left, and within a kind by how many other pages depend on the page concerned.
+ *
+ * Read-only apart from refreshing the two indexes search reads, so that what the list
+ * says and what search downgrades are the same state.
+ */
+
+import { lifecycleConcerns, okfLifecycle, okfTrust } from "./okf-compat.js";
+import { computeWikiGraph } from "./wiki-graph.js";
+import { describeSourceDrift, isSystemPage, type Wiki } from "./wiki.js";
+
+export type WorklistKind = "rewrite" | "reconcile" | "review" | "ingest";
+
+export interface WorklistItem {
+  kind: WorklistKind;
+  /** Higher first. Comparable across kinds. */
+  priority: number;
+  /** The page to work on; absent for a raw file that no page cites yet. */
+  page?: string;
+  /** For `reconcile`: the page it disagrees with. */
+  other_page?: string;
+  /** Raw files concerned, as paths under raw/. */
+  raw?: string[];
+  /** Why this is on the list, as a sentence. */
+  reason: string;
+  /** What to do about it. */
+  action: string;
+  /** Pages that link to, or were derived from, the page: they rest on it. */
+  dependents?: number;
+}
+
+export interface Worklist {
+  summary: Record<WorklistKind, number> & { total: number };
+  items: WorklistItem[];
+  truncated: boolean;
+}
+
+/** Base priority per kind: wrong knowledge before unverified knowledge before missing knowledge. */
+const BASE: Record<WorklistKind, number> = { rewrite: 300, reconcile: 200, review: 100, ingest: 0 };
+const DRIFT_WEIGHT: Record<string, number> = { missing: 30, changed: 20, superseded: 10 };
+
+export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: WorklistKind } = {}): Worklist {
+  const pages = wiki.buildPageCache();
+  const items: WorklistItem[] = [];
+
+  // How many pages rest on each page: inbound links, plus synthesis pages derived from it.
+  const graph = computeWikiGraph([...pages.values()], isSystemPage);
+  const dependents = new Map<string, Set<string>>();
+  const addDependent = (target: string, from: string) => {
+    if (target === from) return;
+    const set = dependents.get(target) ?? new Set<string>();
+    set.add(from);
+    dependents.set(target, set);
+  };
+  for (const [slug, edges] of graph.in) {
+    for (const e of edges) {
+      if (!isSystemPage(`${e.from}.md`)) addDependent(`${slug}.md`, `${e.from}.md`);
+    }
+  }
+  for (const page of pages.values()) {
+    for (const d of page.derivedFrom ?? []) {
+      addDependent(d.endsWith(".md") ? d : `${d}.md`, page.path);
+    }
+  }
+  const restingOn = (page: string) => dependents.get(page)?.size ?? 0;
+  // Dependents break ties inside a kind; they never lift an item into the next kind.
+  const weight = (page: string) => Math.min(restingOn(page), 9);
+
+  // ── rewrite: the page was written against a source that has since moved on ──
+  const drift = wiki.refreshSourceDriftIndex(pages).pages;
+  const supersedingRaw = new Set<string>();
+  for (const [page, entries] of Object.entries(drift)) {
+    const worst = Math.max(...entries.map((e) => DRIFT_WEIGHT[e.reason] ?? 0));
+    for (const e of entries) if (e.newerVersion) supersedingRaw.add(e.newerVersion.replace(/^raw\//, ""));
+    const n = restingOn(page);
+    items.push({
+      kind: "rewrite",
+      priority: BASE.rewrite + worst + weight(page),
+      page,
+      raw: entries.map((e) => (e.newerVersion ?? e.source).replace(/^raw\//, "")),
+      reason: entries.map((e) => `${e.source} ${describeSourceDrift(e)}`).join("; "),
+      action: "Read the current source, correct the page and write it again (wiki_write re-seals it).",
+      ...(n > 0 ? { dependents: n } : {}),
+    });
+  }
+
+  // ── reconcile: two pages state different things ──
+  const seenPairs = new Set<string>();
+  for (const c of wiki.contradictionState(pages).active) {
+    const key = [c.pageA, c.pageB].sort().join("\u0000") + "\u0000" + c.claim;
+    if (seenPairs.has(key)) continue;
+    seenPairs.add(key);
+    const n = restingOn(c.pageA) + restingOn(c.pageB);
+    items.push({
+      kind: "reconcile",
+      priority: BASE.reconcile + (c.severity === "error" ? 20 : 10) + Math.min(n, 9),
+      page: c.pageA,
+      other_page: c.pageB,
+      reason: `${c.pageA} says "${c.excerptA}", ${c.pageB} says "${c.excerptB}".`,
+      action: "Check both against their sources, then wiki_admin action:reconcile with the page that is right as winner.",
+      ...(n > 0 ? { dependents: n } : {}),
+    });
+  }
+  wiki.refreshContradictionIndex(pages);
+
+  // ── review: the page says of itself that it is due, or its sign-off is of an earlier text ──
+  for (const page of pages.values()) {
+    if (isSystemPage(page.path)) continue;
+    const reasons: string[] = [];
+    let urgency = 0;
+    const trust = okfTrust(page.frontmatter);
+    if (trust?.lapsed) {
+      reasons.push(`was ${trust.before_change} before its last change and has not been reviewed since`);
+      urgency = Math.max(urgency, trust.before_change === "human-reviewed" ? 20 : 10);
+    }
+    const lifecycle = okfLifecycle(page.frontmatter, page.path);
+    if (lifecycle.status === "deprecated") continue; // retired on purpose: nothing to review
+    if (lifecycle.staleness === "stale" || lifecycle.staleness === "malformed") {
+      reasons.push(...lifecycleConcerns({ ...lifecycle, status: undefined, current: true, supersededBy: undefined }));
+      urgency = Math.max(urgency, 15);
+    }
+    if (reasons.length === 0) continue;
+    const n = restingOn(page.path);
+    items.push({
+      kind: "review",
+      priority: BASE.review + urgency + weight(page.path),
+      page: page.path,
+      reason: `${page.path} ${reasons.join(" and ")}.`,
+      action: "Read the page against its sources. If it holds: wiki_admin action:verify. If not: rewrite it.",
+      ...(n > 0 ? { dependents: n } : {}),
+    });
+  }
+
+  // ── ingest: raw files no page cites yet. A new version of a cited file is already
+  //    listed above as the reason to rewrite that page, and is not repeated here. ──
+  const coverage = wiki.rawCoverage({ limit: Number.MAX_SAFE_INTEGER, sort: "newest" });
+  const fresh = coverage.uncovered.filter((r) => !supersedingRaw.has(r.path));
+  fresh.forEach((r, i) => {
+    items.push({
+      kind: "ingest",
+      // newest first, and always below everything that concerns an existing page
+      priority: BASE.ingest + Math.max(0, 99 - i),
+      raw: [r.path],
+      reason: `raw/${r.path} was added ${r.downloadedAt.slice(0, 10)} and no page cites it.`,
+      action: "raw_read it, then wiki_write what it adds with the file in sources.",
+    });
+  });
+
+  const wanted = opts.kind ? items.filter((i) => i.kind === opts.kind) : items;
+  wanted.sort((a, b) => b.priority - a.priority || (a.page ?? a.raw?.[0] ?? "").localeCompare(b.page ?? b.raw?.[0] ?? ""));
+  const summary = { rewrite: 0, reconcile: 0, review: 0, ingest: 0, total: items.length };
+  for (const i of items) summary[i.kind]++;
+  const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
+  return { summary, items: wanted.slice(0, limit), truncated: wanted.length > limit };
+}

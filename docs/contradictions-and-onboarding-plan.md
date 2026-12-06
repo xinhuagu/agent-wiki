@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0 to A4 below are done; A0 was not part of the original plan.
+Status: proposed. A0 to A5 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -264,7 +264,7 @@ by Team A", "the default region is eu-west-1", "is written in Go"). Telling
 those from "Tool T is fast" and "Tool T is open source" needs judgement, which
 is what A5 hands to the agent.
 
-**A5. Candidates for the agent to judge.** *Large.* Needs A2.
+**A5. Candidates for the agent to judge.** *Large.* Needs A2. Done.
 
 `wiki_admin` `action: "dispute-candidates"` returns pairs of passages that are
 likely to be about the same thing: from pages that share a tag, a link or an
@@ -282,6 +282,47 @@ judge without further reads.
 Done when, on the labelled set, the true contradictions that the detector
 misses appear among the first candidates for their pages at a rate recorded
 here, and a pair judged "no conflict" is not proposed a second time.
+
+As built (`src/dispute-candidates.ts`, tested in `src/dispute-candidates.test.ts`):
+a passage is a paragraph or a list item, with the heading it is under; headings,
+tables, code and passages of fewer than four words are not. Pages are related
+as for the detector (a shared tag or a link) or by a shared name (title or
+alias, as `pageIdentities` reads them); generated, reconciliation and dispute
+pages are not a side. The score is the cosine of the two passages' words (the
+search tokenizer), each weighted by how rare it is among all passages. Pairs are
+found through the words they share, leaving out words in more than 2% of
+passages (at least 25), which keeps the search from comparing every passage with
+every other. Pairs below 0.25 are not proposed: on the labelled set 0.25
+proposes one true pair more than 0.3 for a fifth more candidates, and lower
+proposes no more true pairs. Left out as well: pairs whose passages hold the
+excerpts of a contradiction found, recorded, settled or withdrawn, and identical
+passages.
+
+A pair's id is a hash of both pages and both passages. `no_conflict: [ids]`
+with `by` records the verdict in `.dispute-verdicts.json` in the workspace,
+logs it, and returns the next candidates. Every id must be a current candidate,
+or nothing is recorded. A verdict whose page or passage is gone is dropped the
+next time verdicts are written. `dispute-candidates` is not among the core
+actions of B3, which stay as specified; whether to add it is best decided with
+open decision 4, once the core set has been used.
+
+Scores on the labelled set, every case in one wiki (146 pages that nearly all
+share a tag, so a page's own pair competes with all the others); the test fails
+below them:
+
+| Measure | Rate |
+|---------|------|
+| True pairs the detector misses, among the first 3 candidates for their page | 4 / 4 (3 first) |
+| Every true pair, with the detector's pairs kept in (the ranking alone), among the first 3 | 32 / 34 (28 first) |
+
+The two outside the first three: `date-subject-left-out`, whose passages
+("Released in 2015.") are too short to be passages, and `negation-supports`,
+fifth behind four pairs from other cases that say the same of other tools
+("Tool Y supports batch mode"). There are 202 candidates in all for the 146
+pages, 33 of them the case pairs that are labelled `none`: telling those apart
+is the judging the server leaves to the agent. On 2,000 generated pages (18,000
+passages) one call takes about 1 s (2 s the first time, when it also runs the
+detector), and 0.14 s for one page.
 
 ### Not in this plan
 

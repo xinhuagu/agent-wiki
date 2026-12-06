@@ -47,6 +47,7 @@ import type { SerializedDb2LineageEntry } from "./cobol/db2-table-lineage.js";
 import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
 import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./cobol/graph.js";
 import { recordDispute, withdrawDispute } from "./disputes.js";
+import { disputeCandidates } from "./dispute-candidates.js";
 
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
@@ -471,13 +472,14 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
           "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
           "- `dispute`: Record that two pages disagree when lint does not see it (\"supports batch mode\" against \"does not support batch mode\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
+          "- `dispute-candidates`: Pairs of passages from related pages that are likely to be about the same thing, for you to judge: lint finds only the disagreements its patterns know. Each pair has both passages in full, its `id`, and the words they share; best first, `limit` pairs (default 10), optionally only those with `page`. Nothing is judged for you. If a pair disagrees, record it with `dispute`; if not, pass its id in `no_conflict` with `by`, and it is not proposed again until one of its passages changes.\n" +
           "- `import`: Import an Open Knowledge Format (OKF) v0.3 bundle from `path` (a directory or a .zip) into wiki/. The bundle is checked first and refused, with the rule it breaks, when it is not conformant; nothing is converted. Refuses to replace existing files unless `overwrite` is true. Set `dry_run` to check and list what would be copied without writing.",
         inputSchema: {
           type: "object" as const,
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "import", "export", "verify", "worklist"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "dispute-candidates", "import", "export", "verify", "worklist"],
               description: "Administration action to perform",
             },
             path: {
@@ -528,15 +530,15 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             },
             limit: {
               type: "number",
-              description: "[worklist] Max items to return. Default: 50.",
+              description: "[worklist] Max items to return. Default: 50. [dispute-candidates] Max pairs to return. Default: 10, at most 50.",
             },
             page: {
               type: "string",
-              description: "[verify] The page that was reviewed, relative to wiki/",
+              description: "[verify] The page that was reviewed, relative to wiki/. [dispute-candidates] Only pairs with this page.",
             },
             by: {
               type: "string",
-              description: "[verify, dispute] Who confirmed the page against its sources, or who records the dispute, as an OKF actor: human:<id> for a person, process:<id> for an automated check, <producer>/<version> for an agent. Only human: gives the human-reviewed tier.",
+              description: "[verify, dispute, dispute-candidates] Who confirmed the page against its sources, who records the dispute, or who judged the pairs in no_conflict, as an OKF actor: human:<id> for a person, process:<id> for an automated check, <producer>/<version> for an agent. Only human: gives the human-reviewed tier.",
             },
             page_a: {
               type: "string",
@@ -568,7 +570,16 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             },
             note: {
               type: "string",
-              description: "[reconcile, dispute] Why that page wins, recorded in the reconciliation page; or why the pages disagree, recorded in the dispute page.",
+              description: "[reconcile, dispute, dispute-candidates] Why that page wins, recorded in the reconciliation page; why the pages disagree, recorded in the dispute page; or why the pairs in no_conflict do not.",
+            },
+            no_conflict: {
+              type: "array",
+              items: { type: "string" },
+              description: "[dispute-candidates] Ids of pairs you judged not to disagree, as a previous call returned them; needs by. They are not proposed again until one of their passages changes.",
+            },
+            max_chars: {
+              type: "number",
+              description: "[dispute-candidates] Longest passage returned, in characters; a longer one is cut at a sentence and marked truncated. Default: 1000.",
             },
           },
           required: ["action"],
@@ -3160,6 +3171,10 @@ export async function handleTool(
       return JSON.stringify(result, null, 2);
     }
 
+    case "wiki_dispute_candidates": {
+      return JSON.stringify(disputeCandidates(wiki, args), null, 2);
+    }
+
     case "wiki_evidence_report": {
       const write = (args.write as boolean) ?? false;
       const result = runEvidenceReport(wiki, { write });
@@ -4010,6 +4025,7 @@ export async function handleTool(
         case "evidence-report": return handleTool(wiki, "wiki_evidence_report", args, opts);
         case "reconcile": return handleTool(wiki, "wiki_reconcile", args, opts);
         case "dispute": return handleTool(wiki, "wiki_dispute", args, opts);
+        case "dispute-candidates": return handleTool(wiki, "wiki_dispute_candidates", args, opts);
         case "import": return handleTool(wiki, "wiki_import", args, opts);
         case "export": return handleTool(wiki, "wiki_export", args, opts);
         case "verify": return handleTool(wiki, "wiki_verify", args, opts);

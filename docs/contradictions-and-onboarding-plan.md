@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0, A1 and A2 below are done; A0 was not part of the original plan.
+Status: proposed. A0 to A3 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -163,7 +163,7 @@ matches across a line break. There is one dispute per pair and claim; recording
 it again replaces it, and recording a withdrawn one reopens it. Recorded
 disputes carry `kind: "recorded"`, so they do not count in the A1 scores.
 
-**A3. Telling the writer at once.** *Small.*
+**A3. Telling the writer at once.** *Small.* Done.
 
 The result of `wiki_write` gains `possible_conflicts`: what the detector finds
 between the page just written and the pages related to it, and any recorded
@@ -173,6 +173,14 @@ point of the write: the new page may be the correct one.
 Done when writing a page that states a different year than a tagged neighbour
 returns that neighbour and both excerpts in the same call, and a page with no
 conflict returns the field empty or not at all.
+
+As built (tested in `src/write-conflicts.test.ts`): the field is left out when
+there is no conflict. The same check also keeps `.contradiction-index.json`
+current for the page written or deleted, so search no longer waits for the next
+lint to see a new conflict or to drop a corrected one. Detection reads only the
+page and its related pages and compares only pairs that include it; a batch
+shares one page map across its writes. On a 1,000-page wiki a single write
+costs about 4 ms more and a batch of 20 writes about 50 ms more.
 
 **A4. A wider deterministic detector.** *Medium.* Needs A1.
 

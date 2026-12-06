@@ -17,7 +17,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | Tool | Description |
 |------|-------------|
 | `wiki_read` | Read a page (frontmatter + Markdown). Pass `pages: [...]` to read multiple pages in one request — saves N-1 round trips vs individual reads. |
-| `wiki_write` | Create or update a page (auto-timestamps, auto-classify, auto-route to nested dirs, auto-link). Triggers index rebuild. Pass `return_content: true` to get the final page content back — eliminates a follow-up `wiki_read`. Response includes `autoLinked` count. |
+| `wiki_write` | Create or update a page (auto-timestamps, auto-classify, auto-route to nested dirs, auto-link). Triggers index rebuild. Pass `return_content: true` to get the final page content back — eliminates a follow-up `wiki_read`. Response includes `autoLinked` count, and `possible_conflicts` when the page disagrees with a related page ([Contradictions](#contradictions)). |
 | `wiki_delete` | Delete a page (guards system pages). Triggers index rebuild — stale indexes and empty dirs are cleaned up. |
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
@@ -550,7 +550,23 @@ A contradiction counts as settled only when a reconciliation page names the same
 
 The tool never picks a winner. The outcome is the caller's judgement, so the envelope is `inferred` and never `deterministic`.
 
-The index is as fresh as the last `lint`, `rebuild`, `reconcile` or `dispute`: editing a page does not update it.
+`lint`, `rebuild`, `reconcile` and `dispute` rewrite the whole index. `wiki_write` and `wiki_delete` update the entries of the page they change, once the index exists, so search sees a new conflict, or stops citing a corrected or deleted page, without waiting for the next `lint`. Writing or deleting a reconciliation or dispute page rewrites the whole index, since it settles or opens other pairs. Pages changed outside agent-wiki are seen at the next `lint` or `rebuild`.
+
+**At write time.** The result of `wiki_write` lists what the page just written contradicts: the detector run between it and its related pages (shared tag or link), and any open dispute that names it. The write is never refused; the new page may be the correct one.
+
+```json
+{
+  "ok": true,
+  "page": "yolo-history.md",
+  "possible_conflicts": [
+    { "page": "yolo-origin.md", "claim": "released in year", "kind": "date", "subject": "yolo",
+      "excerpt": "YOLO was released in 2016", "counter_excerpt": "YOLO was released in 2015", "severity": "warning" }
+  ],
+  "next": "The page was written. It disagrees with 1 other page(s) on 1 point(s). Check each against its sources: …"
+}
+```
+
+`excerpt` is from the page written, `counter_excerpt` from the other page. Errors come first; at most 20 are listed, with `possible_conflicts_total` when there are more. Without a conflict the field is left out. Pairs between two other pages are not listed, and a pair a reconciliation page settles is not a conflict. Inside a `batch`, each write sees the pages the batch wrote or deleted before it. Off when `lint.checkContradictions` is `false`.
 
 **Dispute.** The detector compares dates and numbers. It does not see "Tool T supports batch mode" against "Tool T does not support batch mode". Anyone who does, a person or an agent, records it with `wiki_admin` `action: "dispute"`:
 

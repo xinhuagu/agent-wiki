@@ -31,7 +31,7 @@ import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from 
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, describeSourceDrift, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type WikiPage } from "./wiki.js";
+import { Wiki, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
@@ -275,7 +275,8 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
         name: "wiki_write",
         description:
           "Create or update a wiki page. Content should include YAML frontmatter (title, type, tags, sources) and Markdown body. Timestamps (created/updated) are auto-managed. Auto-routes root-level pages to matching topic subdirectories (via frontmatter `topic` field or tag matching). Auto-links: scans body for mentions of existing page titles and injects [[slug|text]] links automatically (skips code blocks, existing links, URLs). Wiki pages are MUTABLE — they represent compiled knowledge that improves over time. " +
-          "Set `return_content: true` to include the final written content in the response — eliminates the follow-up wiki_read call in write-then-reference workflows.",
+          "Set `return_content: true` to include the final written content in the response — eliminates the follow-up wiki_read call in write-then-reference workflows. " +
+          "When the page states a date or number that a related page (shared tag or link) states differently, or a recorded dispute names it, the response lists them in `possible_conflicts` with both excerpts. The write is never refused for it.",
         inputSchema: {
           type: "object" as const,
           properties: {
@@ -2194,11 +2195,64 @@ function reconcilePages(
   };
 }
 
+function isDecisionPage(page: WikiPage | null): boolean {
+  return page !== null && (isReconciliationPage(page) || isDisputePage(page));
+}
+
+/** Most conflicts a wiki_write result lists; the rest are counted. */
+const MAX_WRITE_CONFLICTS = 20;
+
+/**
+ * The `possible_conflicts` of a wiki_write result: each statement of the written page that
+ * a related page states differently, or that a recorded dispute names, with both excerpts.
+ * Errors (far apart) first.
+ */
+function possibleConflicts(pagePath: string, found: Contradiction[]): Record<string, unknown> {
+  const self = pagePath.replace(/\\/g, "/");
+  const rank = (c: Contradiction) => (c.severity === "error" ? 0 : 1);
+  const listed = [...found].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_WRITE_CONFLICTS).map((c) => {
+    const mine = c.pageA === self;
+    return {
+      page: mine ? c.pageB : c.pageA,
+      claim: c.claim,
+      ...(c.kind ? { kind: c.kind } : {}),
+      ...(c.subject ? { subject: c.subject } : {}),
+      excerpt: mine ? c.excerptA : c.excerptB,
+      counter_excerpt: mine ? c.excerptB : c.excerptA,
+      severity: c.severity,
+    };
+  });
+  const others = new Set(found.map((c) => (c.pageA === self ? c.pageB : c.pageA))).size;
+  return {
+    possible_conflicts: listed,
+    ...(found.length > listed.length ? { possible_conflicts_total: found.length } : {}),
+    next: `The page was written. It disagrees with ${others} other page(s) on ${found.length} point(s). ` +
+      "Check each against its sources: correct the page that is wrong, or record which one is right with wiki_admin action:reconcile (page_a, page_b, winner, note).",
+  };
+}
+
 export interface HandleToolOpts {
   /** When true, wiki_write/wiki_delete skip rebuildIndex (batch rebuilds once at end). */
   skipRebuild?: boolean;
   /** When true, code_parse skips aggregate + graph rebuild (batch rebuilds once at end). */
   skipGraphRebuild?: boolean;
+  /** A batch's map of the wiki's pages, read at its first write and kept current by its
+   *  wiki_write and wiki_delete operations, so that each write's conflict check does not
+   *  read the whole wiki again. `current` is null until read, and after an operation that
+   *  may change pages some other way. */
+  batchPages?: { current: Map<string, WikiPage> | null };
+}
+
+/** The wiki's pages after `changed` was written or deleted: the batch's map brought up to
+ *  date for that one page, or a fresh read. */
+function pagesAfterChange(wiki: Wiki, changed: string, shared?: { current: Map<string, WikiPage> | null }): Map<string, WikiPage> {
+  if (!shared) return wiki.buildPageCache();
+  if (!shared.current) return (shared.current = wiki.buildPageCache());
+  const key = changed.replace(/\\/g, "/");
+  const page = key.endsWith(".md") && !isSystemPage(key) ? wiki.read(key) : null;
+  if (page) shared.current.set(key, page);
+  else shared.current.delete(key);
+  return shared.current;
 }
 
 /**
@@ -2685,14 +2739,21 @@ export async function handleTool(
         : { content: enrichedContent, linksAdded: 0 };
       // Auto-route to matching topic subdirectory
       const resolvedPage = wiki.resolvePagePath(args.page as string, linkedContent);
+      const checkConflicts = wiki.config.lint.checkContradictions;
+      const wasDecision = checkConflicts && isDecisionPage(wiki.read(resolvedPage));
       const writtenContent = wiki.write(
         resolvedPage,
         linkedContent,
         args.source as string | undefined,
         typeof args.actor === "string" && args.actor.trim() !== "" ? { actor: args.actor.trim() } : undefined,
       );
+      // One read of the wiki serves the index rebuild and the conflict check; a batch keeps
+      // one page map for all its writes.
+      const pageCache = checkConflicts ? pagesAfterChange(wiki, resolvedPage, opts?.batchPages) : undefined;
       // Auto-rebuild indexes (skipped when called from batch — batch rebuilds once at end)
-      if (!opts?.skipRebuild) wiki.rebuildIndex();
+      if (!opts?.skipRebuild) wiki.rebuildIndex(pageCache);
+      // What the page now contradicts; the contradiction index follows, so search sees it.
+      const conflicts = pageCache ? wiki.contradictionsAfterChange(resolvedPage, { pages: pageCache, wasDecision }) : [];
       // Update vector embedding if hybrid search is enabled
       if (wiki.config.search.hybrid) {
         await wiki.updatePageVector(resolvedPage).catch(() => { /* non-fatal */ });
@@ -2705,6 +2766,7 @@ export async function handleTool(
         autoClassified: { type: classification.type, tags: classification.tags, confidence: classification.confidence },
         autoLinked: linksAdded,
       };
+      if (conflicts.length > 0) Object.assign(writeResult, possibleConflicts(resolvedPage, conflicts));
       if (args.return_content) {
         // Return the content actually written to disk (includes injected timestamps)
         writeResult.content = writtenContent;
@@ -2713,8 +2775,14 @@ export async function handleTool(
     }
 
     case "wiki_delete": {
+      const wasDecision = isDecisionPage(isSystemPage(args.page as string) ? null : wiki.read(args.page as string));
       const existed = wiki.delete(args.page as string);
       if (existed && !opts?.skipRebuild) wiki.rebuildIndex();
+      // A deleted page no longer disputes anything; search must stop citing it.
+      if (existed && wiki.config.lint.checkContradictions) {
+        const pages = opts?.batchPages?.current ? pagesAfterChange(wiki, args.page as string, opts.batchPages) : undefined;
+        wiki.contradictionsAfterChange(args.page as string, { pages, wasDecision });
+      }
       // Remove vector embedding if hybrid search is enabled
       if (existed && wiki.config.search.hybrid) {
         wiki.removePageVector(args.page as string);
@@ -3811,6 +3879,10 @@ export async function handleTool(
       const REBUILD_TOOLS = new Set(["wiki_write", "wiki_delete"]);
       // Tools whose per-call graph/aggregate rebuild should be deferred
       const GRAPH_REBUILD_TOOLS = new Set(["code_parse"]);
+      // Tools that leave wiki pages as they are; any other tool may change them, and the
+      // page map the batch's writes share is read again after it.
+      const PAGE_READ_ONLY_TOOLS = new Set(["wiki_read", "wiki_search", "wiki_list", "wiki_graph", "raw_read", "raw_list", "raw_coverage"]);
+      const batchPages: { current: Map<string, WikiPage> | null } = { current: null };
       let needsRebuild = false;
       let needsTimeline = false;
       let needsGraphRebuild = false;
@@ -3870,6 +3942,8 @@ export async function handleTool(
           const opOpts: HandleToolOpts = {};
           if (REBUILD_TOOLS.has(op.tool)) opOpts.skipRebuild = true;
           if (GRAPH_REBUILD_TOOLS.has(op.tool)) opOpts.skipGraphRebuild = true;
+          if (REBUILD_TOOLS.has(op.tool)) opOpts.batchPages = batchPages;
+          else if (!PAGE_READ_ONLY_TOOLS.has(op.tool)) batchPages.current = null;
           const result = await handleTool(wiki, op.tool, op.args ?? {}, opOpts);
 
           if (REBUILD_TOOLS.has(op.tool)) {

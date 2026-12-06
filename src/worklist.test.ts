@@ -89,6 +89,11 @@ describe("wiki_admin worklist", () => {
     expect(byPage["yolo-history.md"]).toMatchObject({ other_page: "yolo-origin.md", reason: expect.stringMatching(/2018.*2015/) });
     expect(byPage["policy.md"].reason).toContain("was human-reviewed before its last change");
     expect(byPage["prices.md"].reason).toContain("past its stale_after");
+    // each review item names the step that actually clears it
+    expect(byPage["policy.md"].action).toContain("wiki_admin action:verify");
+    expect(byPage["policy.md"].action).not.toContain("stale_after");
+    expect(byPage["prices.md"].action).toContain("new stale_after");
+    expect(byPage["prices.md"].action).not.toContain("verify");
     expect(byPage["retired.md"]).toBeUndefined();
     // the new version of spec.pdf is the reason to rewrite spec-notes.md, not a file to ingest
     expect(order).not.toContain("ingest raw/spec_v2.pdf");
@@ -108,6 +113,8 @@ describe("wiki_admin worklist", () => {
     wiki.verify("policy.md", "human:ana");
     const after = await call(wiki, "wiki_admin", { action: "worklist" });
     expect(after.summary).toMatchObject({ rewrite: 2, review: 1 });
+    wiki.write("prices.md", page("Prices", "Price list.", 'sources: [raw/paper.pdf]\nstale_after: "2099-01-01"\n'));
+    expect((await call(wiki, "wiki_admin", { action: "worklist" })).summary.review).toBe(0);
   });
 
   it("within a kind, the page more pages rest on comes first", async () => {
@@ -195,6 +202,12 @@ describe("search ranking by currency", () => {
     const old = r.results.find((x: { path: string }) => x.path === "refund-policy-2024.md");
     expect(old.demoted).toEqual(["deprecated"]);
     expect(old.relevance).toBeGreaterThan(old.score);
+    // also when only one result is asked for: the successor is found below the cut
+    for (const extra of [{}, { read_top_n: 1 }]) {
+      const one = await call(wiki, "wiki_search", { query: "pangolin refund policy", limit: 1, ...extra });
+      expect(one.results).toHaveLength(1);
+      expect(one.results[0].path).toBe("refund-policy.md");
+    }
   });
 
   it("wiki_search: of two equal matches the one rewritten later comes first", async () => {

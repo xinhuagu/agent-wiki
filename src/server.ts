@@ -1855,6 +1855,13 @@ function pagesCitingEarlierVersion(wiki: Wiki, rawPath: string): string[] {
 }
 
 /**
+ * Extra candidates fetched beyond the requested limit before ranking by currency. Without
+ * them a retired page that is the best match would fill the last place and its current
+ * successor, one rank below the cut, could never be brought up.
+ */
+const CURRENCY_HEADROOM = 10;
+
+/**
  * Order search results by what is known about each page's currency (search-currency.ts):
  * the frontmatter of the pages found, and the source-drift index that lint and rebuild keep.
  */
@@ -2709,21 +2716,23 @@ export async function handleTool(
       const filterType = args.type as string | undefined;
       const filterTags = args.tags as string[] | undefined;
       // Fetch extra candidates so post-filter doesn't starve results
-      const fetchLimit = (filterType || filterTags?.length) ? searchLimit * 3 : searchLimit;
+      // ... and so that ranking by currency can bring up a current page that relevance
+      // alone put just below the cut (see CURRENCY_HEADROOM).
+      const fetchLimit = ((filterType || filterTags?.length) ? searchLimit * 3 : searchLimit) + CURRENCY_HEADROOM;
       const rawResults = wiki.config.search.hybrid
         ? await wiki.searchHybrid(searchQuery, fetchLimit)
         : wiki.search(searchQuery, fetchLimit);
       // Apply type / tags filters (post-ranking — BM25 scores are unaffected)
-      const results = (filterType || filterTags?.length)
+      const candidates = (filterType || filterTags?.length)
         ? rawResults.filter(r => {
             const p = wiki.read(r.path);
             if (!p) return false;
             if (filterType && p.type !== filterType) return false;
             if (filterTags?.length && !filterTags.some(t => p.tags.includes(t))) return false;
             return true;
-          }).slice(0, searchLimit)
+          })
         : rawResults;
-      rankSearchResults(wiki, results);
+      const results = rankSearchResults(wiki, candidates).slice(0, searchLimit);
       const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, searchQuery, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
       ), readMinTrust(args.min_trust));
@@ -2848,10 +2857,10 @@ export async function handleTool(
       const includeToc = (args.includeToc as boolean) ?? false;
 
       // Step 1: Search
-      const results = wiki.config.search.hybrid
-        ? await wiki.searchHybrid(query, limit)
-        : wiki.search(query, limit);
-      rankSearchResults(wiki, results);
+      const candidates = wiki.config.search.hybrid
+        ? await wiki.searchHybrid(query, limit + CURRENCY_HEADROOM)
+        : wiki.search(query, limit + CURRENCY_HEADROOM);
+      const results = rankSearchResults(wiki, candidates).slice(0, limit);
 
       const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, query, (e) =>
         appendSearchEvent(wiki.config.workspace, e),

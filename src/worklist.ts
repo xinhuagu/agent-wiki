@@ -113,16 +113,20 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
   for (const page of pages.values()) {
     if (isSystemPage(page.path)) continue;
     const reasons: string[] = [];
+    const steps: string[] = [];
     let urgency = 0;
     const trust = okfTrust(page.frontmatter);
     if (trust?.lapsed) {
       reasons.push(`was ${trust.before_change} before its last change and has not been reviewed since`);
+      steps.push("record the review with wiki_admin action:verify");
       urgency = Math.max(urgency, trust.before_change === "human-reviewed" ? 20 : 10);
     }
     const lifecycle = okfLifecycle(page.frontmatter, page.path);
     if (lifecycle.status === "deprecated") continue; // retired on purpose: nothing to review
     if (lifecycle.staleness === "stale" || lifecycle.staleness === "malformed") {
       reasons.push(...lifecycleConcerns({ ...lifecycle, status: undefined, current: true, supersededBy: undefined }));
+      // A review does not move the date: the page stays stale until stale_after is renewed.
+      steps.push("write the page again with a new stale_after (or without one)");
       urgency = Math.max(urgency, 15);
     }
     if (reasons.length === 0) continue;
@@ -132,7 +136,7 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
       priority: BASE.review + urgency + weight(page.path),
       page: page.path,
       reason: `${page.path} ${reasons.join(" and ")}.`,
-      action: "Read the page against its sources. If it holds: wiki_admin action:verify. If not: rewrite it.",
+      action: `Read the page against its sources. If it holds: ${steps.join(", and ")}. If not: rewrite it.`,
       ...(n > 0 ? { dependents: n } : {}),
     });
   }

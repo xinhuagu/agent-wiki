@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. Only A0 below is done; it was not part of the original plan.
+Status: proposed. A0 and A1 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -94,7 +94,7 @@ needs a measure first (A1):
   is easy; not reading "COCO" in "45% mAP on COCO" the same way on two papers'
   pages is the hard part. See A4, item 6.
 
-**A1. A labelled set, and the detector's score on it.** *Small.*
+**A1. A labelled set, and the detector's score on it.** *Small.* Done.
 
 A fixture of page pairs, each labelled as contradiction or not, with the kind
 (date, number, negation, attribute, none). Around 60 pairs, half of them not
@@ -110,6 +110,29 @@ without it there is no telling whether a change helped.
 
 Done when the test runs in CI and the baseline numbers are written into this
 document.
+
+*What was built.* 60 pairs in `src/__tests__/fixtures/contradiction-set.yaml`, 30
+contradictions (10 date, 10 number, 5 negation, 5 attribute) and 30 that are not,
+each with a one-line reason. Each pair is scored alone: its two pages, and a
+reconciliation page where the case has one, are the whole wiki the detector sees.
+`src/__tests__/contradiction-set.test.ts` prints the table below and fails when
+any figure drops under it; lint findings now carry `kind` (`date` or `number`) so
+that precision can be counted per rule.
+
+*Baseline*, at the commit that added the set:
+
+| Recall | found / labelled | | Precision | right / reported | |
+|--------|-----------------:|--:|-----------|-----------------:|--:|
+| date | 7 / 10 | 0.70 | date rule | 7 / 7 | 1.00 |
+| number | 7 / 10 | 0.70 | number rule | 7 / 10 | 0.70 |
+| negation | 0 / 5 | 0.00 | | | |
+| attribute | 0 / 5 | 0.00 | | | |
+| all | 14 / 30 | 0.47 | all | 14 / 17 | 0.82 |
+
+Missed: the two kinds A0 gave up, two dates in the same year, "Turing" against
+"Alan Turing", currency and days, and every negation and attribute case. The
+number rule's three wrong reports were not expected when this plan was written,
+and are now A4, item 7.
 
 **A2. Recording a dispute.** *Medium.*
 
@@ -161,6 +184,13 @@ In this order, each one kept only if precision on the labelled set holds:
    that name is not a page title. Candidates for a name: a token with a digit or
    an inner capital, or all capitals. Only before the number, so that "on COCO"
    after it does not make two papers' results one claim.
+7. The number rule's own false reports, found by A1. Its key is the 30
+   characters on either side of the number, so a condition further away is lost:
+   the test set named at the end of a long sentence, a cold or warm cache given
+   in the heading above. And years in that window are masked like any number, so
+   "revenue grew 12% in 2023" and "revenue grew 8% in 2022" look like one claim.
+   Keep years in the key, and read the whole sentence rather than a fixed window.
+   This one raises precision, not recall.
 
 Done when recall on the labelled set has improved by a margin recorded here and
 precision has not dropped.

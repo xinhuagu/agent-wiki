@@ -115,6 +115,7 @@ agent-wiki init ./my-kb                       # initialize new knowledge base
 agent-wiki init ./demo --demo                 # a small invented example: one of each worklist kind
 agent-wiki search "yolo"                      # search wiki, with how far to trust the answer
 agent-wiki worklist                           # what is due, most urgent first
+agent-wiki status                             # pages, raw files, what is due, last lint, on one screen
 agent-wiki list                               # list all pages
 agent-wiki list --type concept                # filter by type
 agent-wiki raw-list                           # list raw sources

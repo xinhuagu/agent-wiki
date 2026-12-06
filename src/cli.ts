@@ -19,7 +19,8 @@ import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
 import { runServer, handleTool } from "./server.js";
 import { VERSION } from "./version.js";
-import { formatDemoCreated, formatSearch, formatWorklist, type SearchOutput, type WorklistOutput } from "./cli-format.js";
+import { formatDemoCreated, formatSearch, formatStatus, formatWorklist, type SearchOutput, type WorklistOutput } from "./cli-format.js";
+import type { WorkspaceStatus } from "./status.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -381,6 +382,29 @@ program
         if (!report.ok && report.written.length > 0) console.log(report.refused);
       }
       if (!report.ok) process.exit(1);
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command("status")
+  .description(
+    "The state of the workspace on one screen: pages and how many cite sources, raw files\n" +
+    "and how many are cited, what is due by kind, when lint last ran, the version."
+  )
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (opts: { wikiPath: string; workspace?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "wiki_admin", { action: "status" });
+      if (program.opts().json) {
+        console.log(result);
+        return;
+      }
+      console.log(formatStatus(JSON.parse(result as string) as WorkspaceStatus));
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);

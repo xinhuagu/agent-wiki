@@ -1,3 +1,5 @@
+import { pagesWithoutSources, type WorkspaceStatus } from "./status.js";
+
 /**
  * Plain-text output of the CLI commands, apart from cli.ts so that tests can check it
  * against the README without running the CLI (cli.ts parses argv when it is loaded).
@@ -59,5 +61,19 @@ export function formatDemoCreated(target: string, pages: number, raw: number): s
     "  agent-wiki worklist                      # four things are due, and why",
     '  agent-wiki search "settlement cutoff"    # an answer that says it is disputed',
     '  agent-wiki search "refund policy"        # an honest "not found"',
+  ].join("\n");
+}
+
+export function formatStatus(st: WorkspaceStatus): string {
+  const p = st.pages;
+  const d = st.due;
+  const pad = (label: string) => label.padEnd(10);
+  return [
+    `agent-wiki ${st.version}, workspace ${st.workspace}`,
+    "",
+    `${pad("Pages")}${p.total}: ${p.grounded} with sources, ${p.synthesis} synthesis, ${pagesWithoutSources(p)} without sources`,
+    `${pad("Raw")}${st.raw.total} file(s): ${st.raw.cited} cited by a page, ${st.raw.uncited} not`,
+    `${pad("Due")}${d.total === 0 ? "nothing" : `${d.total}: ${d.rewrite} rewrite, ${d.reconcile} reconcile, ${d.review} review, ${d.ingest} ingest (agent-wiki worklist)`}`,
+    `${pad("Last lint")}${st.lastLint ? `${st.lastLint.at}: ${st.lastLint.summary}` : "never (agent-wiki lint)"}`,
   ].join("\n");
 }

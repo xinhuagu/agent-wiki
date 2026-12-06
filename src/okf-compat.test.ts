@@ -153,9 +153,15 @@ describe("extractLinks", () => {
     const nested = ["> - ~~~", ">   [deep](z.md)", ">   ~~~", "> [out](out.md)"].join("\n");
     expect(extractLinks(nested, "a.md")).toEqual(["/out"]);
   });
-  it("skips code spans with any number of backticks", () => {
+  it("skips code spans with any number of backticks, also across a line break", () => {
     const body = "`` a ` [x](x.md) `` then [real](real.md) and ```[y](y.md)``` end";
     expect(extractLinks(body, "a.md")).toEqual(["/real"]);
+    const multiline = "Before `Example:\n[link](missing.md)` after [kept](kept.md).\n\nA stray ` backtick\n\n[next paragraph](next.md) and ` another.";
+    expect(extractLinks(multiline, "a.md")).toEqual(["/kept", "/next"]);
+  });
+  it("removes backslash escapes from a destination", () => {
+    expect(extractLinks("[legacy](orders\\(legacy\\).md) and [u](a\\_b.md)", "a.md")).toEqual(["/orders(legacy)", "/a_b"]);
+    expect(extractLinks("[r]\n\n[r]: c\\_d.md", "a.md")).toEqual(["/c_d"]);
   });
   it("does not read the inside of a wikilink as a Markdown link", () => {
     expect(extractLinks("[[a|label]](x.md) and [b](b.md)", "p.md")).toEqual(["a", "/b"]);

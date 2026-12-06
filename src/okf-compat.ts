@@ -105,8 +105,11 @@ const INDENTED_RE = /^(?: {4}|\t)/;
 // list is an indented code block, which is code either way.
 const CONTAINER_PREFIX_RE = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(?:\s*>)*\s*/;
 const FENCE_OPEN_RE = /^(`{3,}|~{3,})(.*)$/;
-// A code span: a run of backticks, content, the same run again.
-const CODE_SPAN_RE = /(`+)(?!`)(.*?[^`])\1(?!`)/g;
+// A code span: a run of backticks, content, the same run again. It may cross a line
+// break but not a blank line, which ends the paragraph.
+const CODE_SPAN_RE = /(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g;
+// Backslash escapes: a backslash before ASCII punctuation stands for that character.
+const BACKSLASH_ESCAPE_RE = /\\([!-/:-@[-`{-~])/g;
 
 /** Replace every character except newlines with a space: the text keeps its line count. */
 function blankOut(text: string): string {
@@ -119,7 +122,7 @@ function blankOut(text: string): string {
  *     same character at least as long. A longer outer fence can therefore hold shorter
  *     fences as text, and a fence that is never closed runs to the end. Fences inside a
  *     blockquote or a list item are recognised.
- *   - Code spans within a line, with any number of backticks.
+ *   - Code spans with any number of backticks, also across a line break.
  *   - Indented blocks: a run of lines indented four spaces (or a tab) that starts after a
  *     blank line outside a list. Indented lines inside a paragraph or a list item are
  *     continuation text and are kept.
@@ -166,9 +169,9 @@ function withoutCode(body: string): string {
       else if (afterBlank) inList = false;
     }
     afterBlank = false;
-    lines[i] = line.replace(CODE_SPAN_RE, blankOut);
   }
-  return lines.join("\n");
+  // Blocks are blank by now, so the backticks that remain delimit code spans.
+  return lines.join("\n").replace(CODE_SPAN_RE, blankOut);
 }
 
 /**
@@ -259,7 +262,7 @@ export function scanLinks(body: string, pagePath: string): LinkOccurrence[] {
   }
   const markdown: LinkOccurrence[] = [];
   const addTarget = (target: string, line: number, column: number) => {
-    const resolved = resolveBundlePath(target, pagePath);
+    const resolved = resolveBundlePath(target.replace(BACKSLASH_ESCAPE_RE, "$1"), pagePath);
     if (resolved && resolved.toLowerCase().endsWith(".md")) {
       markdown.push({ link: "/" + resolved.slice(0, -3), line: line + column / 1e6 });
     }

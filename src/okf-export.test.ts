@@ -417,6 +417,17 @@ describe("export: edge cases and refusals", () => {
     expect(new Set(r.written).size).toBe(r.written.length);
   });
 
+  it("resolves a link to a directory index, which the export generates", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    wiki.write("topics/deep/details.md", "---\ntitle: Details\ntype: note\nsynthesis: true\n---\nText.");
+    wiki.write("home.md", "---\ntitle: Home\ntype: note\nsynthesis: true\n---\nBrowse [[topics/index]], [[topics/deep/index|the deep end]] and [[index]].");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r).toMatchObject({ ok: true, findings: [], links_unresolved: [] });
+    expect(read(out, "home.md")).toContain("Browse [topics/index](topics/index.md), [the deep end](topics/deep/index.md) and [index](index.md).");
+    expect(danglingReferences(out)).toEqual([]);
+  });
+
   it("keeps a resource that is already an OKF mapping, which resolves from its own page", async () => {
     const wiki = Wiki.init(dir("ws"));
     mkdirSync(join(wiki.config.wikiDir, "topics"), { recursive: true });

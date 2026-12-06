@@ -323,6 +323,11 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
   const pagePaths = new Set(pages.map((p) => p.rel));
   const wikiFiles = new Set(tree.files);
   const linkable = new Set<string>([...pagePaths, "index.md", "log.md"]);
+  // Every directory with a page gets an index.md below; a link to one of those resolves.
+  for (const rel of pagePaths) {
+    if (rel.toLowerCase().endsWith("/log.md")) continue;
+    for (let d = posix.dirname(rel); d !== "." && d !== ""; d = posix.dirname(d)) linkable.add(`${d}/index.md`);
+  }
   const byBasename = new Map<string, string[]>();
   for (const rel of pagePaths) {
     const base = rel.slice(rel.lastIndexOf("/") + 1, -3);

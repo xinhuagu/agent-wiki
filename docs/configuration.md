@@ -12,6 +12,9 @@ wiki:
   raw_path: "raw/"                # raw sources directory name
   schemas_path: "schemas/"        # entity templates directory name
 
+# Tools the MCP server lists (optional — default shown)
+tools: all                        # or core: six tools for the common work, see below
+
 # Lint settings (optional — defaults shown)
 lint:
   check_orphans: true
@@ -40,6 +43,19 @@ security:
   allowed_source_dirs:            # restrict raw_ingest mode:add source_path
     - /home/user/documents        # absolute path
     - ../shared-data              # relative to config root
+```
+
+### `tools`
+
+`all` (the default) lists every tool. `core` lists six: `raw_ingest`, `raw_read`,
+`wiki_read`, `wiki_write`, `wiki_search` and `wiki_admin`, the last with the actions
+`worklist`, `status`, `lint`, `verify`, `reconcile` and `dispute` only. Anything else is
+refused with a message that names this setting. Only the list changes, not what a tool
+does, and the `agent-wiki` CLI is not limited. `AGENT_WIKI_TOOLS=core` or `=all` in the
+server's environment overrides the file, for an MCP client configuration:
+
+```json
+{ "mcpServers": { "agent-wiki": { "command": "agent-wiki", "args": ["serve", "-w", "/path/to/kb"], "env": { "AGENT_WIKI_TOOLS": "core" } } } }
 ```
 
 ### `lint.units`
@@ -78,6 +94,12 @@ export AGENT_WIKI_WORKSPACE="/path/to/data"
 ```
 
 Resolution priority: CLI `--workspace` > `AGENT_WIKI_WORKSPACE` env > config file > config root.
+
+### Tool list
+
+```bash
+export AGENT_WIKI_TOOLS=core      # or all; overrides `tools` in .agent-wiki.yaml
+```
 
 ## Workspace Separation
 

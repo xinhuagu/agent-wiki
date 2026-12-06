@@ -194,4 +194,14 @@ describe("dispute-candidates", () => {
     expect(pages).not.toContain("resolution.md");
     expect(pages.some((p) => p.endsWith("index.md"))).toBe(false);
   });
+
+  it("is not offered under tools: core", async () => {
+    const path = join(root, ".agent-wiki.yaml");
+    const config = yaml.load(readFileSync(path, "utf-8")) as Record<string, unknown>;
+    writeFileSync(path, yaml.dump({ ...config, tools: "core" }));
+    const { listedTools, notListed } = await import("./server.js");
+    const admin = listedTools("core").find((t) => t.name === "wiki_admin")!;
+    expect(Object.keys(admin.inputSchema.properties)).not.toContain("no_conflict");
+    expect(notListed("core", "wiki_admin", { action: "dispute-candidates" })).toMatch(/not available on this server/);
+  });
 });

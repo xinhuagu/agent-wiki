@@ -338,6 +338,9 @@ export interface RawCoverageReport {
   truncated: boolean;
 }
 
+/** The tool sets an MCP server can list: every tool, or the core six (see server.ts). */
+export type ToolSet = "all" | "core";
+
 export interface WikiConfig {
   /** Where the config file was loaded from (or --wiki-path). */
   configRoot: string;
@@ -371,6 +374,9 @@ export interface WikiConfig {
   };
   /** Search engine configuration. */
   search: SearchConfig;
+  /** Which tools the MCP server lists (`tools` in .agent-wiki.yaml, or AGENT_WIKI_TOOLS):
+   *  `all` (the default) or `core`, six tools for the common work. The CLI is not limited. */
+  tools: ToolSet;
   /** Auto-linking configuration. */
   autoLink: {
     /** When false, wiki_write skips auto-link injection. Default: true. */
@@ -811,6 +817,7 @@ _Chronological view of all knowledge in this wiki._
       autoLink: {
         enabled: (autoLinkData.enabled as boolean) ?? true,
       },
+      tools: String(process.env.AGENT_WIKI_TOOLS ?? raw.tools ?? "all").trim().toLowerCase() === "core" ? "core" : "all",
       evidence: {
         // Default: false. Phase 2a (warn + stamp) is the safe shipping
         // posture; flip this only after the maintainer reviews telemetry

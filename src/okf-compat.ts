@@ -81,18 +81,22 @@ export function resolveBundlePath(target: string, fromPage: string): string | nu
   return normalized;
 }
 
-const FENCED_OR_INLINE_CODE_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g;
 const WIKILINK_RE = /\[\[([^\]]+)\]\]/g;
-// [text](target) or [text](target "title"); an image (![alt](src)) is not a link to a concept.
-const INLINE_LINK_RE = /(!?)\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
-// [label]: target  — a reference definition on its own line.
-const REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/;
+// Link text: anything but brackets, an escaped character, or one nested [pair].
+const LINK_TEXT = String.raw`(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*\])*`;
+// The start of an inline link, up to and including the "(": ![text]( or [text](
+const INLINE_START_RE = new RegExp(String.raw`(!?)\[${LINK_TEXT}\]\(`, "g");
+// [label]: target  — a reference definition on its own line; the target may be <in angle brackets>.
+const REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:\s*(?:<([^<>]*)>|(\S+))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/;
 // [text][label] or [label][]
-const REF_FULL_RE = /(!?)\[((?:[^\]\\]|\\.)*)\]\[([^\]]*)\]/g;
+const REF_FULL_RE = new RegExp(String.raw`(!?)\[(${LINK_TEXT})\]\[([^\]]*)\]`, "g");
 // [label] alone: not the second half of [text][label], not followed by ( [ or :
 const REF_SHORTCUT_RE = /(!?)(?<!\])\[((?:[^\]\\]|\\.)+)\](?![[(:])/g;
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 const INDENTED_RE = /^(?: {4}|\t)/;
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// A code span: a run of backticks, content, the same run again.
+const CODE_SPAN_RE = /(`+)(?!`)(.*?[^`])\1(?!`)/g;
 
 /** Replace every character except newlines with a space: the text keeps its line count. */
 function blankOut(text: string): string {
@@ -100,18 +104,39 @@ function blankOut(text: string): string {
 }
 
 /**
- * The body with code blanked out, line for line: fenced blocks, inline code, and indented
- * code blocks. An indented block is a run of lines indented four spaces (or a tab) that
- * starts after a blank line outside a list; indented lines inside a paragraph or a list
- * item are continuation text and are kept.
+ * The body with code blanked out, line for line.
+ *   - Fenced blocks: opened by three or more backticks or tildes, closed by a run of the
+ *     same character at least as long. A longer outer fence can therefore hold shorter
+ *     fences as text, and a fence that is never closed runs to the end.
+ *   - Code spans within a line, with any number of backticks.
+ *   - Indented blocks: a run of lines indented four spaces (or a tab) that starts after a
+ *     blank line outside a list. Indented lines inside a paragraph or a list item are
+ *     continuation text and are kept.
  */
 function withoutCode(body: string): string {
-  const lines = body.replace(FENCED_OR_INLINE_CODE_RE, blankOut).split("\n");
+  const lines = body.split("\n");
+  let fence: { char: string; length: number } | null = null;
   let inCode = false;
   let inList = false;
   let afterBlank = true;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    if (fence) {
+      const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+      if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
+      lines[i] = blankOut(line);
+      afterBlank = false;
+      continue;
+    }
+    const open = line.match(FENCE_OPEN_RE);
+    // An info string after a backtick fence may not contain a backtick (that is a code span).
+    if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
+      fence = { char: open[1]![0]!, length: open[1]!.length };
+      lines[i] = blankOut(line);
+      inCode = false;
+      afterBlank = false;
+      continue;
+    }
     if (line.trim() === "") {
       afterBlank = true;
       continue;
@@ -120,6 +145,8 @@ function withoutCode(body: string): string {
       if (inCode || (afterBlank && !inList)) {
         inCode = true;
         lines[i] = blankOut(line);
+        afterBlank = false;
+        continue;
       }
     } else {
       inCode = false;
@@ -127,8 +154,53 @@ function withoutCode(body: string): string {
       else if (afterBlank) inList = false;
     }
     afterBlank = false;
+    lines[i] = line.replace(CODE_SPAN_RE, blankOut);
   }
   return lines.join("\n");
+}
+
+/**
+ * Read a link destination and the rest of an inline link, starting just after its "(".
+ * Two forms: `<anything but angle brackets>`, or a run without whitespace in which
+ * parentheses are balanced. An optional quoted title may follow. Returns the destination
+ * and the index just past the closing ")", or null when this is not a link after all.
+ */
+function readDestination(line: string, start: number): { target: string; end: number } | null {
+  let i = start;
+  while (line[i] === " " || line[i] === "\t") i++;
+  let target: string;
+  if (line[i] === "<") {
+    const close = line.indexOf(">", i + 1);
+    if (close === -1) return null;
+    target = line.slice(i + 1, close);
+    if (target.includes("<")) return null;
+    i = close + 1;
+  } else {
+    const from = i;
+    let depth = 0;
+    for (; i < line.length; i++) {
+      const c = line[i]!;
+      if (c === "\\" && i + 1 < line.length) { i++; continue; }
+      if (c === " " || c === "\t") break;
+      if (c === "(") depth++;
+      else if (c === ")") {
+        if (depth === 0) break;
+        depth--;
+      }
+    }
+    if (depth !== 0) return null;
+    target = line.slice(from, i);
+  }
+  while (line[i] === " " || line[i] === "\t") i++;
+  const quote = line[i];
+  if (quote === '"' || quote === "'" || quote === "(") {
+    const close = line.indexOf(quote === "(" ? ")" : quote, i + 1);
+    if (close === -1) return null;
+    i = close + 1;
+    while (line[i] === " " || line[i] === "\t") i++;
+  }
+  if (line[i] !== ")") return null;
+  return { target, end: i + 1 };
 }
 
 export interface LinkOccurrence {
@@ -169,7 +241,7 @@ export function scanLinks(body: string, pagePath: string): LinkOccurrence[] {
   for (let i = 0; i < prose.length; i++) {
     const def = prose[i]!.match(REF_DEF_RE);
     if (def) {
-      definitions.set(def[1]!.trim().toLowerCase(), def[2]!);
+      definitions.set(def[1]!.trim().toLowerCase(), def[2] ?? def[3]!);
       prose[i] = blankOut(prose[i]!);
     }
   }
@@ -182,11 +254,16 @@ export function scanLinks(body: string, pagePath: string): LinkOccurrence[] {
   };
   for (let i = 0; i < prose.length; i++) {
     let line = prose[i]!;
-    for (const m of line.matchAll(INLINE_LINK_RE)) {
-      if (m[1] !== "!") addTarget(m[2]!, i, m.index);
+    // Inline links, blanked out as they are read so the reference passes do not see them.
+    INLINE_START_RE.lastIndex = 0;
+    for (let m = INLINE_START_RE.exec(line); m !== null; m = INLINE_START_RE.exec(line)) {
+      const dest = readDestination(line, m.index + m[0].length);
+      if (!dest) continue;
+      if (m[1] !== "!") addTarget(dest.target, i, m.index);
+      line = line.slice(0, m.index) + " ".repeat(dest.end - m.index) + line.slice(dest.end);
+      INLINE_START_RE.lastIndex = dest.end;
     }
     if (definitions.size === 0) continue;
-    line = line.replace(INLINE_LINK_RE, blankOut);
     for (const m of line.matchAll(REF_FULL_RE)) {
       if (m[1] === "!") continue;
       const label = (m[3]!.trim() === "" ? m[2]! : m[3]!).trim().toLowerCase();

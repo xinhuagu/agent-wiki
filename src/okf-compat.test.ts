@@ -116,6 +116,38 @@ describe("extractLinks", () => {
     ].join("\n");
     expect(extractLinks(body, "a.md")).toEqual(["/one", "/two", "/three"]);
   });
+  it("reads destinations in angle brackets and with balanced parentheses", () => {
+    const body = [
+      "[overview](<my concept.md>) and [table](orders(legacy).md) and [nested](a(b(c)).md \"t\")",
+      "[encoded](my%20other.md) and [titled](<with space.md> 'title')",
+      "[text [with] brackets](bracketed.md)",
+      "[unbalanced](broken(.md) and [no close](<never.md and [empty]()",
+    ].join("\n");
+    expect(extractLinks(body, "a.md")).toEqual([
+      "/my concept", "/orders(legacy)", "/a(b(c))", "/my other", "/with space", "/bracketed",
+    ]);
+    expect(extractLinks("[ref]\n\n[ref]: <dir/my page.md>", "a.md")).toEqual(["/dir/my page"]);
+  });
+  it("closes a fence only with a run at least as long, of the same character", () => {
+    const outer = [
+      "````markdown",
+      "```",
+      "[example](missing.md)",
+      "```",
+      "[still code](also-missing.md)",
+      "````",
+      "[after](after.md)",
+    ].join("\n");
+    expect(extractLinks(outer, "a.md")).toEqual(["/after"]);
+    const tilde = ["~~~", "```", "[in tilde block](x.md)", "~~~", "[out](out.md)"].join("\n");
+    expect(extractLinks(tilde, "a.md")).toEqual(["/out"]);
+    const unclosed = ["[before](before.md)", "```", "[never closed](x.md)", "more [text](y.md)"].join("\n");
+    expect(extractLinks(unclosed, "a.md")).toEqual(["/before"]);
+  });
+  it("skips code spans with any number of backticks", () => {
+    const body = "`` a ` [x](x.md) `` then [real](real.md) and ```[y](y.md)``` end";
+    expect(extractLinks(body, "a.md")).toEqual(["/real"]);
+  });
   it("does not read the inside of a wikilink as a Markdown link", () => {
     expect(extractLinks("[[a|label]](x.md) and [b](b.md)", "p.md")).toEqual(["a", "/b"]);
   });

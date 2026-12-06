@@ -256,7 +256,7 @@ Wiki administration and maintenance.
 
 ```json
 {
-  "action": "(required) string — init | config | rebuild | lint | reconcile | import | export | verify",
+  "action": "(required) string — init | config | rebuild | lint | reconcile | import | export | verify | worklist",
   "path":       "[init] string — Config root where .agent-wiki.yaml is created (default: '.')",
   "workspace":  "[init] string — Separate data directory for wiki/, raw/, schemas/",
   "apply_fixes":"[lint] boolean — Auto-fix fixable issues (missing frontmatter). Default: false.",
@@ -265,6 +265,8 @@ Wiki administration and maintenance.
   "winner":     "[reconcile] string — page_a or page_b: the page whose claim you judge correct. Omit to only view both claims.",
   "note":       "[reconcile] string — Why that page wins; recorded in the reconciliation page",
   "format":     "[import, export] string — okf (Open Knowledge Format v0.3). Default: okf.",
+  "kind":       "[worklist] string — rewrite | reconcile | review | ingest. Default: all.",
+  "limit":      "[worklist] number — Max items. Default: 50.",
   "page":       "[verify] string — The page that was reviewed, relative to wiki/",
   "by":         "[verify] string — Who reviewed it: human:<id>, process:<id> or <producer>/<version>",
   "out":        "[export] string — Directory to write the bundle to; empty or not existing unless overwrite is set.",
@@ -297,6 +299,12 @@ Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, othe
 
 `ok: false` with `refused` when the bundle is not conformant (see `findings` with `level: "error"`) or when files already exist and `overwrite` is not set. Nothing is written in either case.
 
+**action: worklist** — What needs attention, most urgent first: pages to `rewrite` (a cited source changed, is gone or has a newer version), pairs to `reconcile`, pages to `review` (changed after their last review, or past `stale_after`), raw files to `ingest`.
+
+Returns: `{ summary: { rewrite, reconcile, review, ingest, total }, items: [{ kind, priority, page?, other_page?, raw?, reason, action, dependents? }], truncated }`
+
+Call it at the start of a maintenance session and after adding raw files, and work from the top. Each item says what to do; doing it takes the item off the list.
+
 **action: verify** — Record that `by` confirmed `page` against its sources. Appends a `verified` event; nothing else in the page changes.
 
 Returns: `{ ok, page, verified: { by, at }, trust_tier }`
@@ -311,7 +319,7 @@ Returns: `{ ok, out, bundle: { okf_version, title, conformant, concepts, other_m
 
 When `wiki_search` returns `evidence.confidence: "weak"` with a rationale starting `Disputed:`, a cited page conflicts with another page: read both, then reconcile.
 
-When the rationale contains `Lifecycle:`, a cited page says of itself that it is not current: `status` is deprecated or draft, or its `stale_after` has passed. For a deprecated page, read the page named after "superseded by" instead. Top results may also carry `okf.trust_tier` (`unverified`, `machine-confirmed`, `human-reviewed`): prefer human-reviewed pages when two results disagree. `okf.review_lapsed: true` and a `Trust:` note in the rationale mean the page was reviewed before its last change: say so if you rely on it. Pass `min_trust` when the user needs reviewed knowledge.
+When the rationale contains `Lifecycle:`, a cited page says of itself that it is not current: `status` is deprecated or draft, or its `stale_after` has passed. For a deprecated page, read the page named after "superseded by" instead. Top results may also carry `okf.trust_tier` (`unverified`, `machine-confirmed`, `human-reviewed`): prefer human-reviewed pages when two results disagree. `okf.review_lapsed: true` and a `Trust:` note in the rationale mean the page was reviewed before its last change: say so if you rely on it. Pass `min_trust` when the user needs reviewed knowledge. A result with `demoted` was ranked lower because the page is known not to be current (deprecated, past its `stale_after`, or its source has moved on); `relevance` is the score the match itself earned.
 
 When the rationale contains `Source drift:`, a cited page was written against a raw source that has since changed, disappeared or got a newer version. Read the current source (`raw_read`, `raw_versions`), correct the page, and write it again: `wiki_write` records the new SHA in `sources_sha` and the flag clears on the next `lint` or `rebuild`. Do not edit `sources_sha` by hand; it is replaced on every write.
 

@@ -22,7 +22,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `import`, `export`, or `verify`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `import`, `export`, `verify`, or `worklist`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -237,6 +237,22 @@ derived_from: [concept-yolo.md, concept-ssd.md, concept-rcnn.md]
 | **Exact phrase boost** | Full query phrase in title (+8), slug (+6), or body (+3) |
 | **Postings union** | Only scores documents containing at least one query term — skips the rest of the corpus |
 
+### Ranking by currency
+
+Relevance ranking does not know that one of two matching pages was retired, or that the report it summarises has been replaced. After scoring, `wiki_search` therefore applies what is known about each page:
+
+| What is known about the page | Effect on its score |
+|------------------------------|---------------------|
+| `status: deprecated` | × 0.5 |
+| `stale_after` has passed or cannot be read | × 0.8 |
+| a cited raw source has changed, is gone or has a newer version | × 0.85 |
+
+A result that was lowered carries `demoted` with the reasons, and `relevance` with the score the match itself earned. A clearly better match still wins; a comparable one does not.
+
+Then, between two results that are as good as tied (scores within 3%), the one whose content changed last comes first, and is marked `promoted`.
+
+This is not an age decay. A page is not ranked lower for being old: an old page whose source has not changed is better evidence than a recent one whose source has. Only stated facts move a result, and age only decides a tie.
+
 ### Hybrid BM25+Vector Search
 
 Hybrid mode re-ranks BM25 candidates using dense vector similarity, improving recall for semantic queries ("how does auth work?" rather than exact keywords).
@@ -371,6 +387,28 @@ The page's frontmatter is **not** rewritten. Drift is a relationship between a p
 **Pages written before sealing existed** have no `sources_sha`. Their baseline is unknown, so they are never downgraded; they are counted as "not sealed yet" and sealed on their next write. There is no batch re-seal: sealing every old page at once would assert that each one still matches its sources, which nobody has checked.
 
 The evidence report (`wiki_admin` `action: "evidence-report"`) has a **Source drift** section with the counts and the drifted pages, computed live.
+
+### Worklist: what needs attention
+
+Lint reports a changed source, lint reports a contradiction, search notes a lapsed review, `raw_coverage` lists unread files. `agent-wiki worklist` (or `wiki_admin` with `action: "worklist"`) puts them in one list, ordered by what goes wrong if the item is left:
+
+| Kind | On the list because | What to do |
+|------|---------------------|------------|
+| `rewrite` | A page cites a raw source that is gone, has changed, or has a newer version | Read the current source, correct the page, write it again |
+| `reconcile` | Two pages state different things | Check both, then `wiki_admin` `reconcile` |
+| `review` | A page was changed after its last review, or is past its `stale_after` | Check it; `wiki_admin` `verify` if it holds, rewrite if not |
+| `ingest` | A raw file that no page cites yet | `raw_read` it and write what it adds |
+
+Within a kind, the page that more pages rest on comes first: the ones that link to it and the synthesis pages derived from it (`dependents`). Unread files are listed newest first. A new version of a file that a page already cites appears once, as the reason to rewrite that page.
+
+```bash
+agent-wiki worklist
+agent-wiki worklist --kind rewrite --limit 10
+```
+
+Each item has `kind`, `priority`, `page` or `raw`, `reason`, `action`, and `dependents` when there are any. `summary` counts all items, whatever `kind` and `limit` select. Doing the work takes the item off the list.
+
+`raw_ingest` with `auto_version` also says at once which pages cite the earlier version of the file just added (`affected_pages`).
 
 ### Reading OKF v0.3 pages
 

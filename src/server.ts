@@ -17,7 +17,9 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { applyTrust, type TrustedResult, buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
-import { lifecycleConcerns, okfLifecycle, okfTrust } from "./okf-compat.js";
+import { lifecycleConcerns, okfLifecycle, okfTrust, parseOkfTimestamp } from "./okf-compat.js";
+import { rankByCurrency } from "./search-currency.js";
+import { buildWorklist, type WorklistKind } from "./worklist.js";
 import { importOkfBundle } from "./okf-import.js";
 import { exportOkfBundle } from "./okf-export.js";
 import type { SearchResult } from "./search.js";
@@ -469,7 +471,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import", "export", "verify"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import", "export", "verify", "worklist"],
               description: "Administration action to perform",
             },
             path: {
@@ -512,6 +514,15 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             dry_run: {
               type: "boolean",
               description: "[import] Check the bundle and report what would be imported without writing anything. Default: false.",
+            },
+            kind: {
+              type: "string",
+              enum: ["rewrite", "reconcile", "review", "ingest"],
+              description: "[worklist] Only items of this kind. Default: all, most urgent first.",
+            },
+            limit: {
+              type: "number",
+              description: "[worklist] Max items to return. Default: 50.",
             },
             page: {
               type: "string",
@@ -1829,6 +1840,49 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
  * detection. The third reads the frontmatter of the cited pages (at most three) and also
  * puts their OKF trust tier and lifecycle on the result, where the page states any.
  */
+/** Pages whose sealed source is an earlier version of the raw file just added. */
+function pagesCitingEarlierVersion(wiki: Wiki, rawPath: string): string[] {
+  if (!/_v\d+(\.[^./]+)?$/.test(rawPath)) return []; // not a versioned name: nothing it could supersede
+  try {
+    const drift = wiki.refreshSourceDriftIndex().pages;
+    return Object.entries(drift)
+      .filter(([, entries]) => entries.some((e) => e.newerVersion?.replace(/^raw\//, "") === rawPath))
+      .map(([page]) => page)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Extra candidates fetched beyond the requested limit before ranking by currency. Without
+ * them a retired page that is the best match would fill the last place and its current
+ * successor, one rank below the cut, could never be brought up.
+ */
+const CURRENCY_HEADROOM = 10;
+
+/**
+ * Order search results by what is known about each page's currency (search-currency.ts):
+ * the frontmatter of the pages found, and the source-drift index that lint and rebuild keep.
+ */
+function rankSearchResults(wiki: Wiki, results: SearchResult[]): SearchResult[] {
+  if (results.length === 0) return results;
+  const drift = wiki.sourceDriftIndex()?.pages ?? {};
+  return rankByCurrency(results, (path) => {
+    const page = wiki.read(path);
+    if (!page) return undefined;
+    const lc = okfLifecycle(page.frontmatter, path);
+    const generatedAt = parseOkfTimestamp((page.frontmatter.generated as Record<string, unknown> | undefined)?.at);
+    const updatedAt = page.updated ? Date.parse(page.updated) : NaN;
+    return {
+      deprecated: lc.status === "deprecated",
+      stale: lc.staleness === "stale" || lc.staleness === "malformed",
+      drifted: (drift[path]?.length ?? 0) > 0,
+      changedAt: generatedAt ?? (Number.isFinite(updatedAt) ? updatedAt : undefined),
+    };
+  });
+}
+
 function readMinTrust(value: unknown): "machine-confirmed" | "human-reviewed" | undefined {
   if (value === undefined || value === null || value === "" || value === "unverified") return undefined;
   if (value === "machine-confirmed" || value === "human-reviewed") return value;
@@ -2358,7 +2412,19 @@ export async function handleTool(
       if (Array.isArray(result)) {
         return JSON.stringify({ ok: true, imported: result.length, documents: result }, null, 2);
       }
-      const text = JSON.stringify({ ok: true, document: result }, null, 2);
+      // A new version of a file that pages already cite: say which pages now rest on the
+      // older one, so the caller does not have to go looking.
+      const affected = pagesCitingEarlierVersion(wiki, result.path);
+      const text = JSON.stringify({
+        ok: true,
+        document: result,
+        ...(affected.length > 0
+          ? {
+              affected_pages: affected,
+              next: `${affected.length} page(s) cite an earlier version of this file. Check them against raw/${result.path} and rewrite; wiki_admin action:worklist lists everything that is due.`,
+            }
+          : {}),
+      }, null, 2);
       // For single image files, include image content block so agent can describe it
       const imgBlock = tryImageBlock(join(wiki.config.rawDir, result.path), result.mimeType ?? "");
       return imgBlock ? [{ type: "text", text }, imgBlock] : text;
@@ -2650,20 +2716,23 @@ export async function handleTool(
       const filterType = args.type as string | undefined;
       const filterTags = args.tags as string[] | undefined;
       // Fetch extra candidates so post-filter doesn't starve results
-      const fetchLimit = (filterType || filterTags?.length) ? searchLimit * 3 : searchLimit;
+      // ... and so that ranking by currency can bring up a current page that relevance
+      // alone put just below the cut (see CURRENCY_HEADROOM).
+      const fetchLimit = ((filterType || filterTags?.length) ? searchLimit * 3 : searchLimit) + CURRENCY_HEADROOM;
       const rawResults = wiki.config.search.hybrid
         ? await wiki.searchHybrid(searchQuery, fetchLimit)
         : wiki.search(searchQuery, fetchLimit);
       // Apply type / tags filters (post-ranking — BM25 scores are unaffected)
-      const results = (filterType || filterTags?.length)
+      const candidates = (filterType || filterTags?.length)
         ? rawResults.filter(r => {
             const p = wiki.read(r.path);
             if (!p) return false;
             if (filterType && p.type !== filterType) return false;
             if (filterTags?.length && !filterTags.some(t => p.tags.includes(t))) return false;
             return true;
-          }).slice(0, searchLimit)
+          })
         : rawResults;
+      const results = rankSearchResults(wiki, candidates).slice(0, searchLimit);
       const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, searchQuery, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
       ), readMinTrust(args.min_trust));
@@ -2788,9 +2857,10 @@ export async function handleTool(
       const includeToc = (args.includeToc as boolean) ?? false;
 
       // Step 1: Search
-      const results = wiki.config.search.hybrid
-        ? await wiki.searchHybrid(query, limit)
-        : wiki.search(query, limit);
+      const candidates = wiki.config.search.hybrid
+        ? await wiki.searchHybrid(query, limit + CURRENCY_HEADROOM)
+        : wiki.search(query, limit + CURRENCY_HEADROOM);
+      const results = rankSearchResults(wiki, candidates).slice(0, limit);
 
       const envelope = withIndexDowngrades(wiki, results, buildSearchEnvelope(results, query, (e) =>
         appendSearchEvent(wiki.config.workspace, e),
@@ -2856,6 +2926,19 @@ export async function handleTool(
         rotateSearchLog(wiki.config.workspace);
       } catch { /* ignore */ }
       return JSON.stringify(report, null, 2);
+    }
+
+    case "wiki_worklist": {
+      const kind = args.kind as string | undefined;
+      if (kind !== undefined && !["rewrite", "reconcile", "review", "ingest"].includes(kind)) {
+        throw new Error(`wiki_admin worklist: unknown kind "${kind}". Expected: rewrite | reconcile | review | ingest`);
+      }
+      const list = buildWorklist(wiki, { limit: args.limit as number | undefined, kind: kind as WorklistKind | undefined });
+      const s = list.summary;
+      const evidence = strongDeterministic(
+        `Worklist from the current state of wiki/ and raw/: ${s.rewrite} to rewrite, ${s.reconcile} to reconcile, ${s.review} to review, ${s.ingest} to ingest.`,
+      );
+      return JSON.stringify({ ...list, evidence }, null, 2);
     }
 
     case "wiki_verify": {
@@ -3838,6 +3921,7 @@ export async function handleTool(
         case "import": return handleTool(wiki, "wiki_import", args, opts);
         case "export": return handleTool(wiki, "wiki_export", args, opts);
         case "verify": return handleTool(wiki, "wiki_verify", args, opts);
+        case "worklist": return handleTool(wiki, "wiki_worklist", args, opts);
         default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | import`);
       }
     }

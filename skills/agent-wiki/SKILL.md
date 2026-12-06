@@ -121,6 +121,12 @@ agent-wiki call wiki_write '{"page":"concept-x.md","content":"...updated content
 agent-wiki call wiki_lint
 ```
 
+To see what is due and in which order (pages whose source changed, contradictions, lapsed reviews, raw files nobody has read yet), ask for the worklist and work from the top:
+
+```bash
+agent-wiki call wiki_admin '{"action":"worklist"}'
+```
+
 ### 4. Parse COBOL source code
 
 ```bash

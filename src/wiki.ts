@@ -83,8 +83,9 @@ export interface LintReport {
 
 export interface Contradiction {
   claim: string;         // what's being contradicted
-  /** Which rule found it: a date claim ("released in 2019") or a measured number. */
-  kind?: "date" | "number";
+  /** How it was found: a date claim ("released in 2019"), a measured number, or a dispute
+   *  somebody recorded with wiki_admin action:dispute. */
+  kind?: "date" | "number" | "recorded";
   /** What both statements are about, in lower case: "yolo", "product 3". */
   subject?: string;
   pageA: string;         // first page
@@ -207,6 +208,55 @@ function rawVersionOf(rawPath: string): { chain: string; version: number } {
  *  contradiction and must not be read as a third claim. */
 export function isReconciliationPage(page: Pick<WikiPage, "frontmatter">): boolean {
   return Array.isArray(page.frontmatter.reconciles);
+}
+
+/** A page that records a dispute somebody noticed between two pages (wiki_admin dispute). */
+export function isDisputePage(page: Pick<WikiPage, "frontmatter">): boolean {
+  return Array.isArray(page.frontmatter.disputes);
+}
+
+/** The claim label of a dispute recorded without one. */
+export const DEFAULT_DISPUTE_CLAIM = "recorded dispute";
+
+/** Passage text as compared with a page: runs of white space count as one space, so a
+ *  line break in the page does not stop an excerpt from matching. */
+export function normalizePassage(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The two sides of a dispute page, or null when its frontmatter is not well formed. */
+export function disputeSides(page: Pick<WikiPage, "frontmatter">): Array<{ page: string; excerpt: string }> | null {
+  const sides = page.frontmatter.disputes;
+  if (!Array.isArray(sides) || sides.length !== 2) return null;
+  const out = sides.map((s) => {
+    const side = s as Record<string, unknown> | null;
+    return side && typeof side === "object" ? { page: String(side.page ?? ""), excerpt: String(side.excerpt ?? "") } : null;
+  });
+  return out.every((s) => s && s.page && s.excerpt) ? (out as Array<{ page: string; excerpt: string }>) : null;
+}
+
+/**
+ * Disputes recorded in `pages` that are still open between two pages of `scope`. One is
+ * closed when it was withdrawn, or when either excerpt no longer occurs in its page: the
+ * page was changed at that point, so nobody has to remember to close it.
+ */
+function recordedDisputes(pages: Map<string, WikiPage>, scope: Map<string, WikiPage>): Contradiction[] {
+  const out: Contradiction[] = [];
+  for (const page of pages.values()) {
+    const meta = (page.frontmatter.dispute ?? {}) as Record<string, unknown>;
+    if (!isDisputePage(page) || meta.withdrawn) continue;
+    const sides = disputeSides(page);
+    if (!sides) continue;
+    const [a, b] = sides as [{ page: string; excerpt: string }, { page: string; excerpt: string }];
+    const pageA = scope.get(a.page);
+    const pageB = scope.get(b.page);
+    if (!pageA || !pageB) continue;
+    if (!normalizePassage(pageA.content).includes(normalizePassage(a.excerpt))) continue;
+    if (!normalizePassage(pageB.content).includes(normalizePassage(b.excerpt))) continue;
+    const claim = typeof meta.claim === "string" && meta.claim.trim() ? meta.claim.trim() : DEFAULT_DISPUTE_CLAIM;
+    out.push({ claim, kind: "recorded", pageA: a.page, excerptA: a.excerpt, pageB: b.page, excerptB: b.excerpt, severity: "error" });
+  }
+  return out;
 }
 
 function contradictionPairKey(a: string, b: string): string {
@@ -2514,8 +2564,8 @@ _Chronological view of all knowledge in this wiki._
 
     for (const [pagePath, page] of pageMap) {
       if (isSystemPage(pagePath)) continue;
-      // A reconciliation page quotes both sides; it is not a third claim.
-      if (isReconciliationPage(page)) continue;
+      // A reconciliation or dispute page quotes both sides; it is not a third claim.
+      if (isReconciliationPage(page) || isDisputePage(page)) continue;
       const content = page.content;
       const title = claimTokens(page.title || basename(pagePath, ".md").replace(/[-_]/g, " ")).join(" ");
       titles.set(pagePath, title);
@@ -2680,7 +2730,8 @@ _Chronological view of all knowledge in this wiki._
   // ── Contradiction index + reconciliation ──────────────────────
 
   /**
-   * Run detection and split the result by whether a reconciliation page settles it.
+   * Run detection, add the disputes recorded with wiki_admin action:dispute, and split the
+   * result by whether a reconciliation page settles it.
    * A reconciliation page names its two pages in `reconciles` and the claims it covers in
    * `reconciled_claims`; a contradiction is settled only when both match, so a new
    * disagreement between the same two pages is still reported.
@@ -2720,7 +2771,19 @@ _Chronological view of all knowledge in this wiki._
         if (page) scope.set(p, page);
       }
     }
-    return this.detectContradictions(scope, settled, opts?.limit ?? MAX_DETECTED_CONTRADICTIONS);
+    const state = this.detectContradictions(scope, settled, opts?.limit ?? MAX_DETECTED_CONTRADICTIONS);
+    // Recorded disputes count like detected ones: search, worklist, export and reconcile
+    // read them from here. The detector finding the same claim makes one, not two.
+    const seen = new Set([...state.active, ...state.reconciled].map((c) => `${contradictionPairKey(c.pageA, c.pageB)}\u0000${c.claim}`));
+    for (const c of recordedDisputes(pages, scope)) {
+      const pair = contradictionPairKey(c.pageA, c.pageB);
+      if (seen.has(`${pair}\u0000${c.claim}`)) continue;
+      seen.add(`${pair}\u0000${c.claim}`);
+      const resolution = settled.get(pair)?.get(c.claim);
+      if (resolution) state.reconciled.push({ ...c, resolution });
+      else state.active.push(c);
+    }
+    return state;
   }
 
   private contradictionIndexCache: { mtimeMs: number; index: ContradictionIndex } | null = null;

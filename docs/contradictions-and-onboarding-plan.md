@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0 and A1 below are done; A0 was not part of the original plan.
+Status: proposed. A0, A1 and A2 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -134,7 +134,7 @@ Missed: the two kinds A0 gave up, two dates in the same year, "Turing" against
 number rule's three wrong reports were not expected when this plan was written,
 and are now A4, item 7.
 
-**A2. Recording a dispute.** *Medium.*
+**A2. Recording a dispute.** *Medium.* Done.
 
 `wiki_admin` `action: "dispute"` with `page_a`, `page_b`, `excerpt_a`,
 `excerpt_b`, an optional `claim` label, `by` (an actor, as for `verify`) and
@@ -154,6 +154,14 @@ and are now A4, item 7.
 Done when a dispute recorded between two pages that the detector does not flag
 lowers the envelope of a search that hits either page, appears in the worklist,
 survives a rebuild, and disappears after one of the two pages is corrected.
+
+As built (`src/disputes.ts`, tested in `src/disputes.test.ts`): open decisions 1
+and 2 were taken as proposed, so a dispute is a page,
+`dispute-<a>-vs-<b>-<hash>.md`, and any caller may record one, with the actor on
+the page and in the log. "Word for word" ignores whitespace, so an excerpt still
+matches across a line break. There is one dispute per pair and claim; recording
+it again replaces it, and recording a withdrawn one reopens it. Recorded
+disputes carry `kind: "recorded"`, so they do not count in the A1 scores.
 
 **A3. Telling the writer at once.** *Small.*
 

@@ -22,7 +22,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `import`, `export`, `verify`, or `worklist`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `dispute`, `import`, `export`, `verify`, or `worklist`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -396,7 +396,7 @@ Lint reports a changed source, lint reports a contradiction, search notes a laps
 | Kind | On the list because | What to do |
 |------|---------------------|------------|
 | `rewrite` | A page cites a raw source that is gone, has changed, or has a newer version | Read the current source, correct the page, write it again |
-| `reconcile` | Two pages state different things | Check both, then `wiki_admin` `reconcile` |
+| `reconcile` | Two pages state different things (detected, or recorded with `dispute`) | Check both, then `wiki_admin` `reconcile` |
 | `review` | A page was changed after its last review, or is past its `stale_after` | Check it; `wiki_admin` `verify` if it holds, rewrite if not |
 | `ingest` | A raw file that no page cites yet | `raw_read` it and write what it adds |
 
@@ -528,7 +528,7 @@ See [`okf-compat-plan.md`](okf-compat-plan.md) for what is still planned.
 - "It", "this paper" and "these", and a sentence that starts with its verb ("Released in 2015."), refer to the subject of the sentence before: "YOLO is a detector. It was released in 2015." is about `yolo`. A sentence that only points back is passed over, up to three sentences. The search stops at a heading, and at a sentence whose subject cannot be read (no "is", "was", "has" or similar verb); the claim is then about the page itself. "Its successor" is the successor of that. "This paper" on two different pages is two different papers.
 - A number is about the page it stands on, and about the other page when the sentence names that page's title. "Startup takes 103 ms" on *Product 3* and "Startup takes 104 ms" on *Product 4* are about two products. "YOLOv3 achieves 55% mAP" on a comparison page is about the *YOLOv3* page.
 
-Each contradiction carries its `subject` and its `kind` (`date` or `number`, the rule that found it), and the lint message names the subject: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label itself (`released in year`) is unchanged, so existing reconciliation pages keep settling what they settled.
+Each contradiction carries its `subject` and its `kind` (`date` or `number`, the rule that found it, or `recorded`, see **Dispute** below), and the lint message names the subject: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label itself (`released in year`) is unchanged, so existing reconciliation pages keep settling what they settled.
 
 **Limits.** Detection stops after 10,000 open contradictions; lint then sets `contradictionsTruncated` and says the list is incomplete. Settled contradictions do not count, so reconciling the first ones brings the next ones into view, and `reconcile` reads only its two pages, so any pair can be reconciled whatever the limit. A `lint` response through MCP lists the first 50 and reports `contradictionsTotal`; `wiki_admin` `worklist` with `kind: "reconcile"` lists all of them by priority.
 
@@ -551,7 +551,21 @@ A contradiction counts as settled only when a reconciliation page names the same
 
 The tool never picks a winner. The outcome is the caller's judgement, so the envelope is `inferred` and never `deterministic`.
 
-The index is as fresh as the last `lint`, `rebuild` or `reconcile`: editing a page does not update it.
+The index is as fresh as the last `lint`, `rebuild`, `reconcile` or `dispute`: editing a page does not update it.
+
+**Dispute.** The detector compares dates and numbers. It does not see "Tool T supports batch mode" against "Tool T does not support batch mode". Anyone who does, a person or an agent, records it with `wiki_admin` `action: "dispute"`:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute","page_a":"tool-t.md","page_b":"tool-t-limits.md","excerpt_a":"Tool T supports batch mode.","excerpt_b":"Tool T does not support batch mode.","claim":"batch mode","by":"human:ana","note":"The 2.0 release notes list batch mode."}'
+```
+
+- `excerpt_a` and `excerpt_b` are required and must occur in their pages as they stand (whitespace and line breaks are ignored). The dispute is attached to that text and closes by itself when either passage changes.
+- `by` says who records it, as an OKF actor: `human:<id>`, `process:<id>`, or `<producer>/<version>` for an agent. It goes in the page and in the log.
+- `claim` names what is disputed (default `recorded dispute`). There is one dispute per pair and claim; recording it again replaces it (`replaced: true`).
+
+It writes `dispute-<a>-vs-<b>-<hash>.md`, a `type: synthesis` page that quotes both passages and says who recorded it and why. Its frontmatter carries `disputes: [{page, excerpt}, {page, excerpt}]` and `dispute: {claim, recorded_by, recorded_at, note}`. From then on the pair is a contradiction like a detected one, with `kind: "recorded"`: lint reports it as an error, search lowers its envelope, the `reconcile` worklist lists it, export writes `x-agent-wiki-disputed-by`, and `reconcile` settles it with `claim` as the claim. A dispute page is not itself read for claims.
+
+Pass `withdraw: true` (with `page_a`, `page_b`, `by`, and `claim` if one was given) to withdraw a dispute recorded by mistake. The page stays, marked `dispute.withdrawn: {by, at, note}`; recording the dispute again reopens it.
 
 ### Corpus-level evidence report
 

@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0 to A5 below are done; A0 was not part of the original plan.
+Status: proposed. A0 to A5, B1 and B5 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -351,7 +351,7 @@ question, see what is due. Everything else stays, but not at the door.
 
 ### Phases
 
-**B1. A workspace with something in it.** *Medium.*
+**B1. A workspace with something in it.** *Medium.* Done.
 
 `agent-wiki init --demo` creates a small workspace in which each of the four
 worklist kinds occurs once: a page whose source has changed, two pages that
@@ -371,6 +371,14 @@ The demo content is also the fixture for an end-to-end test, so it cannot rot.
 
 Done when the three commands above, run in a fresh demo workspace, give the
 output that the README shows.
+
+As built (`src/demo.ts`, tested in `src/__tests__/demo.test.ts`): open decision 3
+was taken as proposed; the subject is the nightly settlement batch of an invented
+payment company. The demo uses `agent-wiki search` rather than `call
+wiki_search`: the CLI search now goes through the same tool an agent calls, so
+it prints how far the answer can be trusted and what to write when nothing
+matches. The test compares the README's example output with what the commands
+print, masking only dates and scores.
 
 **B2. One command for the state of a workspace.** *Small.*
 
@@ -407,7 +415,7 @@ Field names stay available in the structured output for programs.
 Done when no lint message and no error requires knowing an internal term to act
 on it, checked by a list in this document of every message before and after.
 
-**B5. A README that starts with an example.** *Small.* Needs B1.
+**B5. A README that starts with an example.** *Small.* Needs B1. Done.
 
 The README opens with the demo: install, `init --demo`, the three commands,
 their output. Then what makes the tool different, in three sentences. The

@@ -51,8 +51,10 @@ describe("okf trust helpers", () => {
     expect(sameContent("Use `[service](https://staging.example)` here", "Use `[service](https://production.example)` here")).toBe(false);
     // an external link's address is content; a link to another page is not
     expect(sameContent("Use [service](https://staging.example) here", "Use [service](https://production.example) here")).toBe(false);
-    expect(sameContent("See [history](yolo-history.md).", "See [history](/topics/yolo-history.md).")).toBe(true);
-    expect(sameContent("See history.", "See [history](yolo-history.md).")).toBe(true);
+    expect(sameContent("See [service](<https://staging.example>).", "See [service](<https://production.example>).")).toBe(false);
+    // Markdown links are compared as written; only wikilink markup is ignored
+    expect(sameContent("See [history](yolo-history.md).", "See [history](other.md).")).toBe(false);
+    expect(sameContent("See history.", "See [[yolo-history|history]].")).toBe(true);
   });
 
   it("okfTrust says when a review no longer counts", () => {

@@ -433,8 +433,10 @@ export function readVerified(value: unknown): unknown[] {
 
 /**
  * True when two page bodies say the same thing: they differ at most in whitespace and in
- * how links are written. §5.2: a trivial edit (format, whitespace, link repair) does not
- * change `generated.at`. agent-wiki's auto-linking is such an edit.
+ * `[[wikilink]]` markup around the same words. §5.2: a trivial edit (format, whitespace,
+ * link repair) does not change `generated.at`; agent-wiki's auto-linking is such an edit.
+ * Everything else counts as a change, on purpose: a wrongly kept review is worse than a
+ * review that has to be given again.
  */
 export function sameContent(a: string, b: string): boolean {
   return contentKey(a) === contentKey(b);
@@ -457,14 +459,11 @@ function contentKey(body: string): string {
   const out: string[] = [];
   let prose = "";
   const flushProse = () => {
-    // A link to another page is flattened to its text: adding or repairing one is a
-    // trivial edit. A link to an external address keeps its destination, because where
-    // a citation points is part of what the page says.
-    const flat = prose
-      .replace(/(?<!!)\[([^\]]*)\]\(([^)\s]*)\)/g, (whole, text: string, dest: string) =>
-        HAS_SCHEME.test(dest) || dest.startsWith("//") ? whole : text)
-      .replace(/\s+/g, " ")
-      .trim();
+    // Wikilinks were flattened above: agent-wiki's auto-linking inserts them, and that is
+    // a trivial edit. Markdown links are compared as written, text and destination: where
+    // a link points is part of what the page says, and guessing which destinations are
+    // "only a repair" would let a changed citation pass as unchanged.
+    const flat = prose.replace(/\s+/g, " ").trim();
     if (flat !== "") out.push(flat);
     prose = "";
   };

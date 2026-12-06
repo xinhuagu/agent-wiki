@@ -398,7 +398,7 @@ Pages written in upstream [Open Knowledge Format](https://github.com/open-knowle
 
 **Recording trust.** agent-wiki keeps both fields itself:
 
-- **`generated`** is written by `wiki_write`: `{ by, at }`. `by` is the `actor` argument, or `agent-wiki/<version>` when none is given. `at` moves only when the page content changes. A change of tags, whitespace or links between pages (including agent-wiki's own auto-linking) is a trivial edit and leaves it alone. Code and external link addresses are compared exactly.
+- **`generated`** is written by `wiki_write`: `{ by, at }`. `by` is the `actor` argument, or `agent-wiki/<version>` when none is given. `at` moves only when the page content changes. A change of tags, whitespace or `[[wikilink]]` markup (which is what agent-wiki's own auto-linking adds) is a trivial edit and leaves it alone. Code and Markdown links are compared exactly.
 - **`verified`** is appended by `agent-wiki verify <page> --by human:ana` (or `wiki_admin` with `action: "verify"`, `page`, `by`). Nothing else in the page changes. `by` is an actor: `human:<id>` for a person, `process:<id>` for an automated check, `<producer>/<version>` for an agent. Only `human:` gives the human-reviewed tier.
 - `wiki_write` does not take `generated` or `verified` from the submitted frontmatter. A write cannot add, change or remove a review.
 

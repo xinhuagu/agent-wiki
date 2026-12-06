@@ -323,6 +323,62 @@ program
     }
   });
 
+program
+  .command("export")
+  .description(
+    "Export the workspace as a knowledge bundle.\n" +
+    "Writes an Open Knowledge Format (OKF) v0.3 bundle: wikilinks become Markdown links,\n" +
+    "sources become resource mappings, and cited raw files are copied to references/raw/.\n" +
+    "The workspace itself is not changed.\n" +
+    "Examples:\n" +
+    "  export --out ./bundle\n" +
+    "  export --out ./bundle --overwrite"
+  )
+  .requiredOption("--out <dir>", "Directory to write the bundle to")
+  .option("--format <format>", "Bundle format", "okf")
+  .option("--overwrite", "Replace an earlier export in the output directory")
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (opts: { out: string; format: string; overwrite?: boolean; wikiPath: string; workspace?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "wiki_admin", {
+        action: "export",
+        out: opts.out,
+        format: opts.format,
+        overwrite: opts.overwrite === true,
+      });
+      const report = JSON.parse(result as string) as {
+        ok: boolean; out: string; refused?: string; written: string[];
+        skipped: Array<{ path: string; reason: string }>;
+        links_converted: number; links_unresolved: Array<{ page: string; link: string }>;
+        bundle: { title: string; okf_version: string; concepts: number; other_markdown: number; assets: number; raw_files: number };
+        findings: Array<{ level: string; code: string; path: string; line?: number; message: string }>;
+      };
+      if (program.opts().json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        const b = report.bundle;
+        console.log(`Bundle: ${b.title}, OKF ${b.okf_version}`);
+        console.log(`  ${b.concepts} concepts, ${b.other_markdown} other Markdown files, ${b.assets} assets, ${b.raw_files} raw files`);
+        console.log(`  ${report.links_converted} wikilinks converted, ${report.links_unresolved.length} without a target (written as text)`);
+        for (const u of report.links_unresolved) console.log(`  no target  ${u.page}  [[${u.link}]]`);
+        for (const f of report.findings) {
+          const where = f.path === "" ? "(bundle)" : f.path + (f.line ? `:${f.line}` : "");
+          console.log(`  ${f.level.padEnd(7)} ${f.code}  ${where}  ${f.message}`);
+        }
+        console.log(report.ok || report.written.length > 0
+          ? `${report.ok ? "Exported" : "Written, but not conformant:"} ${report.written.length} files to ${report.out}`
+          : `Not exported: ${report.refused}`);
+        if (!report.ok && report.written.length > 0) console.log(report.refused);
+      }
+      if (!report.ok) process.exit(1);
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  });
+
 // ── Install as skill for various agent harnesses ─────────
 program
   .command("install <target>")

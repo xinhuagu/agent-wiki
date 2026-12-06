@@ -26,7 +26,7 @@ import { Readable } from "node:stream";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
-import { extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
+import { moveToNativeKeys, withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
@@ -161,7 +161,7 @@ export function describeSourceDrift(d: Pick<SourceDriftEntry, "reason" | "newerV
 }
 
 /** A `sources` entry as a path under raw/, or null for a URL. */
-function rawPathOfSource(source: string): string | null {
+export function rawPathOfSource(source: string): string | null {
   const t = source.trim();
   if (t === "" || /^[a-z][a-z0-9+.-]*:\/\//i.test(t)) return null;
   // Collapse "./" and "x/../" so that a citation written as raw/./report.md or
@@ -169,6 +169,24 @@ function rawPathOfSource(source: string): string | null {
   const rel = posix.normalize(t.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^raw\//, ""));
   if (rel === "." || rel === ".." || rel.startsWith("../") || rel.startsWith("/")) return null;
   return rel;
+}
+
+/** Extension key under which an OKF export records source drift on the concept. */
+export const CARRIED_SOURCE_DRIFT_KEY = "x-agent-wiki-source-drift";
+
+/** Source drift that an exporting workspace wrote onto a page (see okf-export.ts). */
+function carriedSourceDrift(fm: Record<string, unknown>): SourceDriftEntry[] {
+  const value = fm[CARRIED_SOURCE_DRIFT_KEY];
+  if (!Array.isArray(value)) return [];
+  const out: SourceDriftEntry[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const { resource, reason } = item as Record<string, unknown>;
+    if (typeof resource !== "string" || resource.trim() === "") continue;
+    if (reason !== "changed" && reason !== "missing" && reason !== "superseded") continue;
+    out.push({ source: resource, reason, sealedSha: "" });
+  }
+  return out;
 }
 
 /** Split "dir/report_v3.xlsx" into its version chain ("dir/report" + ".xlsx") and number. */
@@ -1573,6 +1591,8 @@ _Chronological view of all knowledge in this wiki._
 
     // Parse incoming content to inject timestamps
     const parsed = matter(content);
+    // Content that came from an OKF export may carry agent-wiki's keys as x-agent-wiki-*.
+    moveToNativeKeys(parsed.data as Record<string, unknown>);
     // Read existing on-disk frontmatter once — used for created-timestamp
     // preservation and for evidence-first classification (telemetry dedupe
     // and legacy-flag preservation across edits). Resilient to a corrupted
@@ -1581,7 +1601,7 @@ _Chronological view of all knowledge in this wiki._
     let existingFrontmatter: Record<string, unknown> | null = null;
     if (existsSync(fullPath)) {
       try {
-        existingFrontmatter = matter(readFileSync(fullPath, "utf-8")).data as Record<string, unknown>;
+        existingFrontmatter = withNativeKeys(matter(readFileSync(fullPath, "utf-8")).data as Record<string, unknown>, pagePath);
       } catch {
         existingFrontmatter = null;
       }
@@ -1698,6 +1718,8 @@ _Chronological view of all knowledge in this wiki._
       }
       if (Object.keys(sealed).length > 0) parsed.data.sources_sha = sealed;
       else delete parsed.data.sources_sha;
+      // Writing the page is the author's re-check: drift carried in from an export is settled.
+      delete parsed.data[CARRIED_SOURCE_DRIFT_KEY];
     }
 
     // Reconstruct content with updated frontmatter
@@ -2539,7 +2561,12 @@ _Chronological view of all knowledge in this wiki._
       if (isSystemPage(pagePath)) continue;
       const sealed = page.frontmatter.sources_sha;
       if (!sealed || typeof sealed !== "object" || Array.isArray(sealed)) {
-        if (page.sources.some((src) => rawPathOfSource(src) !== null)) unsealedPages++;
+        // A page that came in through an OKF import has no seal to check here, but the
+        // workspace that exported it may have recorded that its evidence had moved on.
+        // That finding stays in force until the page is written again.
+        const carried = carriedSourceDrift(page.frontmatter);
+        if (carried.length > 0) out[pagePath] = carried;
+        else if (page.sources.some((src) => rawPathOfSource(src) !== null)) unsealedPages++;
         continue;
       }
       sealedPages++;
@@ -3315,7 +3342,8 @@ _Chronological view of all knowledge in this wiki._
 
   private parsePage(pagePath: string, raw: string): WikiPage {
     const parsed = matter(raw);
-    const fm = parsed.data as Record<string, unknown>;
+    // Keys an OKF export wrote as x-agent-wiki-* are read back under their native names.
+    const fm = withNativeKeys(parsed.data as Record<string, unknown>, pagePath);
     const body = parsed.content.trim();
 
     // [[slug]] / [[slug|display text]] wikilinks, plus standard Markdown links to other

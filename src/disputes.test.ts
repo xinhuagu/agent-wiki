@@ -15,16 +15,16 @@ const admin = (args: Record<string, unknown>) => call("wiki_admin", args);
 const search = (query = "zebrafish") => call("wiki_search", { query });
 const worklist = async () => (await admin({ action: "worklist", kind: "reconcile" })).items as Array<Record<string, unknown>>;
 
-const FEATURES = "Zebrafish notes. Tool T supports batch mode.";
-const LIMITS = "Tool T does not support batch mode.";
+const FEATURES = "Zebrafish notes. Tool T keeps its index in Postgres.";
+const LIMITS = "Tool T keeps its index in S3.";
 const dispute = (extra: Record<string, unknown> = {}) => admin({
   action: "dispute",
   page_a: "tool-t.md",
   page_b: "tool-t-limits.md",
-  excerpt_a: "Tool T supports batch mode.",
-  excerpt_b: "Tool T does not support batch mode.",
+  excerpt_a: "Tool T keeps its index in Postgres.",
+  excerpt_b: "Tool T keeps its index in S3.",
   by: "human:ana",
-  note: "The release notes for 2.0 list batch mode.",
+  note: "The release notes for 2.0 name Postgres.",
   ...extra,
 });
 
@@ -75,26 +75,26 @@ describe("wiki_admin dispute", () => {
   });
 
   it("writes a readable page that says who recorded it and why, and is not read as a third claim", async () => {
-    const { dispute_page } = await dispute({ excerpt_a: "Tool T supports batch mode", claim: "batch mode" });
-    expect(dispute_page).toBe(disputePagePath(["tool-t.md", "tool-t-limits.md"], "batch mode"));
+    const { dispute_page } = await dispute({ excerpt_a: "Tool T keeps its index in Postgres", claim: "index store" });
+    expect(dispute_page).toBe(disputePagePath(["tool-t.md", "tool-t-limits.md"], "index store"));
     const page = matter(readFileSync(join(wiki.config.wikiDir, dispute_page), "utf-8"));
     expect(page.data).toMatchObject({
       type: "synthesis",
       disputes: [
-        { page: "tool-t-limits.md", excerpt: "Tool T does not support batch mode." },
-        { page: "tool-t.md", excerpt: "Tool T supports batch mode" },
+        { page: "tool-t-limits.md", excerpt: "Tool T keeps its index in S3." },
+        { page: "tool-t.md", excerpt: "Tool T keeps its index in Postgres" },
       ],
-      dispute: { claim: "batch mode", recorded_by: "human:ana", note: "The release notes for 2.0 list batch mode." },
+      dispute: { claim: "index store", recorded_by: "human:ana", note: "The release notes for 2.0 name Postgres." },
       derived_from: ["tool-t-limits.md", "tool-t.md"],
     });
-    expect(page.content).toContain('[[tool-t]]: "Tool T supports batch mode"');
+    expect(page.content).toContain('[[tool-t]]: "Tool T keeps its index in Postgres"');
     const state = wiki.contradictionState();
     expect(state.active.map((c) => [c.pageA, c.pageB].sort())).toEqual([["tool-t-limits.md", "tool-t.md"]]);
     expect(readFileSync(join(root, "wiki", "log.md"), "utf-8")).toMatch(/dispute.*Recorded by human:ana/);
   });
 
   it("matches an excerpt across a line break in the page", async () => {
-    wiki.write("tool-t.md", "---\ntitle: Tool T\ntype: concept\ntags: [tool-t]\n---\nZebrafish notes. Tool T supports\nbatch mode.");
+    wiki.write("tool-t.md", "---\ntitle: Tool T\ntype: concept\ntags: [tool-t]\n---\nZebrafish notes. Tool T keeps its index\nin Postgres.");
     expect((await dispute()).ok).toBe(true);
     expect(wiki.contradictionState().active).toHaveLength(1);
   });
@@ -124,16 +124,16 @@ describe("wiki_admin dispute", () => {
   });
 
   it("keeps one dispute per pair and claim", async () => {
-    const first = await dispute({ claim: "batch mode" });
-    const second = await dispute({ claim: "batch mode", excerpt_a: "Tool T supports batch mode" });
+    const first = await dispute({ claim: "index store" });
+    const second = await dispute({ claim: "index store", excerpt_a: "Tool T keeps its index in Postgres" });
     expect(second).toMatchObject({ dispute_page: first.dispute_page, replaced: true });
     const other = await dispute({ claim: "something else" });
     expect(other.dispute_page).not.toBe(first.dispute_page);
-    expect(wiki.contradictionState().active.map((c) => c.claim).sort()).toEqual(["batch mode", "something else"]);
+    expect(wiki.contradictionState().active.map((c) => c.claim).sort()).toEqual(["index store", "something else"]);
   });
 
   it.each([
-    [{ excerpt_a: "Tool T supports streaming." }, /excerpt_a does not occur in tool-t\.md\. Copy the passage from the page as it stands/],
+    [{ excerpt_a: "Tool T keeps its index in Redis." }, /excerpt_a does not occur in tool-t\.md\. Copy the passage from the page as it stands/],
     [{ excerpt_b: undefined }, /"excerpt_b" is required/],
     [{ by: "ana" }, /"by" must say who records it: human:<id>/],
     [{ page_b: "tool-t.md" }, /page_a and page_b are the same page/],

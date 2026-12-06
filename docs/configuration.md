@@ -19,6 +19,7 @@ lint:
   check_missing_sources: true
   check_contradictions: true
   check_integrity: true
+  units: []                       # more units for contradiction detection, see below
 
 # Hybrid BM25+vector search (optional — off by default)
 search:
@@ -40,6 +41,26 @@ security:
     - /home/user/documents        # absolute path
     - ../shared-data              # relative to config root
 ```
+
+### `lint.units`
+
+Contradiction detection compares two numbers only when they have a unit it knows; the
+default set is in [tools.md](tools.md#contradictions). Add the units your pages use:
+
+```yaml
+lint:
+  units:
+    - rps                         # a unit of its own: compared only with rps
+    - name: krps                  # a multiple of another unit:
+      as: rps                     #   "2 krps" and "2000 rps" agree
+      factor: 1000
+    - name: sprints               # "as" may name a default unit too:
+      as: weeks                   #   "3 sprints" and "6 weeks" agree
+      factor: 2
+```
+
+A unit is matched after a number, without regard to case. `as` without a known unit
+makes a dimension of its own under that name.
 
 ## Environment Variables
 

@@ -32,6 +32,13 @@ import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
 import { extractText, extractDocument, guessMime } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
+import { claimTokens, dateClaimSubject, mentionsName, resolveReferent, sentenceEnd, sentenceStart } from "./claim-text.js";
+export { claimTokens, dateClaimSubject, resolveReferent } from "./claim-text.js";
+import {
+  affirmedClaims, frontmatterValues, headingsDiffer, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
+  polarClaims, proseOf, sameDate, sameMeasure, sameThing, sameVersion, unitTable, versionClaims,
+  type ConfiguredUnit, type NumberClaim, type PageClaims, type PolarClaim, type Sentence, type UnitTable, type VersionClaim,
+} from "./claims.js";
 import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
 
 // ── Types ─────────────────────────────────────────────────────────
@@ -83,9 +90,11 @@ export interface LintReport {
 
 export interface Contradiction {
   claim: string;         // what's being contradicted
-  /** How it was found: a date claim ("released in 2019"), a measured number, or a dispute
-   *  somebody recorded with wiki_admin action:dispute. */
-  kind?: "date" | "number" | "recorded";
+  /** How it was found: a date claim ("released in 2019"), a measured number, a required
+   *  version ("requires Java 17"), a statement and its negation ("supports batch mode",
+   *  "does not support batch mode"), a frontmatter value, or a dispute somebody recorded
+   *  with wiki_admin action:dispute. */
+  kind?: "date" | "number" | "version" | "negation" | "attribute" | "recorded";
   /** What both statements are about, in lower case: "yolo", "product 3". */
   subject?: string;
   pageA: string;         // first page
@@ -288,137 +297,6 @@ function contradictionPairKey(a: string, b: string): string {
  *  5,000 sibling pages once produced more JSON than a string can hold). */
 export const MAX_DETECTED_CONTRADICTIONS = 10_000;
 
-/** Words between a subject and its verb: "Kubernetes was first released". */
-const SUBJECT_TRAILING_WORDS = new Set([
-  "was", "were", "is", "are", "be", "been", "being", "has", "have", "had",
-  "first", "originally", "initially", "officially", "publicly", "formally", "commercially",
-  "also", "later", "then", "eventually", "finally", "only", "reportedly", "actually",
-  "which", "that", "who", "and",
-]);
-const SUBJECT_LEADING_WORDS = new Set(["the", "a", "an"]);
-/** A subject that is only one of these points back to something named earlier. */
-const SUBJECT_PRONOUNS = new Set(["it", "they", "he", "she", "we", "i"]);
-/** A subject that starts with one of these is the thing named earlier ("this paper"). */
-const SUBJECT_DEMONSTRATIVES = new Set(["this", "these", "that", "those", "our", "my"]);
-/** A subject that starts with one of these is a part of the thing named earlier
- *  ("its successor"): the earlier name, then the rest. */
-const SUBJECT_POSSESSIVES = new Set(["its", "their", "his", "her"]);
-
-/** Lower-cased word tokens of Markdown text. Link targets become their visible text and
- *  parenthesised asides are dropped, so "[[k8s|Kubernetes]] (K8s)" reads as "kubernetes". */
-export function claimTokens(text: string): string[] {
-  const plain = text
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target: string, label?: string) =>
-      label ?? (target.split("/").pop() ?? target).replace(/[-_]/g, " "))
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\([^)]*\)/g, " ");
-  return (plain.match(/[\p{L}\p{N}]+(?:[.'’+-][\p{L}\p{N}]+)*\+*/gu) ?? []).map((t) => t.toLowerCase());
-}
-
-/** Start of the sentence that contains `idx`: just after the last line break or
- *  sentence-ending mark before it. */
-function sentenceStart(text: string, idx: number): number {
-  for (let i = idx - 1; i >= 0; i--) {
-    const ch = text[i]!;
-    if (ch === "\n" || ch === "。" || ch === "！" || ch === "？") return i + 1;
-    if ((ch === "." || ch === "!" || ch === "?") && i + 1 < idx && /\s/.test(text[i + 1]!)) return i + 1;
-  }
-  return 0;
-}
-
-/** End of the sentence that contains `idx` (exclusive). */
-function sentenceEnd(text: string, idx: number): number {
-  for (let i = idx; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === "\n" || ch === "。" || ch === "！" || ch === "？") return i;
-    if ((ch === "." || ch === "!" || ch === "?") && (i + 1 === text.length || /\s/.test(text[i + 1]!))) return i;
-  }
-  return text.length;
-}
-
-/**
- * What a date claim is about: the words between the start of its clause and its verb, with
- * auxiliaries ("was first") and a leading article taken off. When the clause before the verb
- * holds nothing ("YOLO, which was released in 2015"), the first clause that holds something
- * is used.
- *
- * Returns `{ refers: true }` when the subject points back ("It", "This paper") and
- * `{ refers: true, rest }` for a part of something named earlier ("Its successor").
- * Returns null when the sentence names nothing before the verb ("Released in 2015.").
- */
-export function dateClaimSubject(
-  text: string,
-  verbIdx: number,
-): { subject: string } | { refers: true; rest?: string } | null {
-  const before = text.slice(sentenceStart(text, verbIdx), verbIdx).replace(/\([^)]*\)/g, " ");
-  const segments = before.split(/[,;:|()–—]|\s-\s/);
-  const clean = (segment: string): string[] => {
-    const tokens = claimTokens(segment);
-    while (tokens.length > 0 && SUBJECT_TRAILING_WORDS.has(tokens[tokens.length - 1]!)) tokens.pop();
-    while (tokens.length > 0 && SUBJECT_LEADING_WORDS.has(tokens[0]!)) tokens.shift();
-    return tokens;
-  };
-  let tokens = clean(segments[segments.length - 1] ?? "");
-  for (let i = 0; tokens.length === 0 && i < segments.length - 1; i++) tokens = clean(segments[i]!);
-  if (tokens.length === 0) return null;
-  if (tokens.length === 1 && SUBJECT_PRONOUNS.has(tokens[0]!)) return { refers: true };
-  if (SUBJECT_DEMONSTRATIVES.has(tokens[0]!)) return { refers: true };
-  if (SUBJECT_POSSESSIVES.has(tokens[0]!)) {
-    return tokens.length > 1 ? { refers: true, rest: tokens.slice(1).join(" ") } : { refers: true };
-  }
-  return { subject: tokens.join(" ") };
-}
-
-/** Verbs that end the subject of an ordinary sentence: auxiliaries, copulas, modals and the
- *  date-claim verbs. A sentence without one of these is not read for a subject. */
-const SENTENCE_VERB = /\b(?:is|are|was|were|has|have|had|will|would|can|could|may|might|must|shall|should|does|did|became|becomes|remains|remained|published|released|founded|created|introduced|launched|announced|born|died)\b/i;
-
-/** Sentences looked back over to find what "it" refers to. */
-const REFERENT_LOOKBACK = 3;
-
-/**
- * What "it" (or "this paper", or nothing) refers to in the sentence starting at
- * `sentenceAt`: the subject of the sentence before it. A sentence that itself only points
- * back is passed over, up to REFERENT_LOOKBACK sentences. The search stops at a heading,
- * at the start of the text, and at a sentence whose subject cannot be read; `fallback`
- * (the page) is the answer then. A sentence passed over that names a part ("Its
- * successor") keeps that part: the answer is then the successor of what it points to. Stopping there, instead of reaching further back, keeps a
- * subject from an older sentence from being taken for the current one.
- */
-export function resolveReferent(text: string, sentenceAt: number, fallback: string): string {
-  // "Its successor ..." on the way back: the referent is the successor of what that
-  // sentence points to. Parts are collected nearest last: "yolo successor paper".
-  const parts: string[] = [];
-  const withParts = (base: string) => [base, ...parts].join(" ");
-  let end = sentenceAt;
-  for (let n = 0; n < REFERENT_LOOKBACK; n++) {
-    let last = end - 1;
-    while (last >= 0 && /\s/.test(text[last]!)) last--;
-    if (last < 0) break;
-    const start = sentenceStart(text, last);
-    const sentence = text.slice(start, last + 1);
-    if (/^\s*#{1,6}\s/.test(sentence)) break;
-    if (claimTokens(sentence).length === 0) {
-      // A list marker or stray punctuation, not a sentence: step over it.
-      end = start;
-      n--;
-      continue;
-    }
-    const verb = SENTENCE_VERB.exec(sentence);
-    if (!verb) break;
-    const found = dateClaimSubject(sentence, verb.index);
-    if (found === null) break;
-    if ("subject" in found) return withParts(found.subject);
-    if (found.rest) parts.unshift(found.rest);
-    end = start;
-  }
-  return withParts(fallback);
-}
-
-/** True when `tokens` contains the words of `name` in a row. */
-function mentionsName(tokens: string, name: string): boolean {
-  return name !== "" && ` ${tokens} `.includes(` ${name} `);
-}
 
 /** Per-file cache entry for raw integrity verification. */
 interface RawIntegrityCacheEntry {
@@ -474,6 +352,9 @@ export interface WikiConfig {
     checkMissingSources: boolean;
     checkContradictions: boolean;
     checkIntegrity: boolean;
+    /** Units the number rule of contradiction detection knows besides its default set
+     *  (`lint.units`): "rps", or "krps" as 1000 "rps". */
+    units: ConfiguredUnit[];
   };
   /**
    * Directories from which `sourcePath` in rawAdd is allowed to copy files.
@@ -558,6 +439,23 @@ function resolveBooleanFlag(envValue: string | undefined, yamlValue: unknown, de
 /** Check if a page path is a system page.
  *  Root-level: index.md, log.md, timeline.md, evidence-report.md.
  *  Nested: any * /index.md — reserved for auto-generated directory indexes. */
+/** `lint.units` from .agent-wiki.yaml: each entry a unit name, or `{ name, as, factor }`
+ *  for a multiple of another unit. Entries that are neither are ignored. */
+function configuredUnits(value: unknown): ConfiguredUnit[] {
+  if (!Array.isArray(value)) return [];
+  const out: ConfiguredUnit[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string" && entry.trim()) {
+      out.push({ name: entry.trim() });
+    } else if (entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).name === "string") {
+      const e = entry as Record<string, unknown>;
+      const factor = typeof e.factor === "number" && Number.isFinite(e.factor) && e.factor > 0 ? e.factor : undefined;
+      out.push({ name: e.name as string, ...(typeof e.as === "string" ? { as: e.as } : {}), ...(factor ? { factor } : {}) });
+    }
+  }
+  return out;
+}
+
 export function isSystemPage(pagePath: string): boolean {
   const normalized = pagePath.replace(/\\/g, "/");
   if (SYSTEM_PAGES.has(normalized)) return true;
@@ -896,6 +794,7 @@ _Chronological view of all knowledge in this wiki._
         checkMissingSources: (lintData.check_missing_sources as boolean) ?? true,
         checkContradictions: (lintData.check_contradictions as boolean) ?? true,
         checkIntegrity: (lintData.check_integrity as boolean) ?? true,
+        units: configuredUnits(lintData.units),
       },
       allowedSourceDirs,
       atlassian: {
@@ -2515,43 +2414,85 @@ _Chronological view of all knowledge in this wiki._
 
   // ── Contradiction detection ───────────────────────────────────
 
-  /** Normalize a numeric value + unit to a canonical (value, unit) pair.
-   *  Collapses scale suffixes (million/billion/k) and ms→s so that
-   *  "1000 ms" and "1 s", or "5 billion" and "5000 million", are not
-   *  falsely reported as contradictions. */
-  private static normalizeUnit(rawValue: string, rawUnit: string): { value: number; unit: string } {
-    const v = parseFloat(rawValue);
-    const u = rawUnit.toLowerCase().trim();
-    if (u === "ms") return { value: v / 1000, unit: "s" };
-    if (u === "million") return { value: v * 1e6, unit: "count" };
-    if (u === "billion") return { value: v * 1e9, unit: "count" };
-    if (u === "k") return { value: v * 1e3, unit: "count" };
-    return { value: v, unit: u };
+  /** The unit table for the configured units, built once per configuration. */
+  private units(): UnitTable {
+    if (this.unitTableFor !== this.config.lint.units) {
+      this.unitTableCache = unitTable(this.config.lint.units);
+      this.unitTableFor = this.config.lint.units;
+    }
+    return this.unitTableCache!;
   }
+  private unitTableCache: UnitTable | null = null;
+  private unitTableFor: ConfiguredUnit[] | null = null;
 
-  /** Normalize unit abbreviations in a context string so that keys
-   *  derived from "1000 ms latency" and "1 s latency" are identical. */
-  private static normalizeUnitText(text: string): string {
-    return text
-      .replace(/\bms\b/gi, "s")
-      .replace(/\bmillion\b/gi, "count")
-      .replace(/\bbillion\b/gi, "count")
-      .replace(/\bk\b/g, "count");
+  /** What the detector reads out of each page, kept while the parsed page is: read() hands
+   *  out the same object until the file changes, so a write reads the claims of the pages
+   *  around it from here instead of from their text. */
+  private claimCache = new WeakMap<WikiPage, PageClaims & { path: string; units: UnitTable }>();
+
+  private pageClaims(pagePath: string, page: WikiPage, units: UnitTable): PageClaims {
+    const hit = this.claimCache.get(page);
+    if (hit && hit.path === pagePath && hit.units === units) return hit;
+    const content = proseOf(page.content);
+    const pageTitle = page.title || basename(pagePath, ".md").replace(/[-_]/g, " ");
+    const subject = pageSubject(pageTitle);
+    const sentences = pageSentences(content);
+
+    // Date claims: "published in 2021", "released March 2021", "born 2021-03-15"
+    const dates: PageClaims["dates"] = [];
+    const datePatterns = content.matchAll(
+      /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi
+    );
+    for (const m of datePatterns) {
+      const idx = m.index ?? 0;
+      const found = dateClaimSubject(content, idx);
+      let dateSubject: string;
+      if (found !== null && "subject" in found) {
+        dateSubject = found.subject;
+      } else {
+        // "It was released", "Released in": what the sentence before is about, else the page.
+        const referent = resolveReferent(content, sentenceStart(content, idx), subject);
+        dateSubject = found?.rest ? `${referent} ${found.rest}` : referent;
+      }
+      const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
+      dates.push({ label, subject: dateSubject, excerpt: m[0]!, value: parseFloat(m[1]!.slice(0, 4)), rawValue: m[1]! });
+    }
+
+    const type = page.frontmatter.type;
+    const identities = typeof type === "string" && type.trim()
+      ? pageIdentities(pageTitle, page.frontmatter).map((id) => `${type.trim().toLowerCase()}\u0000${id}`)
+      : [];
+    const claims: PageClaims = {
+      subject,
+      content,
+      sentences,
+      dates,
+      numbers: numberClaims(content, units),
+      versions: versionClaims(content, subject, sentences),
+      polar: polarClaims(content, subject, sentences),
+      identities,
+    };
+    this.claimCache.set(page, { ...claims, path: pagePath, units });
+    return claims;
   }
 
   /** Detect contradictions between pages.
-   *  Looks for numeric claims, date claims, and factual statements
-   *  that conflict across pages about the same entity/topic.
    *
-   *  Improvements over baseline:
-   *  - Bug fix: uses match.index instead of indexOf (correct context for repeated values)
-   *  - Unit normalization: "1000 ms" and "1 s" are not reported as contradictions
-   *  - Topic isolation: only compares pages that share a tag or link to each other
-   *  - Extended date patterns: ISO dates and "Month YYYY" in addition to bare years
-   *  - Same subject: two statements are compared only when they are about the same thing
-   *    (see dateClaimSubject; for numbers, the page they stand on or the page they name)
-   *  - Bounded: stops after `limit` open contradictions and says so; settled ones are
-   *    sorted out here so that they do not use up the limit
+   *  Each rule groups statements by a key that holds everything two statements must share
+   *  to be about the same fact, and compares the statements within a group (src/claims.ts):
+   *  - date: "released in 2019" and "released in 2021", by predicate and subject (see
+   *    dateClaimSubject); two ISO dates must be the same day, a year and a date the same year
+   *  - number: the same sentence with a different measurement, units normalised ("2 s" and
+   *    "2500 ms"), compared at the precision written ("91%" and "91.2%" agree)
+   *  - version: "requires Java 17" and "requires Java 21"
+   *  - negation: "supports batch mode" and "does not support batch mode", the whole rest of
+   *    the sentence equal
+   *  - attribute: two pages of one type with one title or alias, and different values for a
+   *    frontmatter key
+   *  Only pages that share a tag or link to each other are compared, and only statements
+   *  about one thing: a name, a page the sentence names, or two pages about the same thing.
+   *  Bounded: stops after `limit` open contradictions and says so; settled ones are sorted
+   *  out here so that they do not use up the limit.
    */
   private detectContradictions(
     pageMap: Map<string, WikiPage>,
@@ -2564,76 +2505,51 @@ _Chronological view of all knowledge in this wiki._
     reconciled: Array<Contradiction & { resolution: string }>;
     truncated: boolean;
   } {
-    type Claim = { page: string; excerpt: string; value: number; rawValue: string };
+    type Side = { page: string; excerpt: string };
+    type DateClaim = Side & { value: number; rawValue: string };
     const active: Contradiction[] = [];
     const reconciled: Array<Contradiction & { resolution: string }> = [];
     let truncated = false;
 
-    // Date claims are grouped by predicate and subject, so only statements about the same
-    // thing meet. Numeric claims are grouped by their surrounding words and compared below
-    // on what they are about.
-    const dateClaims = new Map<string, { label: string; subject: string; entries: Claim[] }>();
-    const numericClaims = new Map<string, Array<Claim & { sentence: string }>>();
-    const titles = new Map<string, string>();
+    const dateClaims = new Map<string, { label: string; subject: string; entries: DateClaim[] }>();
+    const numericClaims = new Map<string, Array<Side & NumberClaim>>();
+    const versionGroups = new Map<string, Array<Side & VersionClaim>>();
+    const polarGroups = new Map<string, Array<Side & PolarClaim>>();
+    const negated: PolarClaim[] = [];
+    const identities = new Map<string, string[]>();
+    const subjects = new Map<string, string>();
+    const prose = new Map<string, { content: string; sentences: Sentence[] }>();
+    const units = this.units();
+    const push = <T>(groups: Map<string, T[]>, key: string, entry: T) => {
+      const list = groups.get(key);
+      if (list) list.push(entry);
+      else groups.set(key, [entry]);
+    };
 
     for (const [pagePath, page] of pageMap) {
       if (isSystemPage(pagePath)) continue;
       // A reconciliation or dispute page quotes both sides; it is not a third claim.
       if (isReconciliationPage(page) || isDisputePage(page)) continue;
-      const content = page.content;
-      const title = claimTokens(page.title || basename(pagePath, ".md").replace(/[-_]/g, " ")).join(" ");
-      titles.set(pagePath, title);
-
-      // Extract date claims: "published in 2021", "released March 2021", "born 2021-03-15"
-      const datePatterns = content.matchAll(
-        /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi
-      );
-      for (const m of datePatterns) {
-        const idx = m.index ?? 0;
-        const found = dateClaimSubject(content, idx);
-        let subject: string;
-        if (found !== null && "subject" in found) {
-          subject = found.subject;
-        } else {
-          // "It was released", "Released in": what the sentence before is about, else the page.
-          const referent = resolveReferent(content, sentenceStart(content, idx), title);
-          subject = found?.rest ? `${referent} ${found.rest}` : referent;
-        }
-
-        const year = m[1]!.slice(0, 4); // normalize ISO dates to year only for key
-        const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
-        const groupKey = `${label}\u0000${subject}`;
-        const group = dateClaims.get(groupKey) ?? { label, subject, entries: [] };
-        group.entries.push({ page: pagePath, excerpt: m[0]!, value: parseFloat(year), rawValue: m[1]! });
+      const claims = this.pageClaims(pagePath, page, units);
+      subjects.set(pagePath, claims.subject);
+      prose.set(pagePath, claims);
+      for (const d of claims.dates) {
+        const groupKey = `${d.label}\u0000${d.subject}`;
+        const group = dateClaims.get(groupKey) ?? { label: d.label, subject: d.subject, entries: [] };
+        group.entries.push({ page: pagePath, excerpt: d.excerpt, value: d.value, rawValue: d.rawValue });
         dateClaims.set(groupKey, group);
       }
-
-      // Extract numeric claims: "achieved XX% mAP", "XX FPS", "XX parameters"
-      const numericPatterns = content.matchAll(
-        /(\d+\.?\d*)\s*(%|fps|ms|s\b|map|ap|parameters|params|layers|million|billion|k\b)/gi
-      );
-      for (const m of numericPatterns) {
-        const idx = m.index ?? content.indexOf(m[0]!);
-        const ctxStart = Math.max(0, idx - 30);
-        const ctxEnd = Math.min(content.length, idx + m[0]!.length + 30);
-        const context = content.slice(ctxStart, ctxEnd).replace(/\n/g, " ").trim();
-
-        // Key = unit-normalized context with numbers replaced by "N"
-        const key = Wiki.normalizeUnitText(context)
-          .replace(/\d+\.?\d*/g, "N")
-          .toLowerCase()
-          .slice(0, 60);
-
-        // The whole sentence, for telling which page it names. Numbers stay: "Product 3".
-        const s0 = Math.max(sentenceStart(content, idx), idx - 200);
-        const s1 = Math.min(sentenceEnd(content, idx + m[0]!.length), idx + m[0]!.length + 200);
-        const sentence = claimTokens(content.slice(s0, s1)).join(" ");
-
-        // Value = unit-normalized number for accurate comparison
-        const { value: normValue } = Wiki.normalizeUnit(m[1]!, m[2]!);
-        const entry = { page: pagePath, excerpt: context, value: normValue, rawValue: m[1]!, sentence };
-        if (!numericClaims.has(key)) numericClaims.set(key, []);
-        numericClaims.get(key)!.push(entry);
+      for (const c of claims.numbers) push(numericClaims, c.key, { ...c, page: pagePath });
+      for (const c of claims.versions) push(versionGroups, c.key, { ...c, page: pagePath });
+      for (const c of claims.polar.claims) push(polarGroups, c.key, { ...c, page: pagePath });
+      negated.push(...claims.polar.doNegatives);
+      for (const id of claims.identities) push(identities, id, pagePath);
+    }
+    // "Tool T supports batch mode" is read as a statement only against a negated one.
+    if (negated.length > 0) {
+      const index = negatedIndex(negated);
+      for (const [pagePath, { content, sentences }] of prose) {
+        for (const c of affirmedClaims(content, subjects.get(pagePath)!, index, sentences)) push(polarGroups, c.key, { ...c, page: pagePath });
       }
     }
 
@@ -2641,30 +2557,34 @@ _Chronological view of all knowledge in this wiki._
     // (pages that share a tag or have a direct [[link]] between them).
     // Unrelated pages sharing a number are almost never a real contradiction.
     const related = (a: string, b: string): boolean => pagesRelated(a, pageMap.get(a)!, b, pageMap.get(b)!);
-    const involves = (a: Claim, b: Claim): boolean => focus === undefined || a.page === focus || b.page === focus;
+    const involves = (a: Side, b: Side): boolean => focus === undefined || a.page === focus || b.page === focus;
     // The first occurrence per page; a page does not contradict itself.
-    const firstPerPage = <T extends Claim>(entries: T[]): T[] => {
+    const firstPerPage = <T extends Side>(entries: T[]): T[] => {
       const byPage = new Map<string, T>();
       for (const e of entries) if (!byPage.has(e.page)) byPage.set(e.page, e);
       return [...byPage.values()];
     };
+    // Every pair of a group's pages, the first statement of each, that includes the focus.
+    const pairs = function* <T extends Side>(entries: T[]): Generator<[T, T]> {
+      const unique = firstPerPage(entries);
+      if (focus !== undefined && !unique.some((e) => e.page === focus)) return;
+      for (let i = 0; i < unique.length; i++) {
+        for (let j = i + 1; j < unique.length; j++) {
+          if (involves(unique[i]!, unique[j]!)) yield [unique[i]!, unique[j]!];
+        }
+      }
+    };
     // A contradiction a reconciliation page settles does not count toward the limit:
-    // settling the first ones must bring the next ones into view.
-    const add = (kind: "date" | "number", claim: string, subject: string, a: Claim, b: Claim): boolean => {
-      const c: Contradiction = {
-        claim: claim.replace(/\bn\b/gi, "?"),
-        kind,
-        subject,
-        pageA: a.page,
-        excerptA: a.excerpt,
-        pageB: b.page,
-        excerptB: b.excerpt,
-        severity: Math.abs(a.value - b.value) > 10 ? "error" : "warning",
-      };
-      const resolution = settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(c.claim);
-      if (resolution) {
-        reconciled.push({ ...c, resolution });
-        return true;
+    // settling the first ones must bring the next ones into view. `alternates` are older
+    // labels of the same claim that a reconciliation page may still name.
+    const add = (c: Contradiction, alternates: Array<string | undefined> = []): boolean => {
+      const byClaim = settled.get(contradictionPairKey(c.pageA, c.pageB));
+      for (const label of [c.claim, ...alternates]) {
+        const resolution = label === undefined ? undefined : byClaim?.get(label);
+        if (resolution) {
+          reconciled.push({ ...c, claim: label!, resolution });
+          return true;
+        }
       }
       if (active.length >= limit) {
         truncated = true;
@@ -2673,40 +2593,69 @@ _Chronological view of all knowledge in this wiki._
       active.push(c);
       return true;
     };
+    const pair = (kind: NonNullable<Contradiction["kind"]>, claim: string, subject: string, a: Side, b: Side, severity: Contradiction["severity"]): Contradiction =>
+      ({ claim, kind, subject, pageA: a.page, excerptA: a.excerpt, pageB: b.page, excerptB: b.excerpt, severity });
+    const sameThingFor = (subject: string, named: boolean, a: Side, b: Side) =>
+      sameThing(subject, named, subjects.get(a.page)!, subjects.get(b.page)!);
 
     dates: for (const { label, subject, entries } of dateClaims.values()) {
-      const unique = firstPerPage(entries);
-      if (focus !== undefined && !unique.some((e) => e.page === focus)) continue;
-      for (let i = 0; i < unique.length; i++) {
-        for (let j = i + 1; j < unique.length; j++) {
-          const a = unique[i]!;
-          const b = unique[j]!;
-          if (!involves(a, b) || a.value === b.value || !related(a.page, b.page)) continue;
-          if (!add("date", label, subject, a, b)) break dates;
-        }
+      for (const [a, b] of pairs(entries)) {
+        if (sameDate(a.rawValue, b.rawValue) || !related(a.page, b.page)) continue;
+        const severity = Math.abs(a.value - b.value) > 10 ? "error" : "warning";
+        if (!add(pair("date", label.replace(/\bn\b/gi, "?"), subject, a, b, severity))) break dates;
       }
     }
 
     // A number is about the page it stands on, and also about the other page when the
-    // sentence names it. "Startup takes 103 ms" on Product 3 and "Startup takes 104 ms"
-    // on Product 4 are about two products; "YOLOv3 achieves 55% mAP" on a comparison page
-    // is about the YOLOv3 page.
+    // sentence names it, or about a name written before it. "Startup takes 103 ms" on
+    // Product 3 and "Startup takes 104 ms" on Product 4 are about two products; "YOLOv3
+    // achieves 55% mAP" on a comparison page is about the YOLOv3 page.
+    numbers: for (const entries of truncated ? [] : numericClaims.values()) {
+      for (const [a, b] of pairs(entries)) {
+        if (sameMeasure(a, b) || headingsDiffer(a.heading, b.heading)) continue;
+        const titleA = subjects.get(a.page)!;
+        const titleB = subjects.get(b.page)!;
+        const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
+          : mentionsName(a.sentence, titleB) ? titleB
+          : a.name !== null && a.name === b.name ? a.name
+          : null;
+        if (subject === null || !related(a.page, b.page)) continue;
+        const severity = Math.abs(a.value - b.value) > 10 ? "error" : "warning";
+        if (!add(pair("number", a.label, subject, a, b, severity), [a.legacyLabel, b.legacyLabel])) break numbers;
+      }
+    }
+
+    versions: for (const entries of truncated ? [] : versionGroups.values()) {
+      for (const [a, b] of pairs(entries)) {
+        if (sameVersion(a.version, b.version) || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+        if (!add(pair("version", a.label, a.subject, a, b, "warning"))) break versions;
+      }
+    }
+
+    negations: for (const entries of truncated ? [] : polarGroups.values()) {
+      for (const [a, b] of pairs(entries)) {
+        if (a.positive === b.positive || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+        if (!add(pair("negation", a.label, a.subject, a, b, "warning"))) break negations;
+      }
+    }
+
+    // Two pages of one type that describe one thing, by title or alias, and give different
+    // values for the same frontmatter key.
     if (!truncated) {
-      numbers: for (const [key, entries] of numericClaims) {
-        const unique = firstPerPage(entries);
-        if (focus !== undefined && !unique.some((e) => e.page === focus)) continue;
-        for (let i = 0; i < unique.length; i++) {
-          for (let j = i + 1; j < unique.length; j++) {
-            const a = unique[i]!;
-            const b = unique[j]!;
-            if (!involves(a, b) || a.value === b.value) continue;
-            const titleA = titles.get(a.page)!;
-            const titleB = titles.get(b.page)!;
-            const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
-              : mentionsName(a.sentence, titleB) ? titleB
-              : null;
-            if (subject === null || !related(a.page, b.page)) continue;
-            if (!add("number", key, subject, a, b)) break numbers;
+      const compared = new Set<string>();
+      attributes: for (const [key, pages] of identities) {
+        const subject = key.slice(key.indexOf("\u0000") + 1);
+        for (const [a, b] of pairs(pages.map((p) => ({ page: p, excerpt: "" })))) {
+          const pairKey = contradictionPairKey(a.page, b.page);
+          if (compared.has(pairKey) || !related(a.page, b.page)) continue;
+          compared.add(pairKey);
+          const valuesA = frontmatterValues(pageMap.get(a.page)!.frontmatter);
+          const valuesB = frontmatterValues(pageMap.get(b.page)!.frontmatter);
+          for (const [field, va] of valuesA) {
+            const vb = valuesB.get(field);
+            if (vb === undefined || vb.compare === va.compare) continue;
+            const c = pair("attribute", `frontmatter ${field}`, subject, { page: a.page, excerpt: `${field}: ${va.shown}` }, { page: b.page, excerpt: `${field}: ${vb.shown}` }, "warning");
+            if (!add(c)) break attributes;
           }
         }
       }

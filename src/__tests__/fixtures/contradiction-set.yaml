@@ -392,3 +392,87 @@
   why: The service and its runbook are different things with different owners.
   a: { title: Ledger Service, frontmatter: { type: entity, owner: team-a }, body: "Ledger Service records entries." }
   b: { title: Ledger Service Runbook, frontmatter: { type: guide, owner: sre }, body: "How to restart Ledger Service." }
+
+# ── Added with A4: cases for the rules it added ──────────────────
+#
+# Written after the version, negation and frontmatter rules, so that their precision is
+# measured on more than the cases they were built from: pages that look alike but are about
+# different things, and a few contradictions worded in ways the rules were not shaped on.
+
+- id: negation-list-items
+  label: negation
+  why: Two list items about the same tool, one denying the other.
+  a: { title: Tool R Features, body: "- Supports single sign-on.\n- Exports to CSV." }
+  b: { title: Tool R Limitations, body: "- Does not support single sign-on." }
+
+- id: negation-pronoun
+  label: negation
+  why: '"It" in b is Tool Q.'
+  a: { title: Tool Q, body: "Tool Q runs on Windows." }
+  b: { title: Tool Q Platforms, body: "Tool Q is a command-line tool. It does not run on Windows." }
+
+- id: version-dotted-name
+  label: attribute
+  why: The same CLI, two required Node.js versions.
+  a: { title: CLI Tool, body: "The CLI requires Node.js 18." }
+  b: { title: CLI Tool Setup, body: "The CLI requires Node.js 20." }
+
+- id: number-weeks-and-days
+  label: number
+  why: Two weeks is not ten days.
+  a: { title: Returns, body: "Returns are accepted within 2 weeks of delivery." }
+  b: { title: Returns FAQ, body: "Returns are accepted within 10 days of delivery." }
+
+- id: none-sibling-negation
+  label: none
+  why: Each product's own cache setting.
+  a: { title: Product 11, tags: [release], body: "The cache is enabled by default." }
+  b: { title: Product 12, tags: [release], body: "The cache is disabled by default." }
+
+- id: none-sibling-version
+  label: none
+  why: Each service's own requirement, the subject left out.
+  a: { title: Service 1, tags: [services], body: "Requires Java 17." }
+  b: { title: Service 2, tags: [services], body: "Requires Java 21." }
+
+- id: none-generic-subject-number
+  label: none
+  why: '"The API" is each page''s own API.'
+  a: { title: Payments Service, tags: [services], body: "The API responds in 120 ms." }
+  b: { title: Search Service, tags: [services], body: "The API responds in 180 ms." }
+
+- id: none-metric-name-siblings
+  label: none
+  why: p99 is a measure, not a thing; each service has its own.
+  a: { title: Service Q, tags: [services], body: "p99 latency is 120 ms." }
+  b: { title: Service R, tags: [services], body: "p99 latency is 300 ms." }
+
+- id: none-negation-then-and-now
+  label: none
+  why: Did not, then; does, now.
+  a: { title: Tool Y History, body: "Tool Y did not support batch mode." }
+  b: { title: Tool Y, body: "Tool Y supports batch mode." }
+
+- id: none-negation-condition-clause
+  label: none
+  why: The negation holds for version 1 only.
+  a: { title: Tool Z Limitations, body: "In version 1, Tool Z does not support batch mode." }
+  b: { title: Tool Z, body: "Tool Z supports batch mode." }
+
+- id: none-same-span-other-unit
+  label: none
+  why: Two weeks and 14 days are the same time.
+  a: { title: Refunds, body: "Refunds are processed within 2 weeks." }
+  b: { title: Refunds FAQ, body: "Refunds are processed within 14 days." }
+
+- id: none-other-currency
+  label: none
+  why: A price in euros and one in dollars, for two markets.
+  a: { title: Pricing EU, tags: [pricing], body: "The Pro plan costs €49 per month." }
+  b: { title: Pricing US, tags: [pricing], body: "The Pro plan costs $55 per month." }
+
+- id: none-generic-title-frontmatter
+  label: none
+  why: Two projects' overview pages; the same title, different things.
+  a: { title: Overview, tags: [project], frontmatter: { type: summary, owner: alice }, body: "What project Alpha does." }
+  b: { title: Overview, tags: [project], frontmatter: { type: summary, owner: bob }, body: "What project Beta does." }

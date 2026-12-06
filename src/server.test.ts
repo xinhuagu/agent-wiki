@@ -3037,6 +3037,38 @@ describe("reading an OKF v0.3 bundle placed in wiki/", () => {
     expect(broken.count).toBe(0);
   });
 
+  it("a Markdown link names one file: no basename fallback to a page elsewhere", async () => {
+    const wiki = seed();
+    // /orders.md does not exist; tables/orders.md does and has the same basename.
+    writeFileSync(
+      join(wiki.config.wikiDir, "metrics", "returns.md"),
+      "---\ntype: Metric\ntitle: Returns\n---\nSee [orders](/orders.md), not the table.\n",
+    );
+    const back = await call(wiki, "wiki_graph", { query_type: "backlinks", page: "tables/orders" });
+    expect(back.backlinks.map((b: { page: string }) => b.page)).not.toContain("metrics/returns.md");
+    const broken = await call(wiki, "wiki_graph", { query_type: "broken_links" });
+    expect(broken.broken_links).toEqual([
+      { page: "metrics/returns.md", link: "/orders", snippet: "See [orders](/orders.md), not the table." },
+    ]);
+    const lint = await call(wiki, "wiki_admin", { action: "lint" });
+    const issue = lint.issues.find((i: { category: string }) => i.category === "broken-link");
+    expect(issue).toMatchObject({ page: "metrics/returns.md", message: "Broken link: /orders.md" });
+    // a wikilink with the same name still resolves by basename, as it always has
+    writeFileSync(
+      join(wiki.config.wikiDir, "metrics", "returns.md"),
+      "---\ntype: Metric\ntitle: Returns\n---\nSee [[orders]].\n",
+    );
+    const again = await call(wiki, "wiki_graph", { query_type: "backlinks", page: "tables/orders" });
+    expect(again.backlinks.map((b: { page: string }) => b.page)).toContain("metrics/returns.md");
+  });
+
+  it("backlinks through a Markdown link carry the line the link is on", async () => {
+    const wiki = seed();
+    const back = await call(wiki, "wiki_graph", { query_type: "backlinks", page: "metrics/gross-margin" });
+    const fromOrders = back.backlinks.find((b: { page: string }) => b.page === "tables/orders.md");
+    expect(fromOrders.snippet).toBe("The orders table. Margin is defined in [gross margin](../metrics/gross-margin.md).");
+  });
+
   it("lint accepts index.md and log.md without frontmatter and reports no broken links", async () => {
     const wiki = seed();
     const lint = await call(wiki, "wiki_admin", { action: "lint" });

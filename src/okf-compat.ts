@@ -81,51 +81,142 @@ export function resolveBundlePath(target: string, fromPage: string): string | nu
   return normalized;
 }
 
-// Fenced blocks and inline code are not prose: a link written there is an example.
-const CODE_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g;
+const FENCED_OR_INLINE_CODE_RE = /(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]*`)/g;
 const WIKILINK_RE = /\[\[([^\]]+)\]\]/g;
 // [text](target) or [text](target "title"); an image (![alt](src)) is not a link to a concept.
 const INLINE_LINK_RE = /(!?)\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)\s>]+)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)/g;
 // [label]: target  — a reference definition on its own line.
-const REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/gm;
+const REF_DEF_RE = /^ {0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*$/;
 // [text][label] or [label][]
-const REF_USE_RE = /(!?)\[((?:[^\]\\]|\\.)*)\]\[([^\]]*)\]/g;
+const REF_FULL_RE = /(!?)\[((?:[^\]\\]|\\.)*)\]\[([^\]]*)\]/g;
+// [label] alone: not the second half of [text][label], not followed by ( [ or :
+const REF_SHORTCUT_RE = /(!?)(?<!\])\[((?:[^\]\\]|\\.)+)\](?![[(:])/g;
+const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
+const INDENTED_RE = /^(?: {4}|\t)/;
+
+/** Replace every character except newlines with a space: the text keeps its line count. */
+function blankOut(text: string): string {
+  return text.replace(/[^\n]/g, " ");
+}
 
 /**
- * The pages a body links to: `[[wikilinks]]` as written (agent-wiki's own syntax, alias
- * part dropped), plus standard Markdown links to `.md` files inside the wiki (§6.1),
- * inline and reference-style, resolved against `pagePath` and returned without the `.md`
- * suffix. Wikilinks are taken from the whole body, as before; Markdown links inside code
- * are skipped. Order of first appearance; a target is listed once per spelling.
+ * The body with code blanked out, line for line: fenced blocks, inline code, and indented
+ * code blocks. An indented block is a run of lines indented four spaces (or a tab) that
+ * starts after a blank line outside a list; indented lines inside a paragraph or a list
+ * item are continuation text and are kept.
  */
-export function extractLinks(body: string, pagePath: string): string[] {
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const add = (link: string) => {
-    if (link === "" || seen.has(link)) return;
-    seen.add(link);
-    out.push(link);
-  };
-
-  for (const m of body.matchAll(WIKILINK_RE)) add(m[1]!.split("|")[0]!.trim());
-
-  const prose = body.replace(CODE_RE, " ").replace(WIKILINK_RE, " ");
-  const addTarget = (target: string) => {
-    const resolved = resolveBundlePath(target, pagePath);
-    if (resolved && resolved.toLowerCase().endsWith(".md")) add(resolved.slice(0, -3));
-  };
-  const definitions = new Map<string, string>();
-  for (const m of prose.matchAll(REF_DEF_RE)) definitions.set(m[1]!.trim().toLowerCase(), m[2]!);
-  for (const m of prose.matchAll(INLINE_LINK_RE)) {
-    if (m[1] !== "!") addTarget(m[2]!);
+function withoutCode(body: string): string {
+  const lines = body.replace(FENCED_OR_INLINE_CODE_RE, blankOut).split("\n");
+  let inCode = false;
+  let inList = false;
+  let afterBlank = true;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === "") {
+      afterBlank = true;
+      continue;
+    }
+    if (INDENTED_RE.test(line)) {
+      if (inCode || (afterBlank && !inList)) {
+        inCode = true;
+        lines[i] = blankOut(line);
+      }
+    } else {
+      inCode = false;
+      if (LIST_ITEM_RE.test(line)) inList = true;
+      else if (afterBlank) inList = false;
+    }
+    afterBlank = false;
   }
-  if (definitions.size > 0) {
-    for (const m of prose.matchAll(REF_USE_RE)) {
+  return lines.join("\n");
+}
+
+export interface LinkOccurrence {
+  /**
+   * A `[[wikilink]]` target as written (alias dropped), or, for a Markdown link, the
+   * target resolved to a path from the wiki root, written with a leading `/` and without
+   * `.md`. The leading slash marks an exact path: a wikilink may be found by basename, a
+   * Markdown link names one file and nothing else.
+   */
+  link: string;
+  /** 0-based line of the body the link is on. */
+  line: number;
+}
+
+/** True for a link that came from a Markdown link and must resolve by exact path. */
+export function isExactLink(link: string): boolean {
+  return link.startsWith("/");
+}
+
+/**
+ * Every link in a body, in order of appearance: `[[wikilinks]]` (agent-wiki's own
+ * syntax) and standard Markdown links to `.md` files inside the wiki (§6.1), inline,
+ * reference-style and shortcut. Wikilinks are taken from the whole body, as before;
+ * Markdown links inside code are skipped.
+ */
+export function scanLinks(body: string, pagePath: string): LinkOccurrence[] {
+  const out: LinkOccurrence[] = [];
+  const original = body.split("\n");
+  for (let i = 0; i < original.length; i++) {
+    for (const m of original[i]!.matchAll(WIKILINK_RE)) {
+      const link = m[1]!.split("|")[0]!.trim();
+      if (link !== "") out.push({ link, line: i });
+    }
+  }
+
+  const prose = withoutCode(body).replace(WIKILINK_RE, blankOut).split("\n");
+  const definitions = new Map<string, string>();
+  for (let i = 0; i < prose.length; i++) {
+    const def = prose[i]!.match(REF_DEF_RE);
+    if (def) {
+      definitions.set(def[1]!.trim().toLowerCase(), def[2]!);
+      prose[i] = blankOut(prose[i]!);
+    }
+  }
+  const markdown: LinkOccurrence[] = [];
+  const addTarget = (target: string, line: number, column: number) => {
+    const resolved = resolveBundlePath(target, pagePath);
+    if (resolved && resolved.toLowerCase().endsWith(".md")) {
+      markdown.push({ link: "/" + resolved.slice(0, -3), line: line + column / 1e6 });
+    }
+  };
+  for (let i = 0; i < prose.length; i++) {
+    let line = prose[i]!;
+    for (const m of line.matchAll(INLINE_LINK_RE)) {
+      if (m[1] !== "!") addTarget(m[2]!, i, m.index);
+    }
+    if (definitions.size === 0) continue;
+    line = line.replace(INLINE_LINK_RE, blankOut);
+    for (const m of line.matchAll(REF_FULL_RE)) {
       if (m[1] === "!") continue;
       const label = (m[3]!.trim() === "" ? m[2]! : m[3]!).trim().toLowerCase();
       const target = definitions.get(label);
-      if (target) addTarget(target);
+      if (target) addTarget(target, i, m.index);
     }
+    line = line.replace(REF_FULL_RE, blankOut);
+    for (const m of line.matchAll(REF_SHORTCUT_RE)) {
+      if (m[1] === "!") continue;
+      const target = definitions.get(m[2]!.trim().toLowerCase());
+      if (target) addTarget(target, i, m.index);
+    }
+  }
+  // Within a line the three kinds were collected in passes; put them back in reading order.
+  markdown.sort((a, b) => a.line - b.line);
+  for (const m of markdown) out.push({ link: m.link, line: Math.floor(m.line) });
+  return out.sort((a, b) => a.line - b.line);
+}
+
+/**
+ * The pages a body links to, each once, in order of first appearance. See `scanLinks`
+ * for the two forms a link takes.
+ */
+export function extractLinks(body: string, pagePath: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const { link } of scanLinks(body, pagePath)) {
+    if (seen.has(link)) continue;
+    seen.add(link);
+    out.push(link);
   }
   return out;
 }

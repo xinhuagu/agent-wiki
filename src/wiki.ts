@@ -26,7 +26,7 @@ import { Readable } from "node:stream";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
-import { extractLinks, readSources, readTags } from "./okf-compat.js";
+import { extractLinks, isExactLink, readSources, readTags } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
@@ -1982,10 +1982,15 @@ _Chronological view of all knowledge in this wiki._
     }
     // Reverse link index: slug → set of pages that link TO this slug
     const incomingLinks = new Map<string, Set<string>>();
+    // Markdown links name one file by its full path; they never match by basename.
+    const exactIncoming = new Map<string, Set<string>>();
     for (const [sourcePath, page] of pageMap) {
       for (const link of page.links) {
-        let targets = incomingLinks.get(link);
-        if (!targets) { targets = new Set(); incomingLinks.set(link, targets); }
+        const exact = isExactLink(link);
+        const map = exact ? exactIncoming : incomingLinks;
+        const key = exact ? link.slice(1) : link;
+        let targets = map.get(key);
+        if (!targets) { targets = new Set(); map.set(key, targets); }
         targets.add(sourcePath);
       }
     }
@@ -2037,10 +2042,12 @@ _Chronological view of all knowledge in this wiki._
         const fullSlug = pagePath.endsWith(".md") ? pagePath.slice(0, -3) : pagePath;
         const slugIncoming = incomingLinks.get(slug);
         const fullSlugIncoming = incomingLinks.get(fullSlug);
+        const exactPathIncoming = exactIncoming.get(fullSlug);
         // Check that at least one *other* page links here (exclude self-links)
         const hasIncoming =
           (slugIncoming !== undefined && (slugIncoming.size > 1 || !slugIncoming.has(pagePath))) ||
-          (fullSlugIncoming !== undefined && (fullSlugIncoming.size > 1 || !fullSlugIncoming.has(pagePath)));
+          (fullSlugIncoming !== undefined && (fullSlugIncoming.size > 1 || !fullSlugIncoming.has(pagePath))) ||
+          (exactPathIncoming !== undefined && (exactPathIncoming.size > 1 || !exactPathIncoming.has(pagePath)));
         if (!hasIncoming) {
           report.issues.push({
             severity: "warning",
@@ -2055,6 +2062,19 @@ _Chronological view of all knowledge in this wiki._
 
       // ── Broken links ──
       for (const link of page.links) {
+        if (isExactLink(link)) {
+          // A Markdown link names exactly one file: no basename fallback, no guessing.
+          if (pageSet.has(link.slice(1) + ".md")) continue;
+          report.issues.push({
+            severity: "error",
+            page: pagePath,
+            message: `Broken link: ${link}.md`,
+            suggestion: `Create ${link.slice(1)}.md or fix the link`,
+            autoFixable: false,
+            category: "broken-link",
+          });
+          continue;
+        }
         const linkPath = link.endsWith(".md") ? link : link + ".md";
         // O(1) direct-path check
         if (pageSet.has(linkPath) || pageSet.has(link)) continue;
@@ -2315,8 +2335,10 @@ _Chronological view of all knowledge in this wiki._
           const sharedTag = pA.tags.some(t => pB.tags.includes(t));
           const slugB = basename(b.page, ".md");
           const slugA = basename(a.page, ".md");
-          const linkedAtoB = pA.links.includes(slugB) || pA.links.includes(b.page.replace(/\.md$/, ""));
-          const linkedBtoA = pB.links.includes(slugA) || pB.links.includes(a.page.replace(/\.md$/, ""));
+          const pathA = a.page.replace(/\.md$/, "");
+          const pathB = b.page.replace(/\.md$/, "");
+          const linkedAtoB = pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB);
+          const linkedBtoA = pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
           if (!sharedTag && !linkedAtoB && !linkedBtoA) continue;
 
           contradictions.push({

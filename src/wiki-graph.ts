@@ -16,13 +16,17 @@
 
 import type { EvidenceEnvelope, EvidenceProvenance } from "./evidence.js";
 import { absentDeterministic, strongDeterministic } from "./evidence.js";
+import { isExactLink, scanLinks } from "./okf-compat.js";
 
 /** What the graph needs from a page. `WikiPage` satisfies this. */
 export interface WikiGraphPage {
   /** Relative to wiki/, forward or back slashes, with `.md`. */
   path: string;
   title: string;
-  /** Link targets as written, without the `|alias` part. */
+  /**
+   * `[[wikilink]]` targets as written, without the `|alias` part, and Markdown links as a
+   * path from the wiki root with a leading `/` (see `scanLinks` in okf-compat.ts).
+   */
   links: string[];
   /** Page body, used only for the snippet around each link. */
   content: string;
@@ -127,7 +131,13 @@ function resolveTarget(
   nodes: Map<string, unknown>,
   basenameIndex: Map<string, string[]>,
 ): Resolution {
-  const bare = toSlug(target.trim());
+  const trimmed = target.trim();
+  if (isExactLink(trimmed)) {
+    // A Markdown link, already resolved to a path from the wiki root: that file or nothing.
+    const exact = toSlug(trimmed.slice(1));
+    return nodes.has(exact) ? { kind: "page", slug: exact } : { kind: "none" };
+  }
+  const bare = toSlug(trimmed);
   if (nodes.has(bare)) return { kind: "page", slug: bare };
   const candidates = basenameIndex.get(bare);
   if (candidates && candidates.length === 1) return { kind: "page", slug: candidates[0]! };
@@ -172,6 +182,15 @@ export function computeWikiGraph(
     const seenTargets = new Set<string>();
     const seenPages = new Set<string>();
     const snippets = snippetsByTarget(p.content);
+    if (p.links.some(isExactLink)) {
+      // Markdown links: find the line each one sits on.
+      const lines = p.content.split("\n");
+      for (const occ of scanLinks(p.content, p.path)) {
+        if (!isExactLink(occ.link) || snippets.has(occ.link)) continue;
+        const text = (lines[occ.line] ?? "").trim();
+        snippets.set(occ.link, text.length > SNIPPET_MAX ? text.slice(0, SNIPPET_MAX - 1) + "…" : text);
+      }
+    }
     const snippetFor = (target: string) => snippets.get(target) ?? "";
     for (const rawTarget of p.links) {
       const target = rawTarget.trim();

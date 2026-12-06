@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   extractLinks,
+  isExactLink,
   lifecycleConcerns,
   okfLifecycle,
   okfTrustTier,
@@ -8,6 +9,7 @@ import {
   readSources,
   readTags,
   resolveBundlePath,
+  scanLinks,
 } from "./okf-compat.js";
 
 describe("readSources", () => {
@@ -63,19 +65,27 @@ describe("resolveBundlePath", () => {
 });
 
 describe("extractLinks", () => {
-  it("returns wikilinks as written and Markdown links resolved, once each, in order", () => {
+  it("returns wikilinks as written and Markdown links as exact root paths, once each, in order", () => {
     const body = [
       "See [[alpha]] and [[topic/beta|Beta]].",
       "Join on the [customers table](/tables/customers.md#schema) and [its sibling](./orders.md).",
       "Again [[alpha]] and [customers](/tables/customers.md).",
     ].join("\n");
-    expect(extractLinks(body, "tables/overview.md")).toEqual(["alpha", "topic/beta", "tables/customers", "tables/orders"]);
+    expect(extractLinks(body, "tables/overview.md")).toEqual(["alpha", "topic/beta", "/tables/customers", "/tables/orders"]);
+    expect(isExactLink("/tables/customers")).toBe(true);
+    expect(isExactLink("alpha")).toBe(false);
   });
-  it("counts reference-style links", () => {
-    const body = "See [the metric][gm] and [gm][].\n\n[gm]: ../metrics/gross-margin.md \"Gross margin\"\n";
-    expect(extractLinks(body, "tables/a.md")).toEqual(["metrics/gross-margin"]);
+  it("counts full, collapsed and shortcut reference links", () => {
+    const body = [
+      "See [the metric][gm], [gm][] and [orders].",
+      "Not a link: [undefined label] and [x]: inline text.",
+      "",
+      "[gm]: ../metrics/gross-margin.md \"Gross margin\"",
+      "[orders]: /tables/orders.md",
+    ].join("\n");
+    expect(extractLinks(body, "tables/a.md")).toEqual(["/metrics/gross-margin", "/tables/orders"]);
   });
-  it("ignores URLs, images, assets, directories and links inside code", () => {
+  it("ignores URLs, images, assets, directories and links inside fenced or inline code", () => {
     const body = [
       "[site](https://example.com/page.md) ![diagram](./diagram.md) [chart](viz.html) [dir](tables/)",
       "`[inline](./code.md)`",
@@ -84,10 +94,36 @@ describe("extractLinks", () => {
       "```",
       "[real](./real.md)",
     ].join("\n");
-    expect(extractLinks(body, "a.md")).toEqual(["real"]);
+    expect(extractLinks(body, "a.md")).toEqual(["/real"]);
+  });
+  it("skips indented code blocks but not indented text in a paragraph or a list", () => {
+    const body = [
+      "A paragraph.",
+      "",
+      "    [example](not-a-real-page.md)",
+      "",
+      "    [second line of code](also-not-real.md)",
+      "Back to prose with [one](one.md),",
+      "    a lazy continuation with [two](two.md).",
+      "",
+      "- an item",
+      "",
+      "    still the item: [three](three.md)",
+      "",
+      "After the list.",
+      "",
+      "\t[tabbed code](tabbed.md)",
+    ].join("\n");
+    expect(extractLinks(body, "a.md")).toEqual(["/one", "/two", "/three"]);
   });
   it("does not read the inside of a wikilink as a Markdown link", () => {
-    expect(extractLinks("[[a|label]](x.md) and [b](b.md)", "p.md")).toEqual(["a", "b"]);
+    expect(extractLinks("[[a|label]](x.md) and [b](b.md)", "p.md")).toEqual(["a", "/b"]);
+  });
+  it("reports the line each link is on", () => {
+    const body = "intro\n[[alpha]] then [b](b.md)\n\n[c]\n\n[c]: c.md";
+    expect(scanLinks(body, "p.md")).toEqual([
+      { link: "alpha", line: 1 }, { link: "/b", line: 1 }, { link: "/c", line: 3 },
+    ]);
   });
 });
 

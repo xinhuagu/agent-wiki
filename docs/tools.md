@@ -379,7 +379,7 @@ Pages written in upstream [Open Knowledge Format](https://github.com/open-knowle
 | OKF shape | How agent-wiki reads it |
 |-----------|-------------------------|
 | `sources` as mappings with `resource` | Each `resource` counts as a source, so the page is grounded. An entry without `resource` is ignored. |
-| Markdown links `[text](target.md)` | Links, like `[[wikilinks]]`: they feed `wiki_graph`, orphan and broken-link checks. A leading `/` resolves from `wiki/`, anything else from the page's directory. Inline and reference-style; links in code are skipped. |
+| Markdown links `[text](target.md)` | Links, like `[[wikilinks]]`: they feed `wiki_graph`, orphan and broken-link checks. A leading `/` resolves from `wiki/`, anything else from the page's directory. Inline, reference-style and shortcut references; links in fenced, inline or indented code are skipped. A Markdown link names exactly one file: unlike a wikilink it is never matched by basename, so `[orders](/orders.md)` is broken when only `tables/orders.md` exists. In `wiki_graph` output such a link appears as a path from the wiki root with a leading slash (`/tables/orders`). |
 | One item where a list is expected | A list of one (`tags: finance`, a single `sources` or `verified` mapping). |
 | `index.md`, `log.md` at any level | Never concepts. Lint does not ask them for frontmatter. |
 | Bundle metadata on the root `index.md` (`okf_version`, `title`, `description`, `license`, `x-*`) | Kept when the index is rebuilt. |

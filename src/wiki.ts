@@ -1743,7 +1743,16 @@ _Chronological view of all knowledge in this wiki._
         if (prior !== undefined) parsed.data.generated = prior;
         else delete parsed.data.generated; // how this text was made is not known
       } else {
-        parsed.data.generated = { by: opts?.actor ?? `agent-wiki/${VERSION}`, at: now };
+        // Strictly later than every review on file and than the generation it replaces,
+        // whatever the clock says (an imported page may carry a future date): the
+        // reviews were of the earlier text and must stop counting.
+        let at = Date.parse(now);
+        const earlier = [parseOkfTimestamp((prior as Record<string, unknown> | undefined)?.at)];
+        for (const e of readVerified(existingFrontmatter?.verified)) {
+          if (e && typeof e === "object") earlier.push(parseOkfTimestamp((e as Record<string, unknown>).at));
+        }
+        for (const t of earlier) if (t !== null && t >= at) at = t + 1;
+        parsed.data.generated = { by: opts?.actor ?? `agent-wiki/${VERSION}`, at: new Date(at).toISOString() };
       }
       if (existingFrontmatter?.verified !== undefined) parsed.data.verified = existingFrontmatter.verified;
       else delete parsed.data.verified;

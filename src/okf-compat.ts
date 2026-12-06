@@ -168,8 +168,8 @@ const CODE_SPAN_RE = /(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g;
 const BACKSLASH_ESCAPE_RE = /\\([!-/:-@[-`{-~])/g;
 
 /** Replace every character except newlines with a space: the text keeps its line count. */
-function blankOut(text: string): string {
-  return text.replace(/[^\n]/g, " ");
+function blankOut(text: string, fill = " "): string {
+  return text.replace(/[^\n]/g, fill);
 }
 
 /**
@@ -183,7 +183,7 @@ function blankOut(text: string): string {
  *     blank line outside a list. Indented lines inside a paragraph or a list item are
  *     continuation text and are kept.
  */
-function withoutCode(body: string): string {
+function withoutCode(body: string, fill = " "): string {
   const lines = body.split("\n");
   let fence: { char: string; length: number } | null = null;
   let inCode = false;
@@ -195,7 +195,7 @@ function withoutCode(body: string): string {
     if (fence) {
       const close = inner.match(/^(`+|~+)\s*$/);
       if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
-      lines[i] = blankOut(line);
+      lines[i] = blankOut(line, fill);
       afterBlank = false;
       continue;
     }
@@ -203,7 +203,7 @@ function withoutCode(body: string): string {
     // An info string after a backtick fence may not contain a backtick (that is a code span).
     if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
       fence = { char: open[1]![0]!, length: open[1]!.length };
-      lines[i] = blankOut(line);
+      lines[i] = blankOut(line, fill);
       inCode = false;
       afterBlank = false;
       continue;
@@ -215,7 +215,7 @@ function withoutCode(body: string): string {
     if (INDENTED_RE.test(line)) {
       if (inCode || (afterBlank && !inList)) {
         inCode = true;
-        lines[i] = blankOut(line);
+        lines[i] = blankOut(line, fill);
         afterBlank = false;
         continue;
       }
@@ -227,7 +227,7 @@ function withoutCode(body: string): string {
     afterBlank = false;
   }
   // Blocks are blank by now, so the backticks that remain delimit code spans.
-  return lines.join("\n").replace(CODE_SPAN_RE, blankOut);
+  return lines.join("\n").replace(CODE_SPAN_RE, (m) => blankOut(m, fill));
 }
 
 /**
@@ -437,12 +437,51 @@ export function readVerified(value: unknown): unknown[] {
  * change `generated.at`. agent-wiki's auto-linking is such an edit.
  */
 export function sameContent(a: string, b: string): boolean {
-  const flat = (body: string) =>
-    replaceWikilinks(body, (target, alias) => alias ?? target)
-      .replace(/(?<!!)\[([^\]]*)\]\([^)\s]*\)/g, "$1")
-      .replace(/\s+/g, " ")
-      .trim();
-  return flat(a) === flat(b);
+  return contentKey(a) === contentKey(b);
+}
+
+/**
+ * A body reduced to what it says. Prose: links flattened to their text, runs of whitespace
+ * to one space. Code is kept character for character, because there whitespace and line
+ * breaks carry meaning (an indented Python line that moves out of its block is a change).
+ */
+function contentKey(body: string): string {
+  const CODE = "\u0000";
+  const text = replaceWikilinks(body.replace(/\r\n/g, "\n"), (target, alias) => alias ?? target);
+  const masked = withoutCode(text, CODE).split("\n");
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let prose = "";
+  const flushProse = () => {
+    const flat = prose.replace(/(?<!!)\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/\s+/g, " ").trim();
+    if (flat !== "") out.push(flat);
+    prose = "";
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const mask = masked[i] ?? "";
+    if (mask !== "" && !/[^\u0000]/.test(mask)) {
+      // a whole line of code (fenced or indented block): exact, with its line break
+      flushProse();
+      out.push(`${CODE}${line}`);
+      continue;
+    }
+    // prose, possibly with code spans: the spans exact, the rest as prose
+    let piece = "";
+    for (let k = 0; k < line.length; k++) {
+      if (mask[k] === CODE) {
+        if (piece !== "" && !piece.endsWith(CODE) && mask[k - 1] !== CODE) piece += CODE;
+        // whitespace inside a span must survive the collapsing of prose whitespace
+        piece += line[k] === " " ? "\u0001" : line[k] === "\t" ? "\u0002" : line[k];
+        if (mask[k + 1] !== CODE) piece += CODE;
+      } else {
+        piece += line[k];
+      }
+    }
+    prose += `${piece}\n`;
+  }
+  flushProse();
+  return out.join("\n");
 }
 
 export interface OkfTrust {

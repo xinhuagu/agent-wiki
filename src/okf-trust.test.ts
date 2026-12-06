@@ -37,6 +37,16 @@ describe("okf trust helpers", () => {
     expect(sameContent("Released in 2015.", "Released in 2016.")).toBe(false);
   });
 
+  it("sameContent keeps code exact: indentation and spacing there are content", () => {
+    const py = (cleanup: string) => "Example:\n\n```python\nif done:\n    log()\n" + cleanup + "\n```\n\nEnd.";
+    expect(sameContent(py("    cleanup()"), py("cleanup()"))).toBe(false);
+    expect(sameContent(py("    cleanup()"), py("    cleanup()").replace("Example:", "Example:  "))).toBe(true);
+    expect(sameContent("Run `a  b` now.", "Run `a b` now.")).toBe(false);
+    expect(sameContent("Run `a b`  now.", "Run `a b` now.")).toBe(true);
+    expect(sameContent("Text\n\n    indented code\n", "Text\n\n      indented code\n")).toBe(false);
+    expect(sameContent("```\n[[not-a-link]]\n```", "```\nnot-a-link\n```")).toBe(false);
+  });
+
   it("okfTrust says when a review no longer counts", () => {
     expect(okfTrust({ title: "x" })).toBeUndefined();
     expect(okfTrust({ generated: { by: "a/1", at: "2026-01-02T00:00:00Z" } })).toEqual({ tier: "unverified", lapsed: false });
@@ -112,6 +122,16 @@ describe("wiki_write records generated", () => {
     expect(fm(wiki).verified).toEqual(reviews);
     wiki.write("pangolin-facts.md", PAGE("Pangolins have scales."));
     expect(fm(wiki).verified).toEqual(reviews);
+  });
+
+  it("a rewrite lapses the reviews on file even when their dates are ahead of the clock", () => {
+    const wiki = fresh();
+    writeFileSync(join(wiki.config.wikiDir, "future.md"), '---\ntitle: Future\ntype: concept\nsources: ["https://example.com/f"]\ngenerated: { by: ref/1, at: "2099-01-01T00:00:00Z" }\nverified:\n  - { by: "human:ana", at: "2099-01-02T00:00:00Z" }\n---\nReviewed text.\n');
+    expect(okfTrust(fm(wiki, "future.md"))!.tier).toBe("human-reviewed");
+    wiki.write("future.md", '---\ntitle: Future\ntype: concept\nsources: ["https://example.com/f"]\n---\nRewritten text.');
+    const after = fm(wiki, "future.md");
+    expect(Date.parse((after.generated as { at: string }).at)).toBeGreaterThan(Date.parse("2099-01-02T00:00:00Z"));
+    expect(okfTrust(after)).toEqual({ tier: "unverified", lapsed: true, before_change: "human-reviewed" });
   });
 
   it("leaves a page without generated alone when its text does not change", () => {

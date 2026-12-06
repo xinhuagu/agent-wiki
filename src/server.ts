@@ -46,6 +46,7 @@ import type { SerializedCallBoundLineageEntry } from "./cobol/call-boundary-line
 import type { SerializedDb2LineageEntry } from "./cobol/db2-table-lineage.js";
 import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
 import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./cobol/graph.js";
+import { recordDispute, withdrawDispute } from "./disputes.js";
 
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
@@ -468,13 +469,14 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `lint`: Run comprehensive health checks: contradictions, orphan pages, broken links, raw file integrity (SHA-256), synthesis page integrity. Set apply_fixes=true to auto-repair fixable issues.\n" +
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
           "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
+          "- `dispute`: Record that two pages disagree when lint does not see it (\"supports batch mode\" against \"does not support batch mode\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
           "- `import`: Import an Open Knowledge Format (OKF) v0.3 bundle from `path` (a directory or a .zip) into wiki/. The bundle is checked first and refused, with the rule it breaks, when it is not conformant; nothing is converted. Refuses to replace existing files unless `overwrite` is true. Set `dry_run` to check and list what would be copied without writing.",
         inputSchema: {
           type: "object" as const,
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import", "export", "verify", "worklist"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "import", "export", "verify", "worklist"],
               description: "Administration action to perform",
             },
             path: {
@@ -533,15 +535,31 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             },
             by: {
               type: "string",
-              description: "[verify] Who confirmed the page against its sources, as an OKF actor: human:<id> for a person, process:<id> for an automated check, <producer>/<version> for an agent. Only human: gives the human-reviewed tier.",
+              description: "[verify, dispute] Who confirmed the page against its sources, or who records the dispute, as an OKF actor: human:<id> for a person, process:<id> for an automated check, <producer>/<version> for an agent. Only human: gives the human-reviewed tier.",
             },
             page_a: {
               type: "string",
-              description: "[reconcile] First page of the contradicting pair, relative to wiki/",
+              description: "[reconcile, dispute] First page of the contradicting pair, relative to wiki/",
             },
             page_b: {
               type: "string",
-              description: "[reconcile] Second page of the contradicting pair, relative to wiki/",
+              description: "[reconcile, dispute] Second page of the contradicting pair, relative to wiki/",
+            },
+            excerpt_a: {
+              type: "string",
+              description: "[dispute] The passage of page_a that the other page contradicts, copied word for word",
+            },
+            excerpt_b: {
+              type: "string",
+              description: "[dispute] The passage of page_b that contradicts it, copied word for word",
+            },
+            claim: {
+              type: "string",
+              description: "[dispute] A short label for what is disputed, e.g. \"owner\". Default: \"recorded dispute\". One dispute per pair and claim; recording the same again replaces it.",
+            },
+            withdraw: {
+              type: "boolean",
+              description: "[dispute] Withdraw the dispute between page_a and page_b about claim, when it was recorded by mistake. The dispute page stays, marked withdrawn.",
             },
             winner: {
               type: "string",
@@ -549,7 +567,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             },
             note: {
               type: "string",
-              description: "[reconcile] Why that page wins; recorded in the reconciliation page. Recommended whenever winner is set.",
+              description: "[reconcile, dispute] Why that page wins, recorded in the reconciliation page; or why the pages disagree, recorded in the dispute page.",
             },
           },
           required: ["action"],
@@ -1953,6 +1971,14 @@ function reconcileSide(page: WikiPage, excerpt: string): Record<string, unknown>
   };
 }
 
+/** How a set of contradictions came to be known, for a rationale. */
+function howFound(list: Array<{ kind?: string }>): string {
+  const recorded = list.filter((c) => c.kind === "recorded").length;
+  if (recorded === 0) return "found by pattern matching on numbers and dates";
+  if (recorded === list.length) return "recorded with wiki_admin action:dispute";
+  return "found by pattern matching on numbers and dates, or recorded with wiki_admin action:dispute";
+}
+
 /**
  * `wiki_admin action:reconcile`. Without `winner`: show both claims and where each page
  * says its claim comes from. With `winner`: write a reconciliation page that records the
@@ -2031,8 +2057,8 @@ function reconcilePages(
           basis: "inferred",
           abstain: false,
           rationale:
-            `${open.length} open contradiction(s) between ${a.path} and ${b.path}, found by pattern matching on ` +
-            `numbers and dates. Which page is right is not decided here.`,
+            `${open.length} open contradiction(s) between ${a.path} and ${b.path}, ${howFound(open)}. ` +
+            `Which page is right is not decided here.`,
           provenance,
         } satisfies EvidenceEnvelope,
       },
@@ -3012,6 +3038,12 @@ export async function handleTool(
       return JSON.stringify(result.response, null, 2);
     }
 
+    case "wiki_dispute": {
+      const result = args.withdraw === true ? withdrawDispute(wiki, args) : recordDispute(wiki, args);
+      if (!opts?.skipRebuild) wiki.rebuildIndex();
+      return JSON.stringify(result, null, 2);
+    }
+
     case "wiki_evidence_report": {
       const write = (args.write as boolean) ?? false;
       const result = runEvidenceReport(wiki, { write });
@@ -3939,6 +3971,7 @@ export async function handleTool(
         case "lint": return handleTool(wiki, "wiki_lint", args, opts);
         case "evidence-report": return handleTool(wiki, "wiki_evidence_report", args, opts);
         case "reconcile": return handleTool(wiki, "wiki_reconcile", args, opts);
+        case "dispute": return handleTool(wiki, "wiki_dispute", args, opts);
         case "import": return handleTool(wiki, "wiki_import", args, opts);
         case "export": return handleTool(wiki, "wiki_export", args, opts);
         case "verify": return handleTool(wiki, "wiki_verify", args, opts);

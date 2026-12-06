@@ -72,6 +72,8 @@ export const AGENT_WIKI_EXTENSION_KEYS: Readonly<Record<string, string>> = {
   reconciles: "x-agent-wiki-reconciles",
   reconciled_claims: "x-agent-wiki-reconciled-claims",
   decisions: "x-agent-wiki-decisions",
+  disputes: "x-agent-wiki-disputes",
+  dispute: "x-agent-wiki-dispute",
 };
 
 /**

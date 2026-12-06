@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import yaml from "js-yaml";
 import { Wiki, type Contradiction, type WikiPage } from "../wiki.js";
+import { findCandidates } from "../dispute-candidates.js";
 
 type Label = "date" | "number" | "negation" | "attribute" | "none";
 
@@ -41,6 +42,15 @@ const BASELINE = {
   recall: { date: 0.9, number: 1, negation: 1, attribute: 0.5, all: 0.88 },
   precision: { date: 1, number: 1, version: 1, negation: 1, attribute: 1, all: 1 },
 };
+
+/**
+ * Dispute candidates (plan A5), scored with every case in one wiki, where every page shares
+ * a tag with almost every other: a page's own pair competes with all the others. Missed:
+ * of the true pairs the detector misses, the share among the first three candidates for
+ * their page. Ranking: the same for every true pair, with the detector's pairs kept in.
+ */
+const CANDIDATE_BASELINE = { missed: 1, ranking: 0.94 };
+const FIRST = 3;
 
 /** The kinds of finding the detector reports, one per rule. */
 const RULES = ["date", "number", "version", "negation", "attribute"];
@@ -151,6 +161,34 @@ describe("contradiction detector on the labelled set", () => {
       expect(r.found).toEqual([]);
       expect(r.settled.map((f) => f.claim)).toEqual(r.case.reconciliation!.claims);
     }
+  });
+
+  it("puts the true pairs among the first dispute candidates for their pages", () => {
+    // beforeAll wrote every case into the one wiki; candidates read all of it.
+    const wiki = new Wiki(root);
+    const rankOf = (r: Scored, keepCovered: boolean) => {
+      const a = `${r.case.id}/a.md`;
+      const list = findCandidates(wiki, { focus: a, keepCovered }).all;
+      return list.findIndex((c) => c.page_b === `${r.case.id}/b.md`) + 1;
+    };
+    const near = (rank: number) => rank >= 1 && rank <= FIRST;
+    const truths = results.filter((r) => r.case.label !== "none");
+    const missed = truths.filter((r) => r.found.length === 0);
+    const missedRanks = missed.map((r) => [r.case.id, rankOf(r, false)] as const);
+    const ranks = truths.map((r) => [r.case.id, rankOf(r, true)] as const);
+    const all = findCandidates(wiki).all.length;
+    const missedRate = ratio(missedRanks.filter(([, k]) => near(k)).length, missed.length);
+    const rankingRate = ratio(ranks.filter(([, k]) => near(k)).length, truths.length);
+    console.log([
+      "", "Dispute candidates on the labelled set, all cases in one wiki", "",
+      `Missed by the detector, among the first ${FIRST}: ${missedRanks.filter(([, k]) => near(k)).length} / ${missed.length}  ${missedRate.toFixed(2)}` +
+        `  (${missedRanks.map(([id, k]) => `${id} ${k || "-"}`).join(", ")})`,
+      `Ranking alone, every true pair among the first ${FIRST}: ${ranks.filter(([, k]) => near(k)).length} / ${truths.length}  ${rankingRate.toFixed(2)}` +
+        `  (first: ${ranks.filter(([, k]) => k === 1).length}; not near: ${ranks.filter(([, k]) => !near(k)).map(([id, k]) => `${id} ${k || "-"}`).join(", ") || "none"})`,
+      `Candidates in all: ${all}, for ${CASES.length * 2} pages`, "",
+    ].join("\n"));
+    expect(missedRate, "missed pairs among the first candidates").toBeGreaterThanOrEqual(CANDIDATE_BASELINE.missed);
+    expect(rankingRate, "true pairs among the first candidates").toBeGreaterThanOrEqual(CANDIDATE_BASELINE.ranking);
   });
 
   it("reports each finding between the case's own two pages, with its kind", () => {

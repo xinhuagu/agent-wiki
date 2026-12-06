@@ -36,7 +36,7 @@ To see these on real content first, run `agent-wiki init demo --demo` and follow
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `dispute`, `import`, `export`, `verify`, `worklist`, or `status`. `status` gives the state of the workspace in one answer: pages by what they rest on (as in the evidence report), raw files and how many are cited (as in `raw_coverage`), what is due by kind (as in the worklist), the last lint from the log, and the version; `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `dispute`, `dispute-candidates`, `import`, `export`, `verify`, `worklist`, or `status`. `status` gives the state of the workspace in one answer: pages by what they rest on (as in the evidence report), raw files and how many are cited (as in `raw_coverage`), what is due by kind (as in the worklist), the last lint from the log, and the version; `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -615,6 +615,46 @@ agent-wiki call wiki_admin '{"action":"dispute","page_a":"tool-t.md","page_b":"t
 It writes `dispute-<a>-vs-<b>-<hash>.md`, a `type: synthesis` page that quotes both passages and says who recorded it and why. Its frontmatter carries `disputes: [{page, excerpt}, {page, excerpt}]` and `dispute: {claim, recorded_by, recorded_at, note}`. From then on the pair is a contradiction like a detected one, with `kind: "recorded"`: lint reports it as an error, search lowers its envelope, the `reconcile` worklist lists it, export writes `x-agent-wiki-disputed-by`, and `reconcile` settles it with `claim` as the claim. A dispute page is not itself read for claims.
 
 Pass `withdraw: true` (with `page_a`, `page_b`, `by`, and `claim` if one was given) to withdraw a dispute recorded by mistake. The page stays, marked `dispute.withdrawn: {by, at, note}`; recording the dispute again reopens it.
+
+**Candidates.** To find what the detector misses, ask for pairs of passages that are likely to be about the same thing and judge them yourself:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute-candidates"}'
+agent-wiki call wiki_admin '{"action":"dispute-candidates","page":"tool-t.md","limit":5}'
+```
+
+A passage is a paragraph or a list item (headings, tables and code are not). Two passages are compared when their pages are related: they share a tag, one links to the other, or they share a name (a title or an alias). They are ranked by how much they overlap: the cosine of their words, each weighted by how rare it is among all passages; pairs below 0.25 are not proposed. Left out: pairs the detector reports, recorded disputes (open or withdrawn), settled pairs, identical passages, and pairs judged "no conflict". The server judges nothing.
+
+```json
+{
+  "candidates": [
+    {
+      "id": "b9e5b18806c1bd01",
+      "score": 0.816,
+      "page_a": "tool-t-limits.md",
+      "page_b": "tool-t.md",
+      "passage_a": "Tool T keeps its index in S3 and compacts it every night.",
+      "passage_b": "Tool T keeps its index in Postgres and compacts it every night.",
+      "section_a": "Storage",
+      "shared": ["keeps", "its", "index", "in", "and", "compacts", "it", "every"],
+      "related_by": "both tagged tool-t"
+    }
+  ],
+  "total": 1,
+  "judged_no_conflict": 0,
+  "how": "Read each pair. ..."
+}
+```
+
+Each pair carries both passages in full, up to `max_chars` (default 1000; a longer one is cut at a sentence, with `truncated: true`), the heading each is under, and the words they share, rarest first. `limit` caps the pairs (default 10, at most 50); `total` says how many there are; `page` keeps only the pairs with that page, its passage as `passage_a`.
+
+If a pair disagrees, record it with `dispute`, copying the sentences as `excerpt_a` and `excerpt_b`. If it does not, say so:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute-candidates","no_conflict":["b9e5b18806c1bd01"],"by":"my-agent/1.0","note":"Postgres before the 2.0 move, S3 after."}'
+```
+
+The verdict is kept in `.dispute-verdicts.json` in the workspace with the hash of both passages, and logged. The pair is not proposed again until one of the two passages changes; then it is a new pair, with a new id. An id that is not a current candidate (a passage changed since, or it was judged already) refuses the whole call, and nothing is recorded. The call returns the next candidates. On the labelled set (`src/__tests__/contradiction-set.test.ts`, every case in one wiki) the true pairs the detector misses are all among the first three candidates for their page; ranked alone, 32 of the 34 true pairs are.
 
 ### Corpus-level evidence report
 

@@ -164,12 +164,22 @@ export interface CodeAnalysisPlugin {
    */
   rebuildAggregatePages?(parsedDir: string): Array<{ path: string; content: string }>;
   /**
+   * Optional: ids of other plugins whose compiled graph this plugin's graph
+   * reads, for links between artifacts (a JCL step to the COBOL program it
+   * runs). Those graphs are built first and passed to buildKnowledgeGraph as
+   * `inputs.graphs[id]`; when one of them is rebuilt, this plugin's graph and
+   * pages are rebuilt after it. The plugin reads the other plugin's graph, never
+   * its parsed models.
+   */
+  graphInputs?: string[];
+  /**
    * Optional: build a cross-file knowledge graph from all previously parsed
    * models.  Returns a serialised graph (persisted as JSON artifact) and any
    * wiki pages derived from it (e.g. system-map, diagnostics).
-   * Called after each code_parse with the raw/parsed/<lang>/ directory path.
+   * Called after each code_parse with the raw/parsed/<lang>/ directory path,
+   * and with the graphs named in graphInputs that have been built.
    */
-  buildKnowledgeGraph?(parsedDir: string): {
+  buildKnowledgeGraph?(parsedDir: string, inputs?: { graphs: Record<string, unknown> }): {
     serialized: unknown;
     wikiPages: Array<{ path: string; content: string }>;
   } | null;
@@ -220,4 +230,39 @@ export function getPlugin(id: string): CodeAnalysisPlugin | null {
 
 export function listPlugins(): CodeAnalysisPlugin[] {
   return [...plugins.values()];
+}
+
+/**
+ * Plugins in the order their graphs are built: each after the plugins named in
+ * its graphInputs. A cycle (or an input that is not registered) is ignored.
+ */
+export function pluginsInGraphOrder(): CodeAnalysisPlugin[] {
+  const ordered: CodeAnalysisPlugin[] = [];
+  const state = new Map<string, "visiting" | "done">();
+  const visit = (plugin: CodeAnalysisPlugin): void => {
+    if (state.get(plugin.id)) return;
+    state.set(plugin.id, "visiting");
+    for (const input of plugin.graphInputs ?? []) {
+      const dependency = plugins.get(input);
+      if (dependency && !state.get(input)) visit(dependency);
+    }
+    state.set(plugin.id, "done");
+    ordered.push(plugin);
+  };
+  for (const plugin of plugins.values()) visit(plugin);
+  return ordered;
+}
+
+/** Plugins that read `id`'s graph, directly or through another plugin, in build order. */
+export function pluginsReadingGraph(id: string): CodeAnalysisPlugin[] {
+  const affected = new Set<string>([id]);
+  const out: CodeAnalysisPlugin[] = [];
+  for (const plugin of pluginsInGraphOrder()) {
+    if (plugin.id === id) continue;
+    if ((plugin.graphInputs ?? []).some((input) => affected.has(input))) {
+      affected.add(plugin.id);
+      out.push(plugin);
+    }
+  }
+  return out;
 }

@@ -306,6 +306,16 @@ export class KnowledgeGraphBuilder {
     for (const [id, node] of this.nodes) {
       if (!node.resolved) {
         const referencingEdges = this.edges.filter((e) => e.to === id);
+        if (node.metadata?.systemProgram === true) {
+          // An IBM utility (IEFBR14, SORT, IDCAMS, ...): there is no source to parse.
+          validationDiagnostics.push({
+            severity: "info",
+            message: `${id} is a system program; it has no source to parse.`,
+            sourceFile: referencingEdges[0]?.evidence.sourceFile,
+            line: referencingEdges[0]?.evidence.line,
+          });
+          continue;
+        }
         const referrers = referencingEdges.map((e) => e.from).join(", ");
         const firstRef = referencingEdges[0];
         validationDiagnostics.push({
@@ -399,6 +409,33 @@ export function displayLabel(canonicalId: string): string {
 
 import type { CobolCodeModel } from "./extractors.js";
 
+/** A file of a program, as the graph keeps it for linking JCL DD statements to it. */
+export interface ProgramFile {
+  /** FD name */
+  file: string;
+  /** SELECT ... ASSIGN TO target, as written */
+  assign: string;
+  /** DD name the file is bound to at run time */
+  ddname?: string;
+  /** OPEN modes the program uses the file with: INPUT, OUTPUT, I-O, EXTEND */
+  openModes: string[];
+  line: number;
+}
+
+function programFiles(model: CobolCodeModel): ProgramFile[] {
+  return (model.fileControl ?? []).map((entry) => {
+    const modes = new Set<string>();
+    for (const access of model.fileAccesses) {
+      if (access.operation === "OPEN" && access.mode && access.file.toUpperCase() === entry.file.toUpperCase()) {
+        modes.add(access.mode.toUpperCase());
+      }
+    }
+    const file: ProgramFile = { file: entry.file, assign: entry.assign, openModes: [...modes].sort(), line: entry.loc.line };
+    if (entry.ddname) file.ddname = entry.ddname;
+    return file;
+  });
+}
+
 /**
  * Populate a KnowledgeGraphBuilder from one or more COBOL code models.
  * This is the bridge between the COBOL-specific model and the universal graph.
@@ -424,6 +461,11 @@ export function populateGraphFromCobol(
         sectionCount: model.sections.length,
         paragraphCount: model.paragraphs.length,
         dataItemCount: model.dataItems.length,
+        // The page code_parse writes for this file, so other plugins can link to it.
+        wikiPage: isCpy
+          ? `cobol/copybooks/${model.sourceFile.replace(/\.(cpy|cbl|cob)$/i, "").toLowerCase()}.md`
+          : `cobol/programs/${(model.programId || "UNKNOWN").toLowerCase()}.md`,
+        ...(isCpy ? {} : { files: programFiles(model) }),
       },
     });
 
@@ -521,6 +563,55 @@ export interface SerializedGraph {
   nodes: Array<GraphNode & { id: string }>;
   edges: GraphEdge[];
   diagnostics: GraphDiagnostic[];
+}
+
+/**
+ * One graph from the graphs several plugins built (COBOL and JCL): nodes with
+ * the same id become one (resolved if any is, metadata combined), and edges and
+ * diagnostics found in more than one graph are kept once. A JCL step that runs
+ * program:PAYROLL and the COBOL CALL to program:PAYROLL then meet, so impact
+ * goes from a copybook through programs to the steps and jobs that run them.
+ */
+export function mergeGraphs(graphs: SerializedGraph[]): KnowledgeGraph {
+  const nodes = new Map<string, GraphNode>();
+  const edges: GraphEdge[] = [];
+  const diagnostics: GraphDiagnostic[] = [];
+  const edgeKeys = new Set<string>();
+  const diagnosticKeys = new Set<string>();
+  for (const graph of graphs) {
+    for (const node of graph.nodes ?? []) {
+      const existing = nodes.get(node.id);
+      if (!existing) {
+        nodes.set(node.id, { ...node, resolved: node.resolved ?? false, ...(node.metadata ? { metadata: { ...node.metadata } } : {}) });
+        continue;
+      }
+      if (node.metadata) existing.metadata = { ...existing.metadata, ...node.metadata };
+      if (node.resolved && !existing.resolved) {
+        existing.resolved = true;
+        if (node.sourceFile) existing.sourceFile = node.sourceFile;
+      } else if (node.sourceFile && !existing.sourceFile) {
+        existing.sourceFile = node.sourceFile;
+      }
+    }
+    for (const edge of graph.edges ?? []) {
+      const key = [edge.from, edge.to, edge.kind, edge.evidence.sourceFile, edge.evidence.line, edge.evidence.reason ?? ""].join("\u0000");
+      if (edgeKeys.has(key)) continue;
+      edgeKeys.add(key);
+      edges.push(edge);
+    }
+    for (const diag of graph.diagnostics ?? []) {
+      const key = [diag.severity, diag.message, diag.sourceFile ?? "", diag.line ?? ""].join("\u0000");
+      if (diagnosticKeys.has(key)) continue;
+      diagnosticKeys.add(key);
+      diagnostics.push(diag);
+    }
+  }
+  // A placeholder that another graph resolved is no longer unresolved.
+  const stale = (diag: GraphDiagnostic): boolean => {
+    const m = diag.message.match(/^Unresolved \w+ "([^"]+)"/);
+    return Boolean(m && nodes.get(m[1]!)?.resolved);
+  };
+  return { nodes, edges, diagnostics: diagnostics.filter((d) => !stale(d)) };
 }
 
 export function serializeGraph(graph: KnowledgeGraph): SerializedGraph {

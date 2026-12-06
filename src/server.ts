@@ -37,9 +37,10 @@ import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } fro
 import matter from "gray-matter";
 import { VERSION } from "./version.js";
 import { RequestQueue } from "./queue.js";
-import { registerPlugin, getPlugin, getPluginForFile, listPlugins, summarizeModel } from "./code-analysis.js";
+import { registerPlugin, getPlugin, getPluginForFile, listPlugins, pluginsInGraphOrder, pluginsReadingGraph, summarizeModel, type CodeAnalysisPlugin } from "./code-analysis.js";
 import { cobolPlugin } from "./cobol/plugin.js";
-import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf } from "./cobol/graph.js";
+import { jclPlugin } from "./jcl/plugin.js";
+import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf, mergeGraphs } from "./cobol/graph.js";
 import type { CodeProcedure, CodeRelation, NormalizedCodeModel } from "./code-analysis.js";
 import type { SerializedFieldLineage, SerializedInferredFieldLineageEntry } from "./cobol/field-lineage.js";
 import type { SerializedCallBoundLineageEntry } from "./cobol/call-boundary-lineage.js";
@@ -55,6 +56,7 @@ const MAX_LINT_CONTRADICTIONS_LISTED = 50;
 
 // Register built-in plugins
 registerPlugin(cobolPlugin);
+registerPlugin(jclPlugin);
 
 export function createServer(wikiPath?: string, workspace?: string): Server {
   const wiki = new Wiki(wikiPath, workspace);
@@ -862,7 +864,7 @@ export function toolDefinitions(): ToolDefinition[] {
       {
         name: "code_parse",
         description:
-          "Parse a source file from raw/ into structured code knowledge (AST, normalized model, summary). Currently supports COBOL (.cbl, .cob, .cpy). Persists artifacts under raw/parsed/cobol/. Optionally traces all references to a variable.",
+          "Parse a source file from raw/ into structured code knowledge (AST, normalized model, summary). Supports COBOL (.cbl, .cob, .cpy) and JCL (.jcl, .proc, .prc). Persists artifacts under raw/parsed/<language>/ and writes wiki pages (COBOL programs and copybooks; JCL jobs, PROCs and the batch flow). Optionally traces all references to a variable.",
         inputSchema: {
           type: "object" as const,
           properties: {
@@ -917,7 +919,7 @@ export function toolDefinitions(): ToolDefinition[] {
             },
             language: {
               type: "string",
-              description: "[impact/field_lineage] Compiled language artifact set to read (default: 'cobol')",
+              description: "[impact/field_lineage] Compiled language artifact set to read: 'cobol' or 'jcl'. Impact without it reads every parsed language's graph together, so a program's impact reaches the JCL steps and jobs that run it; field_lineage defaults to 'cobol'",
             },
             procedure: {
               type: "string",
@@ -1671,25 +1673,62 @@ function codeQueryConsumesCompiledArtifacts(args: Record<string, unknown>): bool
   return queryType === "impact" || queryType === "field_lineage";
 }
 
-async function loadCompiledGraph(wiki: Wiki, language: string): Promise<KnowledgeGraph> {
-  const plugin = getPlugin(language);
-  if (!plugin) {
-    const available = listPlugins().map((p) => p.id).join(", ");
-    throw new Error(`Unknown code-analysis plugin: ${language}. Available plugins: ${available}`);
+/**
+ * The code graph for impact queries. With a language, that plugin's graph;
+ * without one, every plugin's graph merged into one, so impact crosses from
+ * COBOL programs to the JCL steps and jobs that run them.
+ */
+async function loadCompiledGraph(wiki: Wiki, language?: string): Promise<KnowledgeGraph> {
+  if (language) {
+    const plugin = getPlugin(language);
+    if (!plugin) {
+      const available = listPlugins().map((p) => p.id).join(", ");
+      throw new Error(`Unknown code-analysis plugin: ${language}. Available plugins: ${available}`);
+    }
+    const graph = await readCompiledGraph(wiki, plugin);
+    if (!graph) {
+      throw new Error(
+        `No code graph for ${plugin.id.toUpperCase()} yet: no ${plugin.id.toUpperCase()} file has been parsed. Run code_parse on one or more ${plugin.id.toUpperCase()} files first.`
+      );
+    }
+    return deserializeGraph(graph);
   }
+  const graphs: SerializedGraph[] = [];
+  for (const plugin of pluginsInGraphOrder()) {
+    if (!plugin.buildKnowledgeGraph) continue;
+    const graph = await readCompiledGraph(wiki, plugin);
+    if (graph) graphs.push(graph);
+  }
+  if (graphs.length === 0) {
+    const languages = listPlugins().filter((p) => p.buildKnowledgeGraph).flatMap((p) => p.languages).join(" or ");
+    throw new Error(`No code graph yet: no source file has been parsed. Run code_parse on ${languages} files first.`);
+  }
+  return graphs.length === 1 ? deserializeGraph(graphs[0]!) : mergeGraphs(graphs);
+}
+
+async function readCompiledGraph(wiki: Wiki, plugin: CodeAnalysisPlugin): Promise<SerializedGraph | null> {
   const rawResult = await wiki.rawRead(`parsed/${plugin.id}/knowledge-graph.json`);
-  if (!rawResult || rawResult.content === null) {
-    throw new Error(
-      `No code graph for ${plugin.id.toUpperCase()} yet: no ${plugin.id.toUpperCase()} file has been parsed. Run code_parse on one or more ${plugin.id.toUpperCase()} files first.`
-    );
-  }
-  let parsed: SerializedGraph;
+  if (!rawResult || rawResult.content === null) return null;
   try {
-    parsed = JSON.parse(rawResult.content) as SerializedGraph;
+    return JSON.parse(rawResult.content) as SerializedGraph;
   } catch (err) {
     throw new Error(`The code graph built for ${plugin.id.toUpperCase()} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on the files again to rebuild it.`);
   }
-  return deserializeGraph(parsed);
+}
+
+/** The compiled graphs a plugin's graph reads (its graphInputs), as they are on disk now. */
+function graphInputsFor(wiki: Wiki, plugin: CodeAnalysisPlugin): { graphs: Record<string, unknown> } {
+  const graphs: Record<string, unknown> = {};
+  for (const id of plugin.graphInputs ?? []) {
+    const file = join(wiki.config.rawDir, "parsed", id, "knowledge-graph.json");
+    if (!existsSync(file)) continue;
+    try {
+      graphs[id] = JSON.parse(readFileSync(file, "utf-8"));
+    } catch {
+      // Left out: the input's next rebuild writes it again and rebuilds this graph.
+    }
+  }
+  return { graphs };
 }
 
 function removeParsedArtifactIfExists(wiki: Wiki, relativePath: string): void {
@@ -1745,11 +1784,11 @@ function applyDerivedArtifacts(
  */
 function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
   const paths = new Set<string>();
-  for (const plugin of listPlugins()) {
+  for (const plugin of pluginsInGraphOrder()) {
     const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
     try {
       for (const page of plugin.rebuildAggregatePages?.(parsedDir) ?? []) paths.add(page.path);
-      for (const page of plugin.buildKnowledgeGraph?.(parsedDir)?.wikiPages ?? []) paths.add(page.path);
+      for (const page of plugin.buildKnowledgeGraph?.(parsedDir, graphInputsFor(wiki, plugin))?.wikiPages ?? []) paths.add(page.path);
       const derived = plugin.buildDerivedArtifacts?.(parsedDir, { config: wiki.config });
       for (const page of derived?.wikiPages ?? []) paths.add(page.path);
       for (const stale of derived?.staleWikiPages ?? []) paths.add(stale);
@@ -1758,32 +1797,69 @@ function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
   return paths;
 }
 
+/**
+ * Rebuild a plugin's aggregate pages, knowledge graph and derived artifacts from
+ * everything parsed for it. With graphOnly, just the graph and its pages (what a
+ * change in an input graph can change). Returns the wiki pages written.
+ */
+function rebuildPluginGraph(wiki: Wiki, plugin: CodeAnalysisPlugin, opts: { graphOnly?: boolean } = {}): string[] {
+  const written: string[] = [];
+  // A graph rebuilt because an input changed rewrites only the pages that came out different:
+  // parsing one COBOL program must not rewrite (and log) every JCL job page.
+  const write = (path: string, content: string): void => {
+    if (opts.graphOnly && generatedPageUnchanged(wiki, path, content)) return;
+    wiki.write(path, content);
+    written.push(path);
+  };
+  const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
+  if (plugin.rebuildAggregatePages && !opts.graphOnly) {
+    for (const page of plugin.rebuildAggregatePages(parsedDir)) {
+      wiki.write(page.path, page.content);
+      written.push(page.path);
+    }
+  }
+  if (plugin.buildKnowledgeGraph) {
+    const graphResult = plugin.buildKnowledgeGraph(parsedDir, graphInputsFor(wiki, plugin));
+    if (graphResult) {
+      wiki.rawAddParsedArtifact(
+        `parsed/${plugin.id}/knowledge-graph.json`,
+        JSON.stringify(graphResult.serialized, null, 2),
+      );
+      for (const page of graphResult.wikiPages) write(page.path, page.content);
+    }
+  }
+  if (plugin.buildDerivedArtifacts && !opts.graphOnly) {
+    const derived = plugin.buildDerivedArtifacts(parsedDir, { config: wiki.config });
+    if (derived) {
+      applyDerivedArtifacts(wiki, plugin.id, derived);
+      written.push(...derived.wikiPages.map((page) => page.path));
+    }
+  }
+  return written;
+}
+
+/** True when the page exists with this body and these sources, word for word. */
+function generatedPageUnchanged(wiki: Wiki, path: string, content: string): boolean {
+  const existing = wiki.read(path);
+  if (!existing) return false;
+  const next = matter(content);
+  const sources = (value: unknown): string => (Array.isArray(value) ? value.map(String).sort().join("\n") : "");
+  return existing.content.trim() === next.content.trim() && sources(existing.frontmatter.sources) === sources(next.data.sources);
+}
+
+/** After plugin `id`'s graph changed: rebuild the graphs that read it, if anything is parsed for them. */
+function rebuildGraphsReading(wiki: Wiki, id: string): string[] {
+  const written: string[] = [];
+  for (const plugin of pluginsReadingGraph(id)) {
+    if (!existsSync(join(wiki.config.rawDir, "parsed", plugin.id))) continue;
+    written.push(...rebuildPluginGraph(wiki, plugin, { graphOnly: true }));
+  }
+  return written;
+}
+
 function rebuildDeferredGraphs(wiki: Wiki): void {
-  for (const plugin of listPlugins()) {
-    const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
-    if (plugin.rebuildAggregatePages) {
-      for (const page of plugin.rebuildAggregatePages(parsedDir)) {
-        wiki.write(page.path, page.content);
-      }
-    }
-    if (plugin.buildKnowledgeGraph) {
-      const graphResult = plugin.buildKnowledgeGraph(parsedDir);
-      if (graphResult) {
-        wiki.rawAddParsedArtifact(
-          `parsed/${plugin.id}/knowledge-graph.json`,
-          JSON.stringify(graphResult.serialized, null, 2),
-        );
-        for (const page of graphResult.wikiPages) {
-          wiki.write(page.path, page.content);
-        }
-      }
-    }
-    if (plugin.buildDerivedArtifacts) {
-      const derived = plugin.buildDerivedArtifacts(parsedDir, { config: wiki.config });
-      if (derived) {
-        applyDerivedArtifacts(wiki, plugin.id, derived);
-      }
-    }
+  for (const plugin of pluginsInGraphOrder()) {
+    rebuildPluginGraph(wiki, plugin);
   }
 }
 
@@ -3447,7 +3523,7 @@ export async function handleTool(
       let graphSummary: Record<string, unknown> | undefined;
       if (plugin.buildKnowledgeGraph && !opts?.skipGraphRebuild) {
         const parsedDir = join(wiki.config.rawDir, "parsed", lang);
-        const graphResult = plugin.buildKnowledgeGraph(parsedDir);
+        const graphResult = plugin.buildKnowledgeGraph(parsedDir, graphInputsFor(wiki, plugin));
         if (graphResult) {
           wiki.rawAddParsedArtifact(
             `parsed/${lang}/knowledge-graph.json`,
@@ -3468,6 +3544,10 @@ export async function handleTool(
             edges: ser.edges?.length ?? 0,
             diagnostics: ser.diagnostics?.length ?? 0,
           };
+        }
+        // Graphs that read this one (JCL reads COBOL) are rebuilt with it.
+        for (const page of rebuildGraphsReading(wiki, lang)) {
+          if (!writtenPages.includes(page)) writtenPages.push(page);
         }
       }
       if (plugin.buildDerivedArtifacts && !opts?.skipGraphRebuild) {
@@ -3499,7 +3579,8 @@ export async function handleTool(
           relations: normalized.relations.length,
         },
         artifacts,
-        wikiPages: writtenPages,
+        // A page the file's own pass wrote can be written again by the graph (a JCL job page): list it once.
+        wikiPages: [...new Set(writtenPages)],
         evidence,
       };
       if (variableTrace) {
@@ -3549,7 +3630,8 @@ export async function handleTool(
     }
 
     case "code_impact": {
-      const language = ((args.language as string | undefined) ?? "cobol").trim().toLowerCase();
+      // No language: every parsed language's graph, merged (COBOL programs → JCL steps and jobs).
+      const language = (args.language as string | undefined)?.trim().toLowerCase() || undefined;
       const requestedNode = args.node_id as string;
       if (!requestedNode) throw new Error("code_impact requires 'node_id'");
       const kind = normalizeImpactKind(args.kind as string | undefined);

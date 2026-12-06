@@ -249,7 +249,9 @@ program
     // Register code-analysis plugins (needed for code_parse / code_trace_variable)
     const { registerPlugin } = await import("./code-analysis.js");
     const { cobolPlugin } = await import("./cobol/plugin.js");
+    const { jclPlugin } = await import("./jcl/plugin.js");
     registerPlugin(cobolPlugin);
+    registerPlugin(jclPlugin);
 
     const wiki = new Wiki(opts.wikiPath, opts.workspace);
     const args: Record<string, unknown> = json ? JSON.parse(json) : {};

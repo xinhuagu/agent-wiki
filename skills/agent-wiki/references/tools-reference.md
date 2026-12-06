@@ -378,7 +378,9 @@ Parse source file into structured knowledge.
 }
 ```
 
-Supported: COBOL (.cbl, .cob, .cpy)
+Supported: COBOL (.cbl, .cob, .cpy) and JCL (.jcl, .proc, .prc)
+
+JCL: parse the jobs, the cataloged PROCs and the INCLUDE members; each job is read with all of them (symbols substituted, PROCs expanded, overrides applied). Pages: `jcl/jobs/<job>.md`, `jcl/procs/<proc>.md`, `jcl/batch-flow.md`. Parse the COBOL programs as well: job pages then link the programs, and a step's DD names are matched to the program's `SELECT ... ASSIGN TO`. Either order works; parsing one rebuilds what reads it.
 
 Outputs:
 - `raw/parsed/<lang>/<stem>.ast.json` — Language-specific AST
@@ -403,7 +405,7 @@ Query parsed code knowledge.
   "node_id":       "[impact] string — (required) Canonical node ID or logical name (e.g. 'copybook:DATE-UTILS')",
   "kind":          "[impact] string — Node kind: program | copybook | dataset | job | step",
   "max_depth":     "[impact/dataflow_edges] number — Max traversal depth (default: 10)",
-  "language":      "[impact/field_lineage] string — Language plugin to use (default: 'cobol')",
+  "language":      "[impact/field_lineage] string — cobol | jcl. Impact without it reads every parsed language together; field_lineage defaults to 'cobol'",
 
   "procedure":     "[procedure_flow] string — Optional procedure/section/paragraph name to focus traversal from",
   "procedure_kind":"[procedure_flow] string — Optional kind filter: section | paragraph",
@@ -423,7 +425,7 @@ Query parsed code knowledge.
 **query_type: trace_variable** — Traces all references to a variable in a parsed source file.
 Returns: `{ variable, file, references: [...] }`
 
-**query_type: impact** — Queries the compiled knowledge graph for downstream impact. Requires compiled knowledge-graph artifact (run `code_parse` on COBOL files first).
+**query_type: impact** — Queries the compiled knowledge graph for downstream impact. Requires a compiled knowledge-graph artifact (run `code_parse` on COBOL or JCL files first). Without `language`, COBOL and JCL are read together: `copybook:X` → programs → steps (`step:JOB.STEP`, or `step:JOB.STEP.PROCSTEP` inside a PROC) → jobs (`job:JOB`); `dataset:PROD.MASTER` → the steps whose DD names it, their jobs, and the programs whose file is assigned to that DD. A temporary dataset is `dataset:&&NAME@JOB`.
 Returns: `{ query, source, summary, impactedByDepth: [...], diagnostics }`
 
 **query_type: procedure_flow** — Returns section/paragraph PERFORM flow for one source file.

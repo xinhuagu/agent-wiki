@@ -264,13 +264,40 @@ This is important both for trust and for agent behavior.
 - Support variable tracing and intra-program dataflow edges (MOVE/COMPUTE/EXEC SQL host vars/CALL USING)
 - Persist parse and model artifacts to `raw/parsed/cobol/`, with load-time schema migration for older artifacts
 
-### Phase 2: Batch/runtime compiler — **not started**
+### Phase 2: Batch/runtime compiler — **delivered**
 
 - Parse JCL jobs and steps
 - Map job step -> invoked program
 - Extract datasets and file references
 - Generate batch-flow wiki pages
 - Build job/program/file relationship graph
+
+Plan (as written before the work; what was built follows it):
+
+- A `jcl` plugin with its own parser, for `.jcl`, `.proc` and `.prc` files. It reads JOB, EXEC `PGM=` and `PROC=`, DD (DSN, DISP, `&&` temporary datasets, relative GDG generations, DUMMY, SYSOUT, in-stream `*` and DATA, backward references `*.STEP.DD`, concatenations), continuation lines, comments, in-stream and cataloged PROC/PEND, INCLUDE, SET and symbolic parameters, JCLLIB, IF/THEN/ELSE/ENDIF and COND. What it does not understand becomes a diagnostic, never a silent skip.
+- Model in `raw/parsed/jcl/<file>.model.json`: jobs, their steps in order, each step's DD statements; procs; includes.
+- Graph: Job →`EXECUTES`→ Step →`EXECUTES`→ Program, and Step →`READS_WRITES`→ Dataset, with the use taken from DISP (NEW creates, MOD extends, OLD exclusive, SHR reads). A step that calls a PROC is expanded with the PROC's symbolic parameters and the step's DD overrides; each expanded step keeps the PROC's name. Temporary datasets belong to their job.
+- Cross-artifact links at the graph layer: the jcl plugin reads the cobol plugin's compiled graph, not its models. From it come which programs are parsed (and their pages) and each program's FILE-CONTROL (`SELECT f ASSIGN TO dd`), which the COBOL parser now extracts. When a step runs program P with DD `dd`, and P assigns a file to `dd`, the graph gets P →`READS_WRITES`→ that dataset, with evidence from both files. A plugin names the graphs it reads; when one of them is rebuilt, so is the plugin's.
+- `code_query impact` without `language` merges every plugin's graph: a changed copybook reaches the programs that copy it, the steps that run them and their jobs; a dataset reaches the steps, jobs and programs that use it. `language: cobol` or `jcl` keeps to one graph.
+- Pages: `jcl/jobs/<job>.md` (steps in order, the program each runs, DD statements, datasets and how each is used, conditions, PROC expansion), `jcl/procs/<proc>.md`, and `jcl/batch-flow.md` (every job, and the datasets one job writes and another reads, with a Mermaid diagram).
+- Not in this phase: utility control cards (SORT, IDCAMS SYSIN), JES2/JES3 control statements, field lineage through datasets.
+
+As built (`src/jcl/`):
+
+- `parser.ts` reads statements as above. Columns 72-80 are dropped; a line over 80 columns gets one warning. Data with no DD in front of it is read as `//SYSIN DD *`, as the system does.
+- `model.ts` interprets a job's statements in order. Symbol values: SET, then the PROC's defaults, then the EXEC statement's assignments, the later winning. An override DD with no step qualifier goes to the step the last qualified DD named, or to the first step (z/OS MVS JCL Reference). An override's SYSOUT drops the PROC's DSN and DISP, and a DSN drops SYSOUT and DUMMY. `PARM.PSTEP=` goes to that step, `PARM=` to the first step, other parameters to all. Nesting stops at 15 levels, and a PROC that calls itself is reported, not expanded.
+- Beyond the plan: the program a TSO batch step starts (`RUN PROGRAM(X)` in SYSTSIN of IKJEFT01) and the one an IMS region runs (`PARM` of DFSRRC00) are steps' programs, which is how most DB2 and IMS batch programs run. IBM utilities (IEFBR14, SORT, IDCAMS, ...) are marked `systemProgram`; their diagnostic is info, not "unresolved".
+- Graph: Job →`EXECUTES`→ Step as well as Step →`EXECUTES`→ Program, so impact reaches jobs. Steps are `step:JOB.STEP`, or `step:JOB.STEP.PROCSTEP` inside a PROC. Temporary datasets are `dataset:&&NAME@JOB`. A GDG is one node, with the generation on the edge. STEPLIB, JOBLIB and dump DDs are not data, so they get no edge.
+- COBOL: the parser reads FILE-CONTROL (`SELECT f ASSIGN TO target`). The DD name is the target itself, or the name after `S-` or `AS-` in `UT-S-NAME`; a literal path names none. The COBOL graph's program nodes carry `wikiPage` and `files` (FD, target, DD name, OPEN modes). A step that runs a program without a DD for a file the program opens gets an info diagnostic, shown on the job page.
+- Server:
+  - `CodeAnalysisPlugin.graphInputs` and `buildKnowledgeGraph(parsedDir, { graphs })`: graphs are built in input order, and a COBOL parse rebuilds the JCL graph, rewriting only the pages that changed.
+  - `code_query` `impact` without `language` merges the graphs (`mergeGraphs`).
+  - With no graph at all, the error now says "No code graph yet" for any language. `language: cobol` keeps the old message.
+- Pages:
+  - The job page has steps (program, PROC, when the step runs), every dataset with DISP and use, DD tables with what the job overrode or added, in-stream data (first 40 lines), PROCs, INCLUDE members, and the diagnostics that name the job.
+  - The PROC page has parameters and defaults, steps with the default datasets, and the jobs that call it.
+  - `jcl/batch-flow.md` has every job, the datasets one job writes and another reads (with a Mermaid diagram up to 80 edges), and every dataset with its writers and readers. A DISP of OLD counts as a write or a read only when the program's OPEN modes say which.
+- Tests: `src/jcl/__tests__/` covers parser, interpreter and end-to-end cases, and checks that the graph and pages come out the same whether COBOL or JCL is parsed first, and in a `batch`.
 
 ### Phase 3: Data usage and lineage — **delivered for COBOL side**
 
@@ -280,7 +307,7 @@ This is important both for trust and for agent behavior.
   - `CALL ... USING` boundary flow (caller WORKING-STORAGE ↔ callee LINKAGE positional matching with structural evidence)
   - cross-program flow via shared DB2 tables (writer/reader pairs with host-variable evidence)
 - Surface deterministic vs inferred vs high-confidence evidence per entry
-- Cross-file lineage relying on JCL-mediated dataflow remains pending Phase 2
+- Dataset-level flow through JCL is in the graph (Phase 2): which programs and steps write and read a dataset. Field lineage through datasets remains deferred (see Roadmap)
 
 ### Phase 4: Impact analysis surface — **delivered**
 
@@ -288,7 +315,7 @@ This is important both for trust and for agent behavior.
 - Query affected callers for a changed program (`code_query` `impact`, `kind: program`)
 - Query likely downstream artifacts for a changed field via `code_query` `field_lineage`
 - Return evidence chains, depth grouping, and unresolved/lower-confidence markers
-- Job-level impact (changed program → affected jobs) remains pending Phase 2
+- Job-level impact: a changed copybook, program or dataset reaches the JCL steps and jobs (`code_query` `impact` without `language`)
 
 ## Non-Functional Requirements
 
@@ -408,13 +435,13 @@ Adoption metrics:
   - cross-program flow at `CALL ... USING` boundaries (deterministic + name-suffix-tiered high)
   - cross-program flow via shared DB2 tables (writer/reader pairs with host variables)
 - Schema migration on artifact load so older parsed `.model.json` files keep working without re-parse
+- JCL plugin: jobs, steps, DD statements, symbols, in-stream and cataloged PROCs with overrides, INCLUDE, IF/ELSE and COND, TSO and IMS program starts
+- Job step → program and DD → program file links at the graph layer; impact from copybooks, programs and datasets up to jobs
+- Job, PROC and batch-flow wiki pages
 
 ### In flight / near term
 
-- JCL parsing (job, step, dataset, proc include)
-- Job step → program linking via the graph layer
-- Batch flow wiki pages
-- Evaluation fixtures and accuracy metrics on a real-corpus benchmark
+- Evaluation fixtures and accuracy metrics on a real-corpus benchmark (COBOL and JCL)
 
 ### Deferred (with rationale)
 
@@ -462,6 +489,8 @@ Edges:
 | `COPIES`       | Program → Copybook| COPY statement      |
 | `EXECUTES`     | Step → Program    | EXEC PGM=           |
 | `READS/WRITES` | Step → Dataset    | DD statement (DISP) |
+
+As built, `EXECUTES` also runs Job → Step, and `READS_WRITES` also runs Program → Dataset where a step binds the DD the program's `SELECT ... ASSIGN TO` names.
 
 Field-level lineage (column → column) is deferred to Phase 3.
 

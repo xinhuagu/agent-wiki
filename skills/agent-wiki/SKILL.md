@@ -4,7 +4,7 @@ version: "${VERSION}"
 description: >
   Manage a structured knowledge base with immutable raw sources and a mutable wiki layer.
   Use this skill whenever the user mentions knowledge base, wiki, raw documents, importing
-  documents (Confluence, Jira, URLs, files), searching knowledge, code parsing (COBOL),
+  documents (Confluence, Jira, URLs, files), searching knowledge, code parsing (COBOL, JCL),
   or asks to add/read/write/search/lint knowledge. Also trigger when the user says
   "agent-wiki", "wiki", "knowledge base", "raw sources", "import from confluence",
   "import from jira", "parse COBOL", "trace variable", or any variation. Even if the user
@@ -141,7 +141,7 @@ agent-wiki call wiki_admin '{"action":"dispute-candidates","limit":5}'
 agent-wiki call wiki_admin '{"action":"dispute-candidates","no_conflict":["<id>"],"by":"my-agent/1.0"}'
 ```
 
-### 4. Parse COBOL source code
+### 4. Parse COBOL and JCL source code
 
 ```bash
 # First add the source file
@@ -156,6 +156,12 @@ agent-wiki call code_query '{"query_type":"trace_variable","path":"PAYROLL.cbl",
 agent-wiki call code_query '{"query_type":"impact","node_id":"copybook:DATE-UTILS"}'
 agent-wiki call code_query '{"query_type":"procedure_flow","path":"PAYROLL.cbl"}'
 agent-wiki call code_query '{"query_type":"field_lineage","field_name":"CUSTOMER-ID"}'
+
+# JCL: jobs, PROCs and INCLUDE members. With the COBOL programs parsed too,
+# impact runs from a copybook or dataset up to the jobs.
+agent-wiki call code_parse '{"path":"PAYJOB01.jcl"}'
+agent-wiki call code_parse '{"path":"PAYRPT.proc"}'
+agent-wiki call code_query '{"query_type":"impact","node_id":"dataset:PROD.PAYROLL.MASTER"}'
 ```
 
 ## Writing Wiki Pages with Long Content
@@ -182,7 +188,7 @@ ENDJSON
 
 ## Important Notes
 
-- **COBOL auto-parse**: When adding ANY COBOL file (.cbl, .cob, .cpy) via `raw_add`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add a COBOL file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages.
+- **COBOL and JCL auto-parse**: When adding ANY COBOL file (.cbl, .cob, .cpy) or JCL file (.jcl, .proc, .prc) via `raw_add`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add such a file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages. For many files, put the `code_parse` calls in one `batch`: the graphs are then built once, at the end.
 - **Raw files are immutable** — once added, they cannot be modified. Use `raw_versions` + `auto_version` for updates.
 - **Wiki pages are mutable** — they represent compiled knowledge that improves over time.
 - **Auto-classification**: `wiki_write` automatically infers `type` and `tags` if missing from frontmatter.

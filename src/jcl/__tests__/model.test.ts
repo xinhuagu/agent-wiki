@@ -1,0 +1,305 @@
+import { describe, expect, it } from "vitest";
+import { parseJcl } from "../parser.js";
+import { buildFileModel, buildLibrary, interpretJobs, interpretProc, parseDataset, parseDisp, dispUse, substituteSymbols } from "../model.js";
+import type { JclDiagnostic, JclJob } from "../types.js";
+
+function jobsOf(files: Record<string, string>, jobFile: string): { jobs: JclJob[]; diagnostics: JclDiagnostic[] } {
+  const asts = Object.entries(files).map(([name, text]) => parseJcl(text, name));
+  const { library } = buildLibrary(asts);
+  const diagnostics: JclDiagnostic[] = [];
+  const ast = asts.find((a) => a.sourceFile === jobFile)!;
+  return { jobs: interpretJobs(jobFile, ast.statements, library, diagnostics).jobs, diagnostics };
+}
+
+const lines = (...l: string[]): string => l.join("\n");
+
+describe("symbols", () => {
+  it("substitutes &NAME and &NAME., keeps &&TEMP, and reports what has no value", () => {
+    const unresolved = new Set<string>();
+    expect(substituteSymbols("DSN=&HLQ..DATA.&ENV,X=&&TEMP,Y=&MISSING", { HLQ: "PROD", ENV: "T" }, unresolved)).toBe(
+      "DSN=PROD.DATA.T,X=&&TEMP,Y=&MISSING",
+    );
+    expect([...unresolved]).toEqual(["MISSING"]);
+  });
+
+  it("applies SET values to the statements after them", () => {
+    const { jobs } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB",
+          "//  SET HLQ=TEST",
+          "//S1 EXEC PGM=A",
+          "//IN DD DSN=&HLQ..IN,DISP=SHR",
+          "//  SET HLQ=PROD",
+          "//S2 EXEC PGM=B",
+          "//IN DD DSN=&HLQ..IN,DISP=SHR",
+        ),
+      },
+      "J.jcl",
+    );
+    expect(jobs[0]!.steps.map((s) => s.dds[0]!.dataset!.dsn)).toEqual(["TEST.IN", "PROD.IN"]);
+  });
+});
+
+describe("datasets and DISP", () => {
+  it("reads members, generations, temporary and UNIX files", () => {
+    expect(parseDataset("PROD.SALES(+1)")).toEqual({ dsn: "PROD.SALES", generation: "+1" });
+    expect(parseDataset("PROD.SALES(0)")).toEqual({ dsn: "PROD.SALES", generation: "0" });
+    expect(parseDataset("PROD.SALES(-1)")).toEqual({ dsn: "PROD.SALES", generation: "-1" });
+    expect(parseDataset("prod.src(member)")).toEqual({ dsn: "PROD.SRC", member: "MEMBER" });
+    expect(parseDataset("&&WORK")).toEqual({ dsn: "&&WORK", temporary: true });
+    expect(parseDataset("'/u/app/In.txt'", true)).toEqual({ dsn: "/u/app/In.txt", path: true });
+  });
+
+  it("takes the use from DISP, NEW when it is left out", () => {
+    expect(dispUse(parseDisp("SHR"))).toBe("reads");
+    expect(dispUse(parseDisp("(NEW,CATLG,DELETE)"))).toBe("creates");
+    expect(dispUse(parseDisp("MOD"))).toBe("extends");
+    expect(dispUse(parseDisp("(OLD,DELETE)"))).toBe("exclusive");
+    expect(parseDisp(undefined)).toEqual({ status: "NEW", defaulted: true });
+    expect(parseDisp("(,PASS)")).toEqual({ status: "NEW", normal: "PASS", defaulted: true });
+  });
+});
+
+describe("jobs", () => {
+  it("reads steps, DDs, concatenations, SYSOUT, DUMMY, in-stream data and conditions", () => {
+    const { jobs, diagnostics } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB (A),'NAME',CLASS=A",
+          "//S1 EXEC PGM=ONE,PARM='X'",
+          "//LIB DD DSN=A.LIB,DISP=SHR",
+          "//   DD DSN=B.LIB,DISP=SHR",
+          "//OUT DD SYSOUT=*",
+          "//NUL DD DUMMY",
+          "//IN DD *",
+          "DATA",
+          "/*",
+          "// IF (S1.RC = 0) THEN",
+          "//S2 EXEC PGM=TWO",
+          "// ELSE",
+          "//S3 EXEC PGM=THREE",
+          "// ENDIF",
+          "//S4 EXEC PGM=FOUR,COND=(4,LT)",
+        ),
+      },
+      "J.jcl",
+    );
+    expect(diagnostics).toEqual([]);
+    const job = jobs[0]!;
+    expect(job).toMatchObject({ name: "J", accounting: "(A)", programmer: "NAME", params: { CLASS: "A" } });
+    const [s1, s2, s3, s4] = job.steps;
+    expect(s1!.params).toEqual({ PARM: "'X'" });
+    expect(s1!.dds.map((d) => d.name)).toEqual(["LIB", "OUT", "NUL", "IN"]);
+    expect(s1!.dds[0]!.concatenated!.map((c) => c.dataset!.dsn)).toEqual(["B.LIB"]);
+    expect(s1!.dds[1]!.sysout).toBe("*");
+    expect(s1!.dds[2]!.dummy).toBe(true);
+    expect(s1!.dds[3]!.instream).toEqual({ lines: ["DATA"], total: 1 });
+    expect(s2!.conditions).toEqual(["IF (S1.RC = 0)"]);
+    expect(s3!.conditions).toEqual(["ELSE of IF (S1.RC = 0)"]);
+    expect(s4!.conditions).toBeUndefined();
+    expect(s4!.params.COND).toBe("(4,LT)");
+  });
+
+  it("resolves backward references to the dataset of an earlier DD", () => {
+    const { jobs } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB",
+          "//S1 EXEC PGM=A",
+          "//OUT DD DSN=&&TEMP,DISP=(NEW,PASS)",
+          "//S2 EXEC PGM=B",
+          "//IN DD DSN=*.S1.OUT,DISP=(OLD,DELETE)",
+          "//S3 EXEC PGM=C",
+          "//BAD DD DSN=*.S9.OUT,DISP=SHR",
+        ),
+      },
+      "J.jcl",
+    );
+    const input = jobs[0]!.steps[1]!.dds[0]!;
+    expect(input.referback).toBe("*.S1.OUT");
+    expect(input.dataset).toEqual({ dsn: "&&TEMP", temporary: true });
+    expect(input.use).toBe("exclusive");
+    expect(jobs[0]!.steps[2]!.dds[0]!.dataset).toBeUndefined();
+  });
+
+  it("finds the programs a TSO batch step and an IMS region start", () => {
+    const { jobs } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB",
+          "//TSO EXEC PGM=IKJEFT01",
+          "//SYSTSIN DD *",
+          " DSN SYSTEM(DB2P)",
+          " RUN PROGRAM(PAYDB2) PLAN(PAYPLAN)",
+          "/*",
+          "//IMS EXEC PGM=DFSRRC00,PARM='BMP,PAYIMS,PAYPSB'",
+        ),
+      },
+      "J.jcl",
+    );
+    expect(jobs[0]!.steps[0]!.runs).toEqual([{ program: "PAYDB2", via: "RUN PROGRAM(PAYDB2) in SYSTSIN", line: 5 }]);
+    expect(jobs[0]!.steps[1]!.runs).toEqual([{ program: "PAYIMS", via: "PARM of DFSRRC00 (BMP region)", line: 7 }]);
+  });
+});
+
+describe("PROCs", () => {
+  const proc = lines(
+    "//MYPROC PROC ENV=TEST,OUT=REPORT",
+    "//P1 EXEC PGM=READER,PARM='&ENV'",
+    "//IN DD DSN=&ENV..INPUT,DISP=SHR",
+    "//OUT DD DSN=&ENV..&OUT,DISP=(NEW,CATLG)",
+    "//P2 EXEC PGM=WRITER",
+    "//LOG DD SYSOUT=*",
+    "//OLD DD DUMMY",
+    "// PEND",
+  );
+
+  it("expands a cataloged PROC with its defaults and the EXEC's values", () => {
+    const { jobs, diagnostics } = jobsOf(
+      { "MYPROC.proc": proc, "J.jcl": lines("//J JOB", "//  SET OUT=SETVALUE", "//S1 EXEC MYPROC,ENV=PROD") },
+      "J.jcl",
+    );
+    expect(diagnostics).toEqual([]);
+    const [p1, p2] = jobs[0]!.steps;
+    expect(p1!.path).toEqual(["S1", "P1"]);
+    expect(p1!.procs).toEqual(["MYPROC"]);
+    expect(p1!.sourceFile).toBe("MYPROC.proc");
+    expect(p1!.params.PARM).toBe("'PROD'");
+    // EXEC value over the default; the PROC default over SET
+    expect(p1!.dds.map((d) => d.dataset?.dsn)).toEqual(["PROD.INPUT", "PROD.REPORT"]);
+    expect(p2!.path).toEqual(["S1", "P2"]);
+    expect(jobs[0]!.procsUsed).toEqual([{ name: "MYPROC", kind: "cataloged", sourceFile: "MYPROC.proc" }]);
+  });
+
+  it("applies DD overrides and additions, qualified and not, and EXEC parameter overrides", () => {
+    const { jobs, diagnostics } = jobsOf(
+      {
+        "MYPROC.proc": proc,
+        "J.jcl": lines(
+          "//J JOB",
+          "//S1 EXEC MYPROC,PARM.P2='Z',TIME=5",
+          "//P1.IN DD DSN=OTHER.INPUT",
+          "//EXTRA DD DSN=EXTRA.FILE,DISP=SHR",
+          "//P2.LOG DD DSN=LOG.FILE,DISP=MOD",
+          "//P2.OLD DD DSN=NOW.REAL,DISP=SHR",
+          "//P9.X DD DUMMY",
+        ),
+      },
+      "J.jcl",
+    );
+    const [p1, p2] = jobs[0]!.steps;
+    const input = p1!.dds.find((d) => d.name === "IN")!;
+    expect(input).toMatchObject({ overridden: "override", dataset: { dsn: "OTHER.INPUT" }, disp: { status: "SHR" }, sourceFile: "J.jcl", line: 3 });
+    // An unqualified DD after P1.IN goes to P1 (the step the last qualified DD named).
+    expect(p1!.dds.find((d) => d.name === "EXTRA")).toMatchObject({ overridden: "added", dataset: { dsn: "EXTRA.FILE" } });
+    // SYSOUT gives way to the DSN that overrides it; DUMMY gives way to a dataset.
+    expect(p2!.dds.find((d) => d.name === "LOG")).toMatchObject({ dataset: { dsn: "LOG.FILE" }, use: "extends" });
+    expect(p2!.dds.find((d) => d.name === "LOG")!.sysout).toBeUndefined();
+    expect(p2!.dds.find((d) => d.name === "OLD")).toMatchObject({ dataset: { dsn: "NOW.REAL" } });
+    expect(p2!.dds.find((d) => d.name === "OLD")!.dummy).toBeUndefined();
+    expect(p2!.params).toMatchObject({ PARM: "'Z'", TIME: "5" });
+    expect(p1!.params.TIME).toBe("5");
+    expect(diagnostics.map((d) => d.message)).toEqual([expect.stringContaining("names step P9, which PROC MYPROC does not have")]);
+  });
+
+  it("expands in-stream PROCs, nested PROCs, and records a PROC that was not parsed", () => {
+    const { jobs, diagnostics } = jobsOf(
+      {
+        "INNER.proc": lines("//INNER PROC", "//I1 EXEC PGM=DEEP"),
+        "J.jcl": lines(
+          "//J JOB",
+          "//LOCAL PROC",
+          "//L1 EXEC PGM=SHALLOW",
+          "//L2 EXEC INNER",
+          "// PEND",
+          "//S1 EXEC LOCAL",
+          "//S2 EXEC NOWHERE",
+          "//X DD DSN=SOME.FILE,DISP=SHR",
+        ),
+      },
+      "J.jcl",
+    );
+    const steps = jobs[0]!.steps;
+    expect(steps.map((s) => [s.path.join("."), s.program ?? s.unresolvedProc, s.procs])).toEqual([
+      ["S1.L1", "SHALLOW", ["LOCAL"]],
+      ["S1.L2.I1", "DEEP", ["LOCAL", "INNER"]],
+      ["S2", "NOWHERE", undefined],
+    ]);
+    expect(steps[2]!.dds[0]!.dataset!.dsn).toBe("SOME.FILE");
+    expect(jobs[0]!.procsUsed.map((p) => [p.name, p.kind])).toEqual([
+      ["LOCAL", "in-stream"],
+      ["INNER", "cataloged"],
+      ["NOWHERE", "unresolved"],
+    ]);
+    expect(diagnostics.some((d) => d.message.includes("calls PROC NOWHERE"))).toBe(true);
+  });
+
+  it("stops a PROC that calls itself", () => {
+    const { jobs, diagnostics } = jobsOf(
+      { "LOOP.proc": lines("//LOOP PROC", "//L EXEC LOOP"), "J.jcl": lines("//J JOB", "//S EXEC LOOP") },
+      "J.jcl",
+    );
+    expect(jobs[0]!.steps.map((s) => s.unresolvedProc)).toEqual(["LOOP"]);
+    expect(diagnostics.some((d) => d.severity === "error" && d.message.includes("calls itself"))).toBe(true);
+  });
+
+  it("shows a PROC's steps with its defaults", () => {
+    const ast = parseJcl(proc, "MYPROC.proc");
+    const { library } = buildLibrary([ast]);
+    const { steps } = interpretProc(library.procs.get("MYPROC")!, library);
+    expect(steps.map((s) => [s.path.join("."), s.program, s.dds.map((d) => d.dataset?.dsn ?? null)])).toEqual([
+      ["P1", "READER", ["TEST.INPUT", "TEST.REPORT"]],
+      ["P2", "WRITER", [null, null]],
+    ]);
+  });
+});
+
+describe("INCLUDE and file kinds", () => {
+  it("splices a parsed INCLUDE member in place and records a missing one", () => {
+    const { jobs, diagnostics } = jobsOf(
+      {
+        "DDS.jcl": lines("//ADDED DD DSN=FROM.INCLUDE,DISP=SHR"),
+        "J.jcl": lines("//J JOB", "//S1 EXEC PGM=A", "// INCLUDE MEMBER=DDS", "// INCLUDE MEMBER=GONE"),
+      },
+      "J.jcl",
+    );
+    const dd = jobs[0]!.steps[0]!.dds[0]!;
+    expect(dd).toMatchObject({ name: "ADDED", sourceFile: "DDS.jcl", dataset: { dsn: "FROM.INCLUDE" } });
+    expect(jobs[0]!.includes).toEqual([
+      { member: "DDS", line: 3, resolved: true },
+      { member: "GONE", line: 4, resolved: false },
+    ]);
+    expect(diagnostics.some((d) => d.message.includes("MEMBER=GONE"))).toBe(true);
+  });
+
+  it("tells a job, a cataloged PROC and an INCLUDE member apart", () => {
+    expect(buildFileModel(parseJcl("//J JOB\n//S EXEC PGM=X", "J.jcl")).kind).toBe("job");
+    const procModel = buildFileModel(parseJcl("//P PROC A=1\n//S EXEC PGM=X\n// PEND", "P.proc"));
+    expect(procModel.kind).toBe("proc");
+    expect(procModel.procs).toEqual([{ name: "P", line: 1, sourceFile: "P.proc", defaults: { A: "1" }, instream: false, steps: 1 }]);
+    expect(buildFileModel(parseJcl("//X DD DUMMY", "X.jcl")).kind).toBe("include");
+  });
+});
+
+describe("text that is not quite JCL", () => {
+  it("never throws, and says what it skipped", () => {
+    const samples = [
+      "",
+      "//* only a comment",
+      "       IDENTIFICATION DIVISION.\n       PROGRAM-ID. X.",
+      "//J JOB\n// IF (RC = 0)\n//S EXEC\n//  DD\n// ELSE\n// ENDIF\n// ENDIF\n// PEND",
+      "//J JOB\n//S1 EXEC PGM=A,\n//X DD DSN=(,\n//Y DD DSN='UNCLOSED",
+      "//J JOB\n//S1 EXEC PGM=A\n//IN DD *\nno delimiter at all",
+      "//J JOB\n//S EXEC PGM=*.S0.DD,PARM=(&A,&&B,'C''D')\n//D DD DSN=&&,DISP=(,,)",
+    ];
+    for (const text of samples) {
+      const ast = parseJcl(text, "X.jcl");
+      const model = buildFileModel(ast);
+      expect(Array.isArray(model.diagnostics)).toBe(true);
+    }
+    const cobol = buildFileModel(parseJcl(samples[2]!, "X.jcl"));
+    expect(cobol.kind).toBe("include");
+    expect(cobol.diagnostics[0]!.message).toContain("are not JCL statements");
+  });
+});

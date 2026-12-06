@@ -26,7 +26,7 @@ import { Readable } from "node:stream";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
-import { extractLinks, isExactLink, readSources, readTags } from "./okf-compat.js";
+import { extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
@@ -330,8 +330,7 @@ function resolveBooleanFlag(envValue: string | undefined, yamlValue: unknown, de
 export function isSystemPage(pagePath: string): boolean {
   const normalized = pagePath.replace(/\\/g, "/");
   if (SYSTEM_PAGES.has(normalized)) return true;
-  // index.md and log.md are reserved at every level of an OKF bundle (§3.1).
-  return normalized.endsWith("/index.md") || normalized.endsWith("/log.md");
+  return normalized.endsWith("/index.md");
 }
 
 /**
@@ -1997,9 +1996,11 @@ _Chronological view of all knowledge in this wiki._
 
     for (const [pagePath, page] of pageMap) {
       // ── Missing frontmatter ──
-      // index.md and log.md are exempt: in an OKF bundle they have no frontmatter below
-      // the root (§8, §9), and adding one would break that.
-      const reserved = isSystemPage(pagePath);
+      // index.md and log.md are exempt at every level: in an OKF bundle they are reserved
+      // names (§3.1) with no frontmatter below the root (§8, §9), and adding one would
+      // break that. A nested log.md stays an ordinary page everywhere else, so a wiki
+      // that already has one keeps it.
+      const reserved = isSystemPage(pagePath) || isOkfReservedFile(pagePath);
       if (!reserved && Object.keys(page.frontmatter).length === 0) {
         if (applyFixes) {
           // Auto-fix: derive title from filename, auto-classify type + tags
@@ -2036,7 +2037,7 @@ _Chronological view of all knowledge in this wiki._
       }
 
       // ── Orphan pages ──
-      if (this.config.lint.checkOrphans && !isSystemPage(pagePath)) {
+      if (this.config.lint.checkOrphans && !reserved) {
         const slug = basename(pagePath, extname(pagePath));
         // Full relative slug: "topic/page-name" (without .md)
         const fullSlug = pagePath.endsWith(".md") ? pagePath.slice(0, -3) : pagePath;

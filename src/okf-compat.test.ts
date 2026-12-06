@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   extractLinks,
   isExactLink,
+  isOkfReservedFile,
   lifecycleConcerns,
   okfLifecycle,
   okfTrustTier,
@@ -144,6 +145,14 @@ describe("extractLinks", () => {
     const unclosed = ["[before](before.md)", "```", "[never closed](x.md)", "more [text](y.md)"].join("\n");
     expect(extractLinks(unclosed, "a.md")).toEqual(["/before"]);
   });
+  it("recognises fences inside blockquotes and list items", () => {
+    const quoted = ["> ```", "> [example](missing.md)", "> ```", "> [quoted prose](quoted.md)"].join("\n");
+    expect(extractLinks(quoted, "a.md")).toEqual(["/quoted"]);
+    const listed = ["- step one:", "", "  ```sh", "  [in list fence](x.md)", "  ```", "- ```", "  [same line fence](y.md)", "  ```", "- [item](item.md)"].join("\n");
+    expect(extractLinks(listed, "a.md")).toEqual(["/item"]);
+    const nested = ["> - ~~~", ">   [deep](z.md)", ">   ~~~", "> [out](out.md)"].join("\n");
+    expect(extractLinks(nested, "a.md")).toEqual(["/out"]);
+  });
   it("skips code spans with any number of backticks", () => {
     const body = "`` a ` [x](x.md) `` then [real](real.md) and ```[y](y.md)``` end";
     expect(extractLinks(body, "a.md")).toEqual(["/real"]);
@@ -156,6 +165,13 @@ describe("extractLinks", () => {
     expect(scanLinks(body, "p.md")).toEqual([
       { link: "alpha", line: 1 }, { link: "/b", line: 1 }, { link: "/c", line: 3 },
     ]);
+  });
+});
+
+describe("isOkfReservedFile", () => {
+  it("is true for index.md and log.md at any level, and for nothing else", () => {
+    for (const p of ["index.md", "log.md", "tables/index.md", "a/b/log.md", "a\\log.md"]) expect(isOkfReservedFile(p)).toBe(true);
+    for (const p of ["changelog.md", "tables/orders.md", "log.md.bak", "logs/2026.md", "timeline.md"]) expect(isOkfReservedFile(p)).toBe(false);
   });
 });
 

@@ -2948,6 +2948,7 @@ describe("reading an OKF v0.3 bundle placed in wiki/", () => {
     "log.md": "# Directory Update Log\n\n## 2026-11-20\n* **Creation**: Added [Gross margin](metrics/gross-margin.md).\n",
     "tables/index.md": "# Tables\n\n* [Orders](orders.md) - One row per order.\n",
     "metrics/index.md": "# Metrics\n\n* [Gross margin](gross-margin.md) - Revenue minus cost of goods.\n",
+    "metrics/log.md": "# Metrics Log\n\n## 2026-11-20\n* **Creation**: Added [Gross margin](gross-margin.md).\n",
     "tables/orders.md": [
       "---",
       "type: BigQuery Table",
@@ -3067,6 +3068,16 @@ describe("reading an OKF v0.3 bundle placed in wiki/", () => {
     const back = await call(wiki, "wiki_graph", { query_type: "backlinks", page: "metrics/gross-margin" });
     const fromOrders = back.backlinks.find((b: { page: string }) => b.page === "tables/orders.md");
     expect(fromOrders.snippet).toBe("The orders table. Margin is defined in [gross margin](../metrics/gross-margin.md).");
+  });
+
+  it("a nested log.md is an ordinary page outside lint: rebuild completes and the page stays writable", async () => {
+    const wiki = seed();
+    const r = await call(wiki, "wiki_admin", { action: "rebuild" });
+    // the migration reports its counts only when it ran to the end without throwing
+    expect(JSON.stringify(r)).toMatch(/Evidence migration: \d+ pages/);
+    // a wiki that keeps a real page called log.md in a folder can still write it
+    wiki.write("projects/log.md", "---\ntitle: Project Log\ntype: note\nsources: [\"https://example.com/p\"]\n---\nKept as a page.");
+    expect(wiki.read("projects/log.md")!.title).toBe("Project Log");
   });
 
   it("lint accepts index.md and log.md without frontmatter and reports no broken links", async () => {

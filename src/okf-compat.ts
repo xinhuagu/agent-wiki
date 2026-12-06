@@ -54,6 +54,12 @@ export function readSources(value: unknown): string[] {
   return out;
 }
 
+/** `index.md` and `log.md` are reserved at every level of an OKF bundle (§3.1). */
+export function isOkfReservedFile(pagePath: string): boolean {
+  const name = pagePath.replace(/\\/g, "/").split("/").pop();
+  return name === "index.md" || name === "log.md";
+}
+
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 /**
@@ -94,7 +100,11 @@ const REF_FULL_RE = new RegExp(String.raw`(!?)\[(${LINK_TEXT})\]\[([^\]]*)\]`, "
 const REF_SHORTCUT_RE = /(!?)(?<!\])\[((?:[^\]\\]|\\.)+)\](?![[(:])/g;
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 const INDENTED_RE = /^(?: {4}|\t)/;
-const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+// A fence may sit inside a blockquote or a list item, so the markers of those containers
+// are stripped first. Indentation is not limited: a fence indented four spaces outside a
+// list is an indented code block, which is code either way.
+const CONTAINER_PREFIX_RE = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(?:\s*>)*\s*/;
+const FENCE_OPEN_RE = /^(`{3,}|~{3,})(.*)$/;
 // A code span: a run of backticks, content, the same run again.
 const CODE_SPAN_RE = /(`+)(?!`)(.*?[^`])\1(?!`)/g;
 
@@ -107,7 +117,8 @@ function blankOut(text: string): string {
  * The body with code blanked out, line for line.
  *   - Fenced blocks: opened by three or more backticks or tildes, closed by a run of the
  *     same character at least as long. A longer outer fence can therefore hold shorter
- *     fences as text, and a fence that is never closed runs to the end.
+ *     fences as text, and a fence that is never closed runs to the end. Fences inside a
+ *     blockquote or a list item are recognised.
  *   - Code spans within a line, with any number of backticks.
  *   - Indented blocks: a run of lines indented four spaces (or a tab) that starts after a
  *     blank line outside a list. Indented lines inside a paragraph or a list item are
@@ -121,14 +132,15 @@ function withoutCode(body: string): string {
   let afterBlank = true;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    const inner = line.replace(CONTAINER_PREFIX_RE, "");
     if (fence) {
-      const close = line.match(/^ {0,3}(`+|~+)\s*$/);
+      const close = inner.match(/^(`+|~+)\s*$/);
       if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
       lines[i] = blankOut(line);
       afterBlank = false;
       continue;
     }
-    const open = line.match(FENCE_OPEN_RE);
+    const open = inner.match(FENCE_OPEN_RE);
     // An info string after a backtick fence may not contain a backtick (that is a code span).
     if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
       fence = { char: open[1]![0]!, length: open[1]!.length };

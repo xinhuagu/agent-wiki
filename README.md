@@ -6,7 +6,7 @@ Instead of retrieving raw fragments every query (RAG), your agent compiles, refi
 
 Works with Claude Code, Cursor, Windsurf, and any MCP client. Also installable as a native skill for Claude Code. No LLM built in — your agent IS the intelligence.
 
-agent-wiki is adding support for the **[Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format)**, the open specification for packaging knowledge as Markdown bundles that agents can read. The goal is to read and write OKF v0.3 bundles, and to carry what agent-wiki has beyond the spec (sealed source hashes, source drift, contradictions) as OKF extension keys. See the [compatibility plan](docs/okf-compat-plan.md); it is not implemented yet.
+agent-wiki is adding support for the **[Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format)**, the open specification for packaging knowledge as Markdown bundles that agents can read. The goal is to read and write OKF v0.3 bundles, and to carry what agent-wiki has beyond the spec (sealed source hashes, source drift, contradictions) as OKF extension keys. Reading OKF pages and importing bundles work today; export is next. See the [compatibility plan](docs/okf-compat-plan.md).
 
 [![npm](https://img.shields.io/npm/v/@agent-wiki/mcp?label=%40agent-wiki%2Fmcp)](https://www.npmjs.com/package/@agent-wiki/mcp)
 [![CI](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml)
@@ -101,7 +101,7 @@ That's it. Your agent now has a persistent, structured knowledge base.
 | **Skill Install** | One-command install as native skill for Claude Code and compatible clients |
 | **Git-Native** | Plain Markdown — diffable, blameable, revertable |
 | **Package profile** | A portable workspace contract: `agent-wiki.yaml` manifest, immutable `raw/`, mutable `wiki/`, schemas, rebuildable indexes, evidence artifacts, and conformance checks (`format-check`). |
-| **OKF v0.3 (planned)** | Reading and writing upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) bundles. See the [compatibility plan](docs/okf-compat-plan.md). |
+| **OKF v0.3 (in progress)** | Reads upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) pages in place and imports whole bundles (`agent-wiki import`); export is planned. See the [compatibility plan](docs/okf-compat-plan.md). |
 | **3D Graph Viewer** | Built-in — realtime 3D graph of pages and `[[wikilinks]]`, edits push live over SSE. Run `agent-wiki web`. |
 
 ## Architecture

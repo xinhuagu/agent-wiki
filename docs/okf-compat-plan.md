@@ -1,7 +1,7 @@
 # OKF v0.3 Compatibility Plan
 
-Status: in progress. Phases 0 and 1 are done and merged (#62); import, export,
-trust recording and the upstream proposal are not implemented yet.
+Status: in progress. Phases 0 to 2 are done; export, trust recording and the
+upstream proposal are not implemented yet.
 
 This plan makes `agent-wiki` able to read and write bundles of the
 **Open Knowledge Format (OKF) v0.3**, the specification published by Google
@@ -216,6 +216,18 @@ kept); making that output follow §8 belongs to open decision 6.
 Done when importing a sample bundle into an empty workspace gives the same search
 and graph results as phase 1, and a malformed bundle is refused with the rule it
 breaks.
+
+Result: done. The four upstream sample bundles import with every copied file
+byte-identical, no findings, no broken links and no orphans. Also exposed as
+`wiki_admin` `action: "import"`. Decisions taken on the way:
+
+- The bundle root becomes the wiki root. Importing below a subdirectory would
+  change what a leading `/` means, so it is not offered.
+- The bundle's root `log.md` is not imported: agent-wiki appends its own
+  operation log to that file in a different form. The bundle's history is
+  therefore lost on import. Carrying it over belongs to open decision 6.
+- Archives: `.zip` only. A tarball has to be unpacked first.
+- A wiki holds one bundle root.
 
 ### Phase 3: export
 

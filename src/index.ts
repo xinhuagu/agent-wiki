@@ -40,6 +40,8 @@ export type {
 } from "./wiki.js";
 export { createServer, runServer } from "./server.js";
 export { computeWikiGraph, runWikiGraphQuery } from "./wiki-graph.js";
+export { checkOkfBundle, importOkfBundle } from "./okf-import.js";
+export type { OkfBundleCheck, OkfFinding, OkfImportOptions, OkfImportReport } from "./okf-import.js";
 export type { WikiGraph, WikiGraphEdge, WikiGraphNode, WikiGraphPage, WikiGraphQueryResult } from "./wiki-graph.js";
 export { RequestQueue } from "./queue.js";
 export { SearchEngine, searchIndex, buildIndex } from "./search.js";

@@ -254,14 +254,17 @@ Wiki administration and maintenance.
 
 ```json
 {
-  "action": "(required) string — init | config | rebuild | lint | reconcile",
+  "action": "(required) string — init | config | rebuild | lint | reconcile | import",
   "path":       "[init] string — Config root where .agent-wiki.yaml is created (default: '.')",
   "workspace":  "[init] string — Separate data directory for wiki/, raw/, schemas/",
   "apply_fixes":"[lint] boolean — Auto-fix fixable issues (missing frontmatter). Default: false.",
   "page_a":     "[reconcile] string — First page of the contradicting pair",
   "page_b":     "[reconcile] string — Second page of the contradicting pair",
   "winner":     "[reconcile] string — page_a or page_b: the page whose claim you judge correct. Omit to only view both claims.",
-  "note":       "[reconcile] string — Why that page wins; recorded in the reconciliation page"
+  "note":       "[reconcile] string — Why that page wins; recorded in the reconciliation page",
+  "format":     "[import] string — okf (Open Knowledge Format v0.3). Default: okf.",
+  "overwrite":  "[import] boolean — Replace files that already exist in wiki/. Default: false.",
+  "dry_run":    "[import] boolean — Check and report, write nothing. Default: false."
 }
 ```
 
@@ -282,6 +285,12 @@ Returns: `{ pagesChecked, rawChecked, issues: [...], contradictions: [...], reco
 - With `winner`: writes `reconciliation-<a>-vs-<b>-<hash>.md` (one decision record per claim; earlier decisions for the pair are kept) and returns `{ ok, resolution_page, winner, superseded, reconciled_claims, still_disputed, evidence }`
 
 Neither page is edited. `evidence.basis` is always `inferred`. After reconciling, `wiki_search` stops flagging that claim as disputed.
+
+**action: import** — Import an OKF v0.3 bundle from `path` (a directory or .zip on the server's machine) into wiki/. Run with `dry_run: true` first.
+
+Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, other_markdown, assets }, imported: [...], skipped: [{ path, reason }], conflicts: [...], refused?, findings: [{ level, code, path, line?, message }] }`
+
+`ok: false` with `refused` when the bundle is not conformant (see `findings` with `level: "error"`) or when files already exist and `overwrite` is not set. Nothing is written in either case.
 
 When `wiki_search` returns `evidence.confidence: "weak"` with a rationale starting `Disputed:`, a cited page conflicts with another page: read both, then reconcile.
 

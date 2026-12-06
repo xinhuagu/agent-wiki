@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import AdmZip from "adm-zip";
@@ -7,7 +7,8 @@ import { Wiki } from "./wiki.js";
 import { handleTool } from "./server.js";
 import { checkOkfBundle, importOkfBundle, readFrontmatter } from "./okf-import.js";
 
-const BASE = join(tmpdir(), "__okf_import_test__");
+// The suite runs this file twice at once (src/ and dist/): each run needs its own directory.
+const BASE = mkdtempSync(join(tmpdir(), "okf-import-test-"));
 const BUNDLE = join(BASE, "bundle");
 const WS = join(BASE, "workspace");
 
@@ -303,6 +304,17 @@ describe("importOkfBundle", () => {
     expect(r.skipped.find((s: { path: string }) => s.path === "timeline.md").reason).toContain("generates its own timeline.md");
     expect(r.findings.find((f: { code: string }) => f.code === "AW03")).toMatchObject({ level: "warning", path: "timeline.md" });
     expect(readFileSync(join(wiki.config.wikiDir, "timeline.md"), "utf-8")).not.toContain("The bundle's own timeline");
+  });
+
+  it("does not import onto a path a code-analysis plugin deletes or regenerates on rebuild", async () => {
+    writeTree(BUNDLE, { ...GOOD, "cobol/field-lineage.md": "---\ntype: Note\n---\nA bundle page on a plugin's path.\n", "cobol/notes.md": "---\ntype: Note\n---\nFree path.\n" });
+    const wiki = Wiki.init(WS);
+    const r = await admin(wiki, { path: BUNDLE });
+    expect(r.ok).toBe(true);
+    expect(r.imported).toContain("cobol/notes.md");
+    expect(r.imported).not.toContain("cobol/field-lineage.md");
+    expect(r.skipped.find((s: { path: string }) => s.path === "cobol/field-lineage.md").reason).toContain("plugin");
+    for (const rel of r.imported) expect(existsSync(join(wiki.config.wikiDir, rel))).toBe(true); // nothing reported as imported is gone after the rebuild
   });
 
   it("refuses, before writing anything, when a wiki file stands where the bundle needs a directory", async () => {

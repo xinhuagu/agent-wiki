@@ -356,6 +356,11 @@ export interface OkfImportOptions {
   overwrite?: boolean;
   /** Check and report, copy nothing. */
   dryRun?: boolean;
+  /**
+   * Wiki paths that code-analysis plugins write or delete on a rebuild. A bundle file at
+   * one of them would be replaced or removed right after the import, so it is skipped.
+   */
+  generatedPaths?: Iterable<string>;
   /** For tests: the instant staleness is judged against. */
   now?: number;
 }
@@ -444,13 +449,20 @@ export function importOkfBundle(wiki: Wiki, source: string, opts: OkfImportOptio
     }
 
     const toCopy: string[] = [];
+    const pluginPaths = new Set([...(opts.generatedPaths ?? [])].map((p) => p.toLowerCase()));
     for (const rel of [...check.concepts, ...check.otherMarkdown, ...check.assets]) {
-      // agent-wiki regenerates these root pages on every rebuild; a copy would be lost at once
+      // agent-wiki regenerates these pages on every rebuild; a copy would be lost at once
       if (GENERATED_ROOT_PAGES.has(rel.toLowerCase())) {
         report.skipped.push({ path: rel, reason: `agent-wiki generates its own ${rel.toLowerCase()} at the wiki root` });
         report.findings.push({
           level: "warning", code: "AW03", path: rel,
           message: `not imported: agent-wiki generates ${rel.toLowerCase()} at the wiki root; rename the file in the bundle to keep it`,
+        });
+      } else if (pluginPaths.has(rel.toLowerCase())) {
+        report.skipped.push({ path: rel, reason: "a code-analysis plugin generates or removes this page on every rebuild" });
+        report.findings.push({
+          level: "warning", code: "AW03", path: rel,
+          message: "not imported: a code-analysis plugin generates or removes this page on every rebuild; rename the file in the bundle to keep it",
         });
       } else {
         toCopy.push(rel);

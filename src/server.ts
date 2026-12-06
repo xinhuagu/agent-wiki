@@ -1600,6 +1600,25 @@ function applyDerivedArtifacts(
   return writtenArtifacts;
 }
 
+/**
+ * The wiki paths rebuildDeferredGraphs would write or delete right now, without doing it.
+ * An import uses this to keep bundle files off paths a plugin owns.
+ */
+function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
+  const paths = new Set<string>();
+  for (const plugin of listPlugins()) {
+    const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
+    try {
+      for (const page of plugin.rebuildAggregatePages?.(parsedDir) ?? []) paths.add(page.path);
+      for (const page of plugin.buildKnowledgeGraph?.(parsedDir)?.wikiPages ?? []) paths.add(page.path);
+      const derived = plugin.buildDerivedArtifacts?.(parsedDir, { config: wiki.config });
+      for (const page of derived?.wikiPages ?? []) paths.add(page.path);
+      for (const stale of derived?.staleWikiPages ?? []) paths.add(stale);
+    } catch { /* a plugin that cannot build now will not write on the rebuild either */ }
+  }
+  return paths;
+}
+
 function rebuildDeferredGraphs(wiki: Wiki): void {
   for (const plugin of listPlugins()) {
     const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
@@ -2809,7 +2828,7 @@ export async function handleTool(
       if (format !== "okf") throw new Error(`wiki_admin import: unknown format "${format}". Expected: okf`);
       const source = args.path;
       if (typeof source !== "string" || source.trim() === "") throw new Error('wiki_admin import: "path" is required');
-      const importOpts = { overwrite: args.overwrite === true };
+      const importOpts = { overwrite: args.overwrite === true, generatedPaths: pluginGeneratedWikiPaths(wiki) };
       let report = importOkfBundle(wiki, source, { ...importOpts, dryRun: true });
       if (report.ok && args.dry_run !== true) {
         // The one-shot legacy migration tags every page it finds without sources. Let it

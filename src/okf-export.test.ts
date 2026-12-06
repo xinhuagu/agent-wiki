@@ -340,6 +340,33 @@ describe("export: edge cases and refusals", () => {
     expect(second.read("sum.md")!.derivedFrom).toEqual(["my notes/a b.md"]);
   });
 
+  it("exports raw evidence that a page cites through a mapping", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    wiki.rawAdd("proof.pdf", { content: "proof" });
+    wiki.write("a.md", "---\ntitle: A\ntype: note\nsources:\n  - resource: raw/proof.pdf\n    title: The proof\n---\nText.");
+    const sha = (wiki.read("a.md")!.frontmatter.sources_sha as Record<string, string>)["raw/proof.pdf"];
+    expect(sha).toMatch(/^[0-9a-f]{64}$/);
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r).toMatchObject({ ok: true, findings: [] });
+    expect(fmOf(out, "a.md").sources).toEqual([{ resource: "/references/raw/proof.pdf", title: "The proof", "x-agent-wiki-sha256": sha }]);
+    expect(read(out, "references/raw/proof.pdf")).toBe("proof");
+  });
+
+  it("does not copy what raw/ only links to", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    const outside = dir("outside");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "secret.pdf"), "not part of the workspace");
+    symlinkSync(outside, join(wiki.config.rawDir, "sub"));
+    wiki.write("a.md", "---\ntitle: A\ntype: note\nsources: [raw/sub/secret.pdf]\n---\nText.");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r.findings).toEqual([expect.objectContaining({ code: "AW04", message: expect.stringContaining("symbolic link") })]);
+    expect(existsSync(join(out, "references/raw/sub/secret.pdf"))).toBe(false);
+    expect(r.bundle.raw_files).toBe(0);
+  });
+
   it("keeps a resource that is already an OKF mapping, which resolves from its own page", async () => {
     const wiki = Wiki.init(dir("ws"));
     mkdirSync(join(wiki.config.wikiDir, "topics"), { recursive: true });

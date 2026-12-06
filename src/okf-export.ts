@@ -315,6 +315,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
 
   // ── Link resolution, as wiki_graph does it: exact path, then a unique basename ──
   const pagePaths = new Set(pages.map((p) => p.rel));
+  const wikiFiles = new Set(tree.files);
   const linkable = new Set<string>([...pagePaths, "index.md", "log.md"]);
   const byBasename = new Map<string, string[]>();
   for (const rel of pagePaths) {
@@ -393,10 +394,26 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
           entries.push(mapped);
           seen.add(String(mapped.resource));
         } else if (entry && typeof entry === "object" && !Array.isArray(entry) && typeof (entry as Record<string, unknown>).resource === "string") {
-          // Already an OKF entry: its resource resolves from this page (§6.2) and is kept.
-          entries.push(entry);
-          const inBundle = resolveBundlePath((entry as Record<string, unknown>).resource as string, page.rel);
-          seen.add(inBundle === null ? String((entry as Record<string, unknown>).resource) : bundlePath(inBundle));
+          const e = entry as Record<string, unknown>;
+          const original = e.resource as string;
+          const inBundle = resolveBundlePath(original, page.rel);
+          // A mapping may still cite the raw layer the native way ({ resource: raw/proof.pdf });
+          // wiki_write seals those too. It is raw evidence when nothing in the wiki is at
+          // the path the resource resolves to from this page (§6.2) and raw/ has the file.
+          const inWiki = inBundle !== null && wikiFiles.has(inBundle);
+          const mappedRaw = !inWiki && !original.trim().startsWith("/") ? toResource(original) : original;
+          if (mappedRaw !== original && mappedRaw.startsWith(`/${OKF_RAW_DIR}/`)) {
+            const mapped: Record<string, unknown> = { ...e, resource: mappedRaw };
+            if (typeof sealed[original] === "string" && mapped["x-agent-wiki-sha256"] === undefined) {
+              mapped["x-agent-wiki-sha256"] = sealed[original];
+            }
+            entries.push(mapped);
+            seen.add(mappedRaw);
+          } else {
+            // Already an OKF entry: its resource resolves from this page and is kept.
+            entries.push(entry);
+            seen.add(inBundle === null ? original : bundlePath(inBundle));
+          }
         } else {
           entries.push(entry);
         }
@@ -495,6 +512,20 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
       report.findings.push({ level: "warning", code: "AW04", path: dest, message: `raw/${rawRel} not copied: the wiki already has a file at this path` });
       continue;
     }
+    // raw/ may hold a link to somewhere else; a bundle is made to be shared, so only
+    // files that really are inside raw/ go into it.
+    const reallyInRaw = (file: string): boolean => {
+      try {
+        const real = realpathSync(file);
+        return real.startsWith(rawDir + sep) && lstatSync(real).isFile();
+      } catch {
+        return false;
+      }
+    };
+    if (existsSync(source) && !reallyInRaw(source)) {
+      report.findings.push({ level: "warning", code: "AW04", path: dest, message: `raw/${rawRel} is reached through a symbolic link that leaves raw/; not copied` });
+      continue;
+    }
     if (!existsSync(source) || !lstatSync(source).isFile()) {
       report.findings.push({ level: "warning", code: "AW04", path: dest, message: `cited raw file raw/${rawRel} does not exist; the bundle has no copy of it` });
       continue;
@@ -507,7 +538,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     report.bundle.raw_files++;
     const sidecar = `${source}.meta.yaml`;
     const sidecarDest = `${OKF_RAW_DIR}/${rawRel}.meta.yaml`;
-    if (existsSync(sidecar) && !written.has(sidecarDest)) {
+    if (existsSync(sidecar) && reallyInRaw(sidecar) && !written.has(sidecarDest)) {
       copyFileSync(sidecar, safePath(out, sidecarDest));
       report.written.push(sidecarDest);
       written.add(sidecarDest);

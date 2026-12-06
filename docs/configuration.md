@@ -91,7 +91,9 @@ agent-wiki serve --workspace ./data           # separate data directory
 
 # Knowledge base management
 agent-wiki init ./my-kb                       # initialize new knowledge base
-agent-wiki search "yolo"                      # search wiki
+agent-wiki init ./demo --demo                 # a small invented example: one of each worklist kind
+agent-wiki search "yolo"                      # search wiki, with how far to trust the answer
+agent-wiki worklist                           # what is due, most urgent first
 agent-wiki list                               # list all pages
 agent-wiki list --type concept                # filter by type
 agent-wiki raw-list                           # list raw sources
@@ -111,7 +113,7 @@ agent-wiki install claude-code                # install as Claude Code plugin
 
 # JSON output (all subcommands)
 agent-wiki list --json                        # structured JSON output
-agent-wiki search "yolo" --json
+agent-wiki search "yolo" --json              # the wiki_search result: results, evidence, knowledge_gap
 agent-wiki lint --json
 ```
 

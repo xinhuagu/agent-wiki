@@ -7,6 +7,7 @@
  *   npx @agent-wiki/mcp                  # start MCP server (stdio)
  *   npx @agent-wiki/mcp --wiki-path /kb  # custom wiki root
  *   npx @agent-wiki/mcp init ./my-kb     # initialize a new knowledge base
+ *   npx @agent-wiki/mcp init ./demo --demo  # a workspace with something in it
  */
 
 import { Command } from "commander";
@@ -18,6 +19,7 @@ import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
 import { runServer, handleTool } from "./server.js";
 import { VERSION } from "./version.js";
+import { formatDemoCreated, formatSearch, formatWorklist, type SearchOutput, type WorklistOutput } from "./cli-format.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -47,9 +49,22 @@ program
   .command("init [path]")
   .description("Initialize a new knowledge base")
   .option("--workspace <path>", "Separate workspace directory for data (wiki/, raw/, schemas/)")
-  .action((path: string | undefined, opts: { workspace?: string }) => {
+  .option("--demo", "Fill it with a small invented example in which each kind of worklist item occurs once")
+  .action(async (path: string | undefined, opts: { workspace?: string; demo?: boolean }) => {
     const target = path ?? ".";
     const ws = opts.workspace;
+    if (opts.demo) {
+      try {
+        const { createDemo } = await import("./demo.js");
+        const demo = await createDemo(target, ws);
+        if (program.opts().json) console.log(JSON.stringify({ ok: true, ...demo }));
+        else console.log(formatDemoCreated(target, demo.pages.length, demo.raw.length));
+      } catch (err) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      }
+      return;
+    }
     Wiki.init(target, ws);
     if (program.opts().json) {
       console.log(JSON.stringify({ ok: true, configRoot: target, workspace: ws ?? target }));
@@ -74,21 +89,14 @@ program
   .option("-n, --limit <n>", "Max results", "10")
   .action(async (query: string, opts: { wikiPath: string; workspace?: string; limit: string }) => {
     const wiki = new Wiki(opts.wikiPath, opts.workspace);
-    const results = wiki.config.search.hybrid
-      ? await wiki.searchHybrid(query, parseInt(opts.limit))
-      : wiki.search(query, parseInt(opts.limit));
+    // The same search an agent gets: with how far the answer can be trusted, and what to
+    // write when nothing is found.
+    const result = await handleTool(wiki, "wiki_search", { query, limit: parseInt(opts.limit, 10) || 10 });
     if (program.opts().json) {
-      console.log(JSON.stringify({ results, count: results.length }, null, 2));
+      console.log(result);
       return;
     }
-    if (results.length === 0) {
-      console.log("No matches.");
-      return;
-    }
-    for (const r of results) {
-      console.log(`  [${r.score}] ${r.path}`);
-      console.log(`       ${r.snippet}`);
-    }
+    console.log(formatSearch(JSON.parse(result as string) as SearchOutput));
   });
 
 // List wiki pages
@@ -397,28 +405,12 @@ program
     const wiki = new Wiki(opts.wikiPath, opts.workspace);
     try {
       const result = await handleTool(wiki, "wiki_admin", { action: "worklist", kind: opts.kind, limit: parseInt(opts.limit, 10) || 50 });
-      const list = JSON.parse(result as string) as {
-        summary: Record<string, number>; truncated: boolean;
-        items: Array<{ kind: string; page?: string; other_page?: string; raw?: string[]; reason: string; action: string; dependents?: number }>;
-      };
+      const list = JSON.parse(result as string) as WorklistOutput;
       if (program.opts().json) {
         console.log(JSON.stringify(list, null, 2));
         return;
       }
-      const s = list.summary;
-      if (s.total === 0) {
-        console.log("Nothing is due: no drifted sources, no open contradictions, no lapsed reviews, no unread raw files.");
-        return;
-      }
-      console.log(`${s.total} item(s): ${s.rewrite} rewrite, ${s.reconcile} reconcile, ${s.review} review, ${s.ingest} ingest\n`);
-      for (const [i, item] of list.items.entries()) {
-        const subject = item.page ? (item.other_page ? `${item.page} vs ${item.other_page}` : item.page) : `raw/${item.raw?.[0]}`;
-        const rests = item.dependents ? `  (${item.dependents} page(s) rest on it)` : "";
-        console.log(`${String(i + 1).padStart(3)}. ${item.kind.padEnd(9)} ${subject}${rests}`);
-        console.log(`     ${item.reason}`);
-        console.log(`     -> ${item.action}`);
-      }
-      if (list.truncated) console.log(`\n... more items; raise --limit to see them.`);
+      console.log(formatWorklist(list));
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);

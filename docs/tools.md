@@ -6,7 +6,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 
 | Tool | Description |
 |------|-------------|
-| `raw_ingest` | Unified raw ingestion tool. Select `mode`: `add` (content/local file/directory), `fetch` (download from URL), `import_confluence`, or `import_jira`. Preserves immutable raw semantics with `.meta.yaml` sidecars. |
+| `raw_ingest` | Unified raw ingestion tool. Select `mode`: `add` (content/local file/directory), `fetch` (download from URL; private addresses, size and time are limited, see [Configuration](configuration.md#security)), `import_confluence`, or `import_jira`. Preserves immutable raw semantics with `.meta.yaml` sidecars. |
 | `raw_list` | List all raw documents with metadata (path, source URL, hash, size) |
 | `raw_coverage` | Report which raw files have not yet been referenced by any wiki page. Answers "what should I compile next?" Returns coverage ratio + an uncovered list (sortable by `newest`/`oldest`/`largest`, filterable by tag). Matches frontmatter `sources` and inline `raw/...` body references; excludes `raw/parsed/` artifacts. |
 | `raw_read` | Read a raw document — text/SVG return content; PDF/DOCX/XLSX/PPTX extracted automatically; images returned inline (<10MB); other binary return metadata only. Supports pagination to bypass the 10K char default truncation: `pages` for PDF/PPTX ranges, `sheet` for a specific XLSX sheet, `offset`+`limit` for line-based reading of DOCX and text files. Paginated responses include metadata (`total_pages`, `sheet_names`, `total_lines`, etc.) for follow-up reads. |

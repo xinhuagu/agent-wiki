@@ -34,6 +34,12 @@ atlassian:
   max_pages: 100                  # Confluence recursion limit
   max_attachment_size: 10485760   # 10 MB max per Jira attachment
 
+# raw_ingest mode:fetch limits (optional — defaults shown)
+fetch:
+  allow_private_networks: false   # true lets a URL reach localhost and private addresses
+  max_bytes: 104857600            # 100 MB per download
+  timeout_ms: 120000              # the whole download, redirects included
+
 # Security (optional)
 security:
   allowed_source_dirs:            # restrict raw_ingest mode:add source_path
@@ -54,6 +60,12 @@ export JIRA_API_TOKEN="email@company.com:your-api-token"
 
 ```bash
 export AGENT_WIKI_WORKSPACE="/path/to/data"
+```
+
+### Fetch
+
+```bash
+export AGENT_WIKI_FETCH_ALLOW_PRIVATE_NETWORKS=true   # overrides fetch.allow_private_networks
 ```
 
 Resolution priority: CLI `--workspace` > `AGENT_WIKI_WORKSPACE` env > config file > config root.
@@ -80,6 +92,7 @@ This creates:
 - **Directory traversal protection** — all user-supplied page/filename paths go through `safePath()`, which rejects `../`, absolute paths, and null bytes
 - **Source path restriction** — `raw_ingest` with `mode: "add"` and `source_path` is restricted to workspace directory by default; configurable via `security.allowed_source_dirs`
 - **Atlassian host allowlist** — `atlassian.allowed_hosts` prevents SSRF; requests to non-listed hosts are rejected
+- **Fetch limits** — `raw_ingest` with `mode: "fetch"` downloads a URL the agent may have read in a document, so it is held to limits. Only `http` and `https`. Every address the host resolves to is checked, and so is every redirect target (at most 5). Loopback and private addresses (`localhost`, `10/8`, `172.16/12`, `192.168/16`, `fc00::/7`, …) are refused unless `fetch.allow_private_networks` is true; link-local addresses, where cloud metadata services listen (`169.254.169.254`), are always refused. Downloads stop at `fetch.max_bytes` and `fetch.timeout_ms`, and a stopped download leaves no file. When a host name does not resolve locally but an `HTTPS_PROXY` / `HTTP_PROXY` is set, the proxy is left to resolve it and to control where it may go.
 - **No secrets in code** — auth tokens are read from environment variables only
 
 ## CLI Reference

@@ -1,7 +1,7 @@
 # OKF v0.3 Compatibility Plan
 
-Status: in progress. Phases 0 to 4 are done; the upstream proposal (phase 5) is
-not written yet.
+Status: phases 0 to 4 are done. Of phase 5, the public description of the
+extension keys is written; raising it upstream is open.
 
 This plan makes `agent-wiki` able to read and write bundles of the
 **Open Knowledge Format (OKF) v0.3**, the specification published by Google
@@ -319,6 +319,11 @@ log.
 
 This is the phase where agent-wiki can contribute something the spec does not
 have yet.
+
+Result: the document is written, [`okf-extensions.md`](okf-extensions.md). It
+defines every `x-agent-wiki-*` key and says, for source drift and contradictions,
+what a field in the specification would have to cover. Raising it upstream is
+the owner's decision and has not been done.
 
 ## Open decisions
 

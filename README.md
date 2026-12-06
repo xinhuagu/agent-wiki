@@ -206,7 +206,8 @@ See [Search configuration](docs/tools.md#hybrid-bm25vector-search) for weight tu
 - [Request Optimization — Batch Digest, Pagination, Context Limits](docs/request-optimization.md)
 - [Open Knowledge Format — Git-native knowledge packages for agents](docs/open-knowledge-format.md)
 - [Package profile adoption plan (earlier, written as "OKF") — feasibility, current-state audit, and implementation plan](docs/okf-adoption-plan.md)
-- [OKF v0.3 Compatibility Plan — reading and writing upstream Open Knowledge Format bundles (proposed)](docs/okf-compat-plan.md)
+- [OKF v0.3 Compatibility Plan — reading and writing upstream Open Knowledge Format bundles](docs/okf-compat-plan.md)
+- [agent-wiki extension keys for OKF v0.3 — source drift, contradictions and the other `x-agent-wiki-*` keys](docs/okf-extensions.md)
 
 ## Acknowledgment
 

@@ -181,21 +181,22 @@ deprecating it would withdraw all of it.
 
 <a id="recorded-disputes"></a>
 
-**Recording a dispute.** Detection compares dates and numbers. When someone sees
-a disagreement it misses ("supports batch mode" against "does not support batch
-mode"), agent-wiki records it in a concept of its own:
+**Recording a dispute.** Detection compares dates, numbers, required versions,
+negations and frontmatter values. When someone sees a disagreement it misses
+("keeps its index in Postgres" against "keeps its index in S3"), agent-wiki
+records it in a concept of its own:
 
 ```yaml
 x-agent-wiki-disputes:
   - page: tool-t-limits.md
-    excerpt: Tool T does not support batch mode.
+    excerpt: Tool T keeps its index in S3.
   - page: tool-t.md
-    excerpt: Tool T supports batch mode.
+    excerpt: Tool T keeps its index in Postgres.
 x-agent-wiki-dispute:
-  claim: batch mode
+  claim: index store
   recorded_by: human:ana
   recorded_at: "2026-12-06T10:00:00.000Z"
-  note: The 2.0 release notes list batch mode.
+  note: The 2.0 release notes name Postgres.
 ```
 
 - `x-agent-wiki-disputes`: the two concepts, each with the passage that is

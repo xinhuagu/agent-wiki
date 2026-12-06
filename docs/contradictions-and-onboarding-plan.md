@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0 to A3, B1, B2 and B5 below are done; A0 was not part of the original plan.
+Status: proposed. A0 to A4, B1, B2 and B5 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -182,7 +182,7 @@ page and its related pages and compares only pairs that include it; a batch
 shares one page map across its writes. On a 1,000-page wiki a single write
 costs about 4 ms more and a batch of 20 writes about 50 ms more.
 
-**A4. A wider deterministic detector.** *Medium.* Needs A1.
+**A4. A wider deterministic detector.** *Medium.* Needs A1. Done.
 
 In this order, each one kept only if precision on the labelled set holds:
 
@@ -210,6 +210,59 @@ In this order, each one kept only if precision on the labelled set holds:
 
 Done when recall on the labelled set has improved by a margin recorded here and
 precision has not dropped.
+
+*As built* (`src/claims.ts`, tested in `src/claims.test.ts`; the rules are in
+[tools.md](tools.md#contradictions)). All seven items, and three rules beside
+date and number: `version`, `negation` and `attribute`.
+
+- Item 2: the default units are percentages, time spans, sizes, counts,
+  currencies and the old units; `lint.units` adds more, alone or as a multiple
+  of a known unit. Numbers are also compared at the precision written, as dates
+  are: "91%" and "91.2%" agree, "2 s" and "2500 ms" do not.
+- Items 4 and 3 read the subject as the date rule does, and need it to be one
+  thing on both pages: a name in the subject, a page the subject names, or two
+  pages about the same thing. A page is about its title without trailing aspect
+  words ("Refund Policy FAQ" is about the refund policy), which is also what
+  found the two date and number cases A0 gave up.
+- Item 4 needs the whole rest of the sentence to match, and the same tense. A
+  plain statement ("Tool T supports batch mode") is only read against a negated
+  one ("does not support batch mode"): without a parser that is the only safe
+  way to tell where its verb is.
+- Item 7: the number key is the whole sentence with years kept; two headings
+  that differ but share a word ("cold cache", "warm cache") are taken as
+  different conditions. Claim labels of numbers changed with it; the old labels
+  still settle, so existing reconciliation pages keep working.
+- What each page yields is cached with its parsed page, so a write reads the
+  claims of the pages around it without reading them again. On 2,000 pages of
+  35 sentences, the first lint takes about 1.4 s (1.2 s before A4) and a later
+  one 0.4 s; a single write costs what it did before, about 40 ms.
+
+The items were built together, not one at a time; precision is counted per
+rule, so the rows below show each held on its own. Thirteen cases were added to
+the set after the rules were written, so that they are not measured only on the
+cases they were shaped on: four contradictions worded differently and nine
+non-contradictions aimed at the new rules (sibling pages with "The cache is
+disabled", "the API", "p99", a past and a present tense, a condition clause,
+another currency, two projects' "Overview" pages). The last of these was
+reported at first, and titles made only of generic words no longer identify a
+page.
+
+*Baseline after A4*, 73 pairs (34 contradictions, 39 not):
+
+| Recall | found / labelled | | Precision | right / reported | |
+|--------|-----------------:|--:|-----------|-----------------:|--:|
+| date | 9 / 10 | 0.90 | date rule | 9 / 9 | 1.00 |
+| number | 11 / 11 | 1.00 | number rule | 11 / 11 | 1.00 |
+| negation | 7 / 7 | 1.00 | version rule | 2 / 2 | 1.00 |
+| attribute | 3 / 6 | 0.50 | negation rule | 7 / 7 | 1.00 |
+| | | | attribute rule | 1 / 1 | 1.00 |
+| all | 30 / 34 | 0.88 | all | 30 / 30 | 1.00 |
+
+Recall went from 0.47 to 0.88 and precision from 0.82 to 1.00. Still missed:
+"Turing" against "Alan Turing", and three attributes stated in prose ("is owned
+by Team A", "the default region is eu-west-1", "is written in Go"). Telling
+those from "Tool T is fast" and "Tool T is open source" needs judgement, which
+is what A5 hands to the agent.
 
 **A5. Candidates for the agent to judge.** *Large.* Needs A2.
 

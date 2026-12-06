@@ -531,15 +531,35 @@ See [`okf-compat-plan.md`](okf-compat-plan.md) for what is still planned.
 
 ### Contradictions
 
-`wiki_admin` `lint` already detects pages that state different numbers or dates for the same claim. Three things now consume that result.
+`wiki_admin` `lint` detects pages that state different facts about the same thing. Three things consume that result: the search envelope, `reconcile`, and the write result.
 
-**What counts as the same claim.** Two statements are compared only when their pages are related (a shared tag or a direct link) **and** they are about the same thing. A shared tag alone is not enough: "Product 3 was released in 2013" and "Product 4 was released in 2014" share a predicate, not a subject.
+**What is compared.** Five rules, each a kind of statement (`src/claims.ts`). Each is strict on purpose: it misses a contradiction sooner than it reports one that is not there. Their score on a labelled set of 73 page pairs is recorded in [the plan](contradictions-and-onboarding-plan.md#phases); every rule reports no false contradiction on it.
 
-- A date claim is about the words before its verb, without auxiliaries and a leading article: "Kubernetes was first released in 2014" is about `kubernetes`. When the clause before the verb is empty ("YOLO, which was released in 2015") the first clause that names something is used.
-- "It", "this paper" and "these", and a sentence that starts with its verb ("Released in 2015."), refer to the subject of the sentence before: "YOLO is a detector. It was released in 2015." is about `yolo`. A sentence that only points back is passed over, up to three sentences. The search stops at a heading, and at a sentence whose subject cannot be read (no "is", "was", "has" or similar verb); the claim is then about the page itself. "Its successor" is the successor of that. "This paper" on two different pages is two different papers.
-- A number is about the page it stands on, and about the other page when the sentence names that page's title. "Startup takes 103 ms" on *Product 3* and "Startup takes 104 ms" on *Product 4* are about two products. "YOLOv3 achieves 55% mAP" on a comparison page is about the *YOLOv3* page.
+| `kind` | Statements | Equal when |
+|--------|-----------|------------|
+| `date` | "released in 2019", "founded in March 1998", "born on 1815-12-10" | the same date at the precision both give: two ISO dates must be the same day, a year and a full date only the same year |
+| `number` | a number with a unit: "responds in 120 ms", "costs €49 per month", "within 14 days", "has 7 billion parameters" | the same value at the precision written: "1.5 s" and "1500 ms", "2 weeks" and "14 days", "91%" and "91.2%" agree |
+| `version` | "Service Z requires Java 17", "needs Node.js 18 or later", "depends on Spring Boot 3.2" | the same version at the precision both give: "17" and "17.0.2" agree. A list or range ("Java 17 or 21") is passed over |
+| `negation` | "Tool T supports batch mode" and "Tool T does not support batch mode"; "is rate limited" and "is not"; "can" and "cannot"; "enabled" and "disabled", "available" and "unavailable", "compatible" and "incompatible", "supported" and "unsupported", "allowed" and "forbidden", "required" and "optional" | the same polarity |
+| `attribute` | a frontmatter value on two pages of the same `type` with the same title or alias: `owner: team-a` and `owner: team-b` | the same value. Keys about the page itself (`created`, `sources`, `status`, `description`, `x-…` and the like) are not compared, nor are titles made only of generic words ("Overview", "FAQ") |
 
-Each contradiction carries its `subject` and its `kind` (`date` or `number`, the rule that found it, or `recorded`, see **Dispute** below), and the lint message names the subject: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label itself (`released in year`) is unchanged, so existing reconciliation pages keep settling what they settled.
+Two statements are compared only when everything but the value is the same:
+
+- A number's whole sentence must match, other numbers and years included, with the number and its unit replaced: "revenue grew 12% in 2023" and "revenue grew 8% in 2022" are two claims, and so are "91.2% top-1 accuracy, measured on ImageNet" and "78.4% …, measured on ObjectNet". Two numbers under headings that state different conditions ("Measured with a cold cache", "Measured with a warm cache": the headings differ and share a word) are not compared; headings with nothing in common ("Performance", "Benchmarks") are only different section names.
+- A negation needs the subject, the tense ("is" against "is not", never "was not") and the whole rest of the sentence: "does not support streaming mode" never meets "supports batch mode", and "is not rate limited for internal callers" never meets "is rate limited for external callers". Questions, sentences that start with a condition ("If …", "When …") or a clause ("In version 1, …"), and hedges ("not only", "not necessarily") are passed over.
+- Text in code blocks and inline code is not read.
+
+**Units.** The number rule knows percentages, time spans (ns to years), sizes (bytes to PB, KiB to TiB), counts (k, thousand, million, billion), currencies (€, $, £, ¥ before the amount; EUR, USD, GBP, JPY, CHF, CNY before or after), and fps, mAP, AP, parameters and layers. More come from `lint.units` in `.agent-wiki.yaml` (see [configuration](configuration.md)).
+
+**What counts as the same thing.** Two statements are compared only when their pages are related (a shared tag or a direct link) **and** they are about the same thing. A shared tag alone is not enough: "Product 3 was released in 2013" and "Product 4 was released in 2014" share a predicate, not a subject.
+
+- A page is about its title, without trailing words that name an aspect of a thing or a kind of document about it: *Refund Policy FAQ*, *YOLO History* and *Storage Defaults* are about the refund policy, YOLO and storage. *Product 5* and *Product 6* stay two things.
+- A date claim, a requirement and a negated statement are about the words before their verb, without auxiliaries and a leading article: "Kubernetes was first released in 2014" is about `kubernetes`. When the clause before the verb is empty ("YOLO, which was released in 2015") the date rule uses the first clause that names something.
+- "It", "this paper" and "these", and a sentence that starts with its verb ("Released in 2015.", a list item "- Does not support SSO."), refer to the subject of the sentence before: "YOLO is a detector. It was released in 2015." is about `yolo`. A sentence that only points back is passed over, up to three sentences. The search stops at a heading, and at a sentence whose subject cannot be read (no "is", "was", "has" or similar verb); the claim is then about the page itself. "Its successor" is the successor of that. "This paper" on two different pages is two different papers. "You" and "we" are the page's own thing.
+- A requirement or a negated statement on two pages is about one thing when its subject holds a name (a capitalised word inside the sentence, "YOLOv3", "PostgreSQL"), names one of the two pages, or both pages are about the same thing. "The cache is disabled by default" on *Product 11* and "The cache is enabled by default" on *Product 12* are about two caches. Generic abbreviations ("the API", "CPU", "SLA") are not names.
+- A number is about the page it stands on, about the other page when the sentence names that page, and about a name written before it in the sentence: "YOLOv3 achieves 57.9% mAP on COCO" on two survey pages is about YOLOv3. Only before, so "on COCO" does not make two papers' results one claim; and not after an article ("the API"), nor a measure name with one letter ("p99"). "Startup takes 103 ms" on *Product 3* and "Startup takes 104 ms" on *Product 4* are about two products.
+
+Each contradiction carries its `subject` and its `kind` (the rule that found it, or `recorded`, see **Dispute** below), and the lint message names the subject: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label is what a reconciliation page names in `reconciled_claims`: `released in year` for a date, the sentence with `?` for the number (`service a responds in ? s`), `requires java ?`, `[does not] support batch mode`, `is [not] rate limited`, `frontmatter owner`. Number labels used to be the 30 characters around the number; a reconciliation page that names a label of that form still settles its contradiction.
 
 **Limits.** Detection stops after 10,000 open contradictions; lint then sets `contradictionsTruncated` and says the list is incomplete. Settled contradictions do not count, so reconciling the first ones brings the next ones into view, and `reconcile` reads only its two pages, so any pair can be reconciled whatever the limit. A `lint` response through MCP lists the first 50 and reports `contradictionsTotal`; `wiki_admin` `worklist` with `kind: "reconcile"` lists all of them by priority.
 
@@ -580,10 +600,10 @@ The tool never picks a winner. The outcome is the caller's judgement, so the env
 
 `excerpt` is from the page written, `counter_excerpt` from the other page. Errors come first; at most 20 are listed, with `possible_conflicts_total` when there are more. Without a conflict the field is left out. Pairs between two other pages are not listed, and a pair a reconciliation page settles is not a conflict. Inside a `batch`, each write sees the pages the batch wrote or deleted before it. Off when `lint.checkContradictions` is `false`.
 
-**Dispute.** The detector compares dates and numbers. It does not see "Tool T supports batch mode" against "Tool T does not support batch mode". Anyone who does, a person or an agent, records it with `wiki_admin` `action: "dispute"`:
+**Dispute.** The detector compares the five kinds of statement above. It does not see "Tool T keeps its index in Postgres" against "Tool T keeps its index in S3": two values of something no rule knows. Anyone who does, a person or an agent, records it with `wiki_admin` `action: "dispute"`:
 
 ```bash
-agent-wiki call wiki_admin '{"action":"dispute","page_a":"tool-t.md","page_b":"tool-t-limits.md","excerpt_a":"Tool T supports batch mode.","excerpt_b":"Tool T does not support batch mode.","claim":"batch mode","by":"human:ana","note":"The 2.0 release notes list batch mode."}'
+agent-wiki call wiki_admin '{"action":"dispute","page_a":"tool-t.md","page_b":"tool-t-limits.md","excerpt_a":"Tool T keeps its index in Postgres.","excerpt_b":"Tool T keeps its index in S3.","claim":"index store","by":"human:ana","note":"The 2.0 release notes name Postgres."}'
 ```
 
 - `excerpt_a` and `excerpt_b` are required and must occur in their pages as they stand (whitespace and line breaks are ignored). The dispute is attached to that text and closes by itself when either passage changes.

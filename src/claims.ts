@@ -1,0 +1,703 @@
+/**
+ * Statements the contradiction detector compares, apart from date claims (plan A4):
+ * measured numbers with a unit, required versions, statements and their negation, and
+ * frontmatter values. Each extractor returns claims with a key; two claims can only
+ * contradict each other when their keys are equal, so a key holds everything that has to
+ * match (the subject, the predicate, the rest of the sentence) and nothing that may differ.
+ *
+ * The rules are deliberately strict. A warning that is often wrong teaches people to
+ * ignore all of them, so a rule here misses a contradiction sooner than it reports one
+ * that is not there. Each one is measured on the labelled set in
+ * src/__tests__/fixtures/contradiction-set.yaml.
+ */
+
+import {
+  claimTokens,
+  mentionsName,
+  resolveReferent,
+  sentenceEnd,
+  sentenceStart,
+  SUBJECT_DEMONSTRATIVES,
+  SUBJECT_LEADING_WORDS,
+  SUBJECT_POSSESSIVES,
+  SUBJECT_PRONOUNS,
+} from "./claim-text.js";
+
+// ── What a page is about ─────────────────────────────────────────
+
+/** Words that, at the end of a title, name an aspect of a thing or a kind of document
+ *  about it: "Refund Policy FAQ", "YOLO History" and "Storage Defaults" are about the
+ *  refund policy, YOLO and storage. */
+const ASPECT_WORDS = new Set([
+  "faq", "faqs", "notes", "guide", "guides", "overview", "history", "origin", "origins",
+  "summary", "card", "evaluation", "benchmark", "benchmarks", "profiling", "setup",
+  "internals", "runbook", "timeline", "revisions", "coverage", "checklist", "limitations",
+  "limits", "features", "introduction", "intro", "tutorial", "reference", "docs",
+  "documentation", "manual", "handbook", "details", "changelog", "readme", "primer",
+  "cheatsheet", "troubleshooting", "playbook", "basics", "results", "report", "analysis",
+  "sizing", "adoption", "deployment", "configuration", "config", "settings", "defaults",
+  "security", "performance", "requirements", "architecture", "design", "specification",
+  "spec", "properties", "facts", "release", "releases",
+]);
+
+/**
+ * What a page is about, from its title, in claim tokens: trailing aspect words are taken
+ * off, so "Refund Policy FAQ" and "Refund Policy" are about the same thing and "Product 5"
+ * and "Product 6" are not. A title made only of aspect words is kept whole.
+ */
+export function pageSubject(title: string): string {
+  const tokens = claimTokens(title);
+  let end = tokens.length;
+  while (end > 1 && ASPECT_WORDS.has(tokens[end - 1]!)) end--;
+  return tokens.slice(0, end).join(" ");
+}
+
+/** Abbreviations that name a kind of thing, not one thing: "the API" of one service is
+ *  not the API of another. */
+const GENERIC_ACRONYMS = new Set([
+  "API", "APIS", "CPU", "GPU", "RAM", "SLA", "SLO", "CDN", "TLS", "SSL", "URL", "URI", "HTTP",
+  "HTTPS", "JSON", "XML", "YAML", "CSV", "SQL", "DNS", "VM", "VMS", "OS", "UI", "UX", "CLI",
+  "SDK", "KPI", "ROI", "ETA", "FAQ", "TCP", "UDP", "IP", "IO", "ID", "IDS", "PR", "CI", "CD",
+  "QA", "PDF", "HTML", "CSS", "JS", "TS", "CEO", "CTO", "UTC", "GMT", "AM", "PM", "TODO",
+  "NOTE", "README", "EUR", "USD", "GBP", "JPY", "CHF", "CNY",
+]);
+
+/** A token that names one thing: with a digit and at least two letters (YOLOv3, GPT4),
+ *  with a capital inside (PostgreSQL), or in capitals (COCO) and not a generic abbreviation. */
+export function isNameToken(token: string): boolean {
+  if (GENERIC_ACRONYMS.has(token.toUpperCase())) return false;
+  const letters = token.match(/\p{L}/gu)?.length ?? 0;
+  if (/\p{N}/u.test(token) && letters >= 2) return true;
+  if (/\p{Ll}\p{Lu}/u.test(token)) return true;
+  return letters >= 2 && /^[\p{Lu}\p{N}]+$/u.test(token);
+}
+
+/** Words before a name that make it a common noun: "the API", "a V100". */
+const DETERMINERS = new Set(["the", "a", "an", "this", "that", "these", "those", "its", "their", "our", "my", "your", "each", "every"]);
+
+const WORD = /[\p{L}\p{N}]+(?:['’.+-][\p{L}\p{N}]+)*/gu;
+
+function words(text: string): Array<{ word: string; at: number }> {
+  return [...text.matchAll(WORD)].map((m) => ({ word: m[0]!, at: m.index ?? 0 }));
+}
+
+/**
+ * The name nearest before position `end` of `sentence`, lower-cased, or null: the subject
+ * of "YOLOv3 achieves 57.9% mAP on COCO". Only before, so that "on COCO" after the number
+ * does not make two papers' results one claim. A name after an article is a common noun
+ * ("the API"), and gives null.
+ */
+export function nameBefore(sentence: string, end: number): string | null {
+  const ws = words(sentence.slice(0, end));
+  for (let i = ws.length - 1; i >= 0; i--) {
+    if (!isNameToken(ws[i]!.word)) continue;
+    if (i > 0 && DETERMINERS.has(ws[i - 1]!.word.toLowerCase())) return null;
+    return ws[i]!.word.toLowerCase();
+  }
+  return null;
+}
+
+// ── Text the rules read ──────────────────────────────────────────
+
+/** The page body with code blanked out (offsets kept): a statement in a code block is
+ *  an example, not a claim. */
+export function proseOf(content: string): string {
+  const blank = (m: string) => m.replace(/[^\n]/g, " ");
+  return content.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, blank).replace(/`[^`\n]*`/g, blank);
+}
+
+export interface Sentence {
+  at: number;
+  text: string;
+  /** The mark that ends it: ".", "?", a line break, or "" at the end of the text. */
+  mark: string;
+  /** Its last word in claim tokens. */
+  last: string;
+}
+
+/** Each sentence of `text` with its start and the mark that ends it, skipping headings
+ *  and table rows. The rules below take this list so that a page is split once. */
+export function pageSentences(text: string): Sentence[] {
+  const out: Sentence[] = [];
+  let i = 0;
+  while (i < text.length) {
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+    if (i >= text.length) break;
+    const end = sentenceEnd(text, i);
+    let k = text.lastIndexOf("\n", i - 1) + 1;
+    while (text[k] === " " || text[k] === "\t") k++;
+    if (text[k] !== "#" && text[k] !== "|") {
+      const sentence = text.slice(i, end);
+      const tokens = claimTokens(sentence);
+      out.push({ at: i, text: sentence, mark: text[end] ?? "", last: tokens[tokens.length - 1] ?? "" });
+    }
+    i = end + 1;
+  }
+  return out;
+}
+
+/** The headings of a page with their positions, for the heading a number stands under. */
+export function headingsOf(text: string): Array<{ at: number; tokens: string[] }> {
+  return [...text.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) => ({ at: m.index ?? 0, tokens: claimTokens(m[1]!) }));
+}
+
+function headingAt(headings: Array<{ at: number; tokens: string[] }>, idx: number): string[] {
+  let found: string[] = [];
+  for (const h of headings) {
+    if (h.at > idx) break;
+    found = h.tokens;
+  }
+  return found;
+}
+
+const HEADING_FILLER = new Set(["with", "without", "from", "into", "over", "under", "about", "after", "before", "this", "that", "these", "those", "when", "where", "which", "their", "there", "and", "the", "for", "are", "was", "were", "has", "have"]);
+
+/**
+ * Two headings that state different conditions: they differ, and share a word, as "Measured
+ * with a cold cache" and "Measured with a warm cache" do. Headings with nothing in common
+ * ("Performance", "Benchmarks") are only different section names, and say nothing about
+ * whether two numbers under them measure the same thing.
+ */
+export function headingsDiffer(a: string[], b: string[]): boolean {
+  if (a.length === 0 || b.length === 0 || a.join(" ") === b.join(" ")) return false;
+  const inA = new Set(a.filter((w) => w.length >= 3 && !HEADING_FILLER.has(w)));
+  return b.some((w) => inA.has(w));
+}
+
+// ── Subjects of a statement ──────────────────────────────────────
+
+/** Sentences starting with these are conditions, not statements of fact. */
+const SUBORDINATORS = new Set(["if", "when", "whenever", "unless", "although", "though", "because", "before", "after", "until", "while", "whether", "once", "since", "where"]);
+/** A subject that is a person addressed or speaking is about the page's own thing. */
+const PERSONAL_SUBJECTS = new Set(["you", "we", "i", "one", "users", "user"]);
+const EXPLETIVES = new Set(["there", "here"]);
+const MAX_SUBJECT_TOKENS = 6;
+
+export interface StatementSubject {
+  /** In claim tokens: "tool t", "public api". */
+  subject: string;
+  /** The subject holds a name ("Plugin P", "YOLOv3"), so it is one thing wherever it is said. */
+  named: boolean;
+}
+
+/**
+ * The subject of a statement: the words from the start of the sentence to its verb, with a
+ * leading article taken off. None (the sentence starts with the verb, as a list item may)
+ * means the page; "it" and "this tool" mean what the sentence before is about; "you" means
+ * the page's own thing. Null when the words before the verb are not a plain subject: a
+ * clause ("In version 1, Tool T"), a condition ("If ..."), or too long.
+ */
+export function statementSubject(text: string, sentenceAt: number, verbAt: number, page: string): StatementSubject | null {
+  const raw = text.slice(sentenceAt, verbAt);
+  const plain = raw.replace(/\[\[[^\]]*\]\]/g, "x").replace(/\([^)]*\)/g, " ");
+  if (/[,;:—–!?"“”]/.test(plain)) return null;
+  const tokens = claimTokens(raw);
+  while (tokens.length > 0 && SUBJECT_LEADING_WORDS.has(tokens[0]!)) tokens.shift();
+  if (tokens.length === 0) return { subject: page, named: false };
+  if (tokens.length > MAX_SUBJECT_TOKENS) return null;
+  const first = tokens[0]!;
+  if (SUBORDINATORS.has(first) || EXPLETIVES.has(first)) return null;
+  if (tokens.length === 1 && PERSONAL_SUBJECTS.has(first)) return { subject: `${page} ${first}`, named: false };
+  if ((tokens.length === 1 && SUBJECT_PRONOUNS.has(first)) || SUBJECT_DEMONSTRATIVES.has(first)) {
+    return { subject: resolveReferent(text, sentenceAt, page), named: false };
+  }
+  if (SUBJECT_POSSESSIVES.has(first)) {
+    return { subject: `${resolveReferent(text, sentenceAt, page)} ${tokens.slice(1).join(" ")}`.trim(), named: false };
+  }
+  // A capital is a name only where it is not the first word of the sentence.
+  const ws = words(raw);
+  const named = ws.some((w, i) => isNameToken(w.word) || (i > 0 && /^\p{Lu}/u.test(w.word) && !GENERIC_ACRONYMS.has(w.word.toUpperCase())));
+  return { subject: tokens.join(" "), named };
+}
+
+/** Whether two statements with the same subject are about one thing: the subject is a
+ *  name, names one of the two pages, or both pages are about the same thing. */
+export function sameThing(subject: string, named: boolean, pageA: string, pageB: string): boolean {
+  return named || pageA === pageB || mentionsName(subject, pageA) || mentionsName(subject, pageB);
+}
+
+// ── Measured numbers ─────────────────────────────────────────────
+
+export interface UnitDef {
+  /** As written after a number, matched without regard to case: "ms", "days", "rps". */
+  name: string;
+  /** What it measures; numbers are compared only within one dimension. */
+  dim: string;
+  /** Multiplier to the dimension's base unit: 0.001 for "ms" in seconds. */
+  factor: number;
+}
+
+/** A unit from `lint.units` in the configuration: a name, and optionally the unit it is a
+ *  multiple of ("krps" as 1000 "rps"). */
+export interface ConfiguredUnit {
+  name: string;
+  as?: string;
+  factor?: number;
+}
+
+const unitList = (dim: string, entries: Array<[string, number]>): UnitDef[] => entries.map(([name, factor]) => ({ name, dim, factor }));
+
+/** The units the number rule knows without configuration. */
+export const DEFAULT_UNITS: readonly UnitDef[] = [
+  ...unitList("%", [["%", 1], ["percent", 1]]),
+  ...unitList("time", [
+    ["ns", 1e-9], ["µs", 1e-6], ["ms", 1e-3], ["s", 1], ["sec", 1], ["secs", 1], ["second", 1], ["seconds", 1],
+    ["min", 60], ["mins", 60], ["minute", 60], ["minutes", 60], ["h", 3600], ["hr", 3600], ["hrs", 3600], ["hour", 3600], ["hours", 3600],
+    ["day", 86400], ["days", 86400], ["week", 604800], ["weeks", 604800], ["month", 2592000], ["months", 2592000],
+    ["year", 31536000], ["years", 31536000],
+  ]),
+  ...unitList("size", [
+    ["byte", 1], ["bytes", 1], ["kb", 1e3], ["mb", 1e6], ["gb", 1e9], ["tb", 1e12], ["pb", 1e15],
+    ["kib", 1024], ["mib", 1024 ** 2], ["gib", 1024 ** 3], ["tib", 1024 ** 4],
+  ]),
+  ...unitList("count", [["k", 1e3], ["thousand", 1e3], ["million", 1e6], ["billion", 1e9], ["bn", 1e9], ["trillion", 1e12]]),
+  ...unitList("eur", [["eur", 1], ["euro", 1], ["euros", 1]]),
+  ...unitList("usd", [["usd", 1], ["dollar", 1], ["dollars", 1]]),
+  ...unitList("gbp", [["gbp", 1]]),
+  ...unitList("jpy", [["jpy", 1], ["yen", 1]]),
+  ...unitList("chf", [["chf", 1]]),
+  ...unitList("cny", [["cny", 1]]),
+  ...unitList("fps", [["fps", 1]]),
+  ...unitList("map", [["map", 1]]),
+  ...unitList("ap", [["ap", 1]]),
+  ...unitList("parameters", [["parameters", 1], ["params", 1]]),
+  ...unitList("layers", [["layers", 1]]),
+];
+
+/** The unit a dimension is shown in, in a claim label. Counts show none: "has ? users". */
+const DIM_LABEL: Record<string, string> = { time: "s", size: "bytes", count: "" };
+
+/** The units the old number rule knew; its claim labels are still accepted by
+ *  reconciliation pages written before A4. */
+const LEGACY_UNITS = new Set(["%", "fps", "ms", "s", "map", "ap", "parameters", "params", "layers", "million", "billion", "k"]);
+
+const CURRENCY_SYMBOLS: Record<string, string> = { "€": "eur", "$": "usd", "£": "gbp", "¥": "jpy" };
+const SCALES: Record<string, number> = { k: 1e3, thousand: 1e3, million: 1e6, billion: 1e9, bn: 1e9, trillion: 1e12 };
+
+const NUMBER = String.raw`\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?`;
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+export interface UnitTable {
+  units: Map<string, UnitDef>;
+  postfix: RegExp;
+  prefix: RegExp;
+}
+
+/** The default units plus those configured. A configured unit with `as` is a multiple of
+ *  a known unit and is compared with it; without, it is a dimension of its own. */
+export function unitTable(configured: readonly ConfiguredUnit[] = []): UnitTable {
+  const units = new Map<string, UnitDef>();
+  for (const u of DEFAULT_UNITS) units.set(u.name, u);
+  for (const c of configured) {
+    const name = c.name.trim().toLowerCase();
+    if (!name) continue;
+    const base = c.as ? units.get(c.as.trim().toLowerCase()) : undefined;
+    const factor = c.factor ?? 1;
+    units.set(name, base ? { name, dim: base.dim, factor: factor * base.factor } : { name, dim: (c.as ?? name).trim().toLowerCase(), factor });
+  }
+  const names = [...units.keys()].sort((a, b) => b.length - a.length).map(escapeRegex);
+  const postfix = new RegExp(String.raw`(?<![\p{L}\p{N}.,])(${NUMBER})\s?(${names.join("|")})(?![\p{L}\p{N}])`, "giu");
+  const scales = Object.keys(SCALES).join("|");
+  const prefix = new RegExp(
+    String.raw`(?:([€$£¥])|\b(EUR|USD|GBP|JPY|CHF|CNY)\s)\s?(${NUMBER})(?:\s?(${scales})(?![\p{L}\p{N}]))?`,
+    "gu",
+  );
+  return { units, postfix, prefix };
+}
+
+export interface NumberClaim {
+  /** The sentence with this number replaced by N and its unit by its dimension. */
+  key: string;
+  /** The key as shown, with "?" for the number. */
+  label: string;
+  /** The label the number rule gave this claim before A4, for reconciliation pages that
+   *  name it. Undefined for a unit the old rule did not know. */
+  legacyLabel?: string;
+  /** In the dimension's base unit. */
+  value: number;
+  /** Half the last written digit, in the base unit: "91%" is anything from 90.5 to 91.5. */
+  half: number;
+  excerpt: string;
+  /** The sentence in claim tokens, for whether it names a page. */
+  sentence: string;
+  /** The name written nearest before the number, or null. */
+  name: string | null;
+  /** The heading the number stands under, in claim tokens. */
+  heading: string[];
+}
+
+/** Every number with a known unit in `text` (which proseOf has been applied to). */
+export function numberClaims(text: string, table: UnitTable): NumberClaim[] {
+  type Hit = { start: number; end: number; value: number; half: number; dim: string; unit?: string };
+  const hits: Hit[] = [];
+  const parse = (num: string) => {
+    const plain = num.replace(/,/g, "");
+    const decimals = plain.includes(".") ? plain.length - plain.indexOf(".") - 1 : 0;
+    return { n: parseFloat(plain), half: 0.5 * 10 ** -decimals };
+  };
+  for (const m of text.matchAll(table.prefix)) {
+    const dim = m[1] ? CURRENCY_SYMBOLS[m[1]]! : m[2]!.toLowerCase();
+    const { n, half } = parse(m[3]!);
+    const scale = m[4] ? SCALES[m[4].toLowerCase()]! : 1;
+    hits.push({ start: m.index!, end: m.index! + m[0]!.length, value: n * scale, half: half * scale, dim });
+  }
+  for (const m of text.matchAll(table.postfix)) {
+    const unit = m[2]!.toLowerCase();
+    const def = table.units.get(unit)!;
+    // "the 1990s" is a decade, not 1990 seconds.
+    if (unit === "s" && !/\s/.test(m[0]!) && /^\d{3}0$/.test(m[1]!)) continue;
+    const { n, half } = parse(m[1]!);
+    const start = m.index!;
+    const end = start + m[0]!.length;
+    if (hits.some((h) => h.start < end && start < h.end)) continue; // "$5k" is one amount
+    hits.push({ start, end, value: n * def.factor, half: half * def.factor, dim: def.dim, unit });
+  }
+
+  const headings = headingsOf(text);
+  const claims: NumberClaim[] = [];
+  for (const h of hits.sort((a, b) => a.start - b.start)) {
+    const s0 = Math.max(sentenceStart(text, h.start), h.start - 200);
+    const s1 = Math.min(sentenceEnd(text, h.end), h.end + 200);
+    const before = text.slice(s0, h.start);
+    const after = text.slice(h.end, s1);
+    const dimLabel = DIM_LABEL[h.dim] ?? h.dim;
+    const keyTokens = [...claimTokens(before), "N", ...(dimLabel ? [dimLabel] : []), ...claimTokens(after)];
+    const key = keyTokens.join(" ");
+    const claim: NumberClaim = {
+      key,
+      label: keyTokens.map((t) => (t === "N" ? "?" : t)).join(" ").slice(0, 160),
+      value: h.value,
+      half: h.half,
+      excerpt: text.slice(s0, s1).replace(/\s+/g, " ").trim(),
+      sentence: claimTokens(text.slice(s0, s1)).join(" "),
+      name: nameBefore(text.slice(s0, s1), h.start - s0),
+      heading: headingAt(headings, h.start),
+    };
+    if (h.unit && LEGACY_UNITS.has(h.unit)) claim.legacyLabel = legacyNumberLabel(text, h.start, h.end);
+    claims.push(claim);
+  }
+  return claims;
+}
+
+/** The claim label of the number rule before A4: the 30 characters on either side of the
+ *  number, units normalised, numbers as "?". */
+function legacyNumberLabel(text: string, start: number, end: number): string {
+  const context = text.slice(Math.max(0, start - 30), Math.min(text.length, end + 30)).replace(/\n/g, " ").trim();
+  const key = context
+    .replace(/\bms\b/gi, "s")
+    .replace(/\bmillion\b/gi, "count")
+    .replace(/\bbillion\b/gi, "count")
+    .replace(/\bk\b/g, "count")
+    .replace(/\d+\.?\d*/g, "N")
+    .toLowerCase()
+    .slice(0, 60);
+  return key.replace(/\bn\b/gi, "?");
+}
+
+/** Two measurements agree when they are equal at the precision the less precise one is
+ *  written in: "about 91%" and "91.2%", or "1.5 s" and "1500 ms". */
+export function sameMeasure(a: Pick<NumberClaim, "value" | "half">, b: Pick<NumberClaim, "value" | "half">): boolean {
+  const tolerance = Math.max(a.half, b.half);
+  return Math.abs(a.value - b.value) < tolerance - 1e-12 * Math.max(Math.abs(a.value), Math.abs(b.value), 1);
+}
+
+// ── Dates ────────────────────────────────────────────────────────
+
+/** Two dates agree at the precision both give: two ISO dates must be the same day, a year
+ *  and a full date only the same year. */
+export function sameDate(a: string, b: string): boolean {
+  const iso = /^\d{4}-\d{2}-\d{2}$/;
+  return iso.test(a) && iso.test(b) ? a === b : a.slice(0, 4) === b.slice(0, 4);
+}
+
+// ── Required versions ────────────────────────────────────────────
+
+export interface VersionClaim {
+  key: string;
+  label: string;
+  subject: string;
+  named: boolean;
+  version: string;
+  excerpt: string;
+}
+
+const REQUIREMENT = /\b(requires|require|needs|need|depends on|depend on)\s+(at least\s+)?((?:\.?[A-Z][\w.+#-]*)(?:\s+[A-Z][\w.+#-]*)?)\s+v?(\d+(?:\.\d+){0,3})(?![\w.])/g;
+const VERB_FORM: Record<string, string> = { requires: "requires", require: "requires", needs: "needs", need: "needs", "depends on": "depends on", "depend on": "depends on" };
+
+/** "Service Z requires Java 17": what needs which version of what. A list or a range of
+ *  versions ("Java 17 or 21", "17-21") is not one requirement and is passed over. */
+export function versionClaims(text: string, page: string, list: Sentence[] = pageSentences(text)): VersionClaim[] {
+  const out: VersionClaim[] = [];
+  if (!/\b(?:requires?|needs?|depends? on)\s/.test(text)) return out;
+  for (const s of list) {
+    for (const m of s.text.matchAll(REQUIREMENT)) {
+      let tail = s.text.slice(m.index! + m[0]!.length);
+      if (/^\s*(?:,|or|and|to|–|-|\/)\s*v?\d/i.test(tail)) continue;
+      const atLeast = m[2] ? " at least" : "";
+      const later = /^\s*(?:\+|or (?:later|higher|newer|above|greater))/i.exec(tail);
+      if (later) tail = tail.slice(later[0].length);
+      const orLater = later ? " or later" : "";
+      const subject = statementSubject(text, s.at, s.at + m.index!, page);
+      if (!subject) continue;
+      const verb = VERB_FORM[m[1]!.toLowerCase()]!;
+      const name = claimTokens(m[3]!).join(" ");
+      const rest = claimTokens(tail).join(" ");
+      out.push({
+        key: [subject.subject, verb, atLeast, name, orLater, rest].join("\u0000"),
+        label: `${verb}${atLeast} ${name} ?${orLater}${rest ? ` ${rest}` : ""}`,
+        subject: subject.subject,
+        named: subject.named,
+        version: m[4]!,
+        excerpt: s.text.trim(),
+      });
+    }
+  }
+  return out;
+}
+
+/** Two versions agree at the precision both give: "17" and "17.0.2" agree, "17" and "21"
+ *  do not. */
+export function sameVersion(a: string, b: string): boolean {
+  const pa = a.split(".").map(Number);
+  const pb = b.split(".").map(Number);
+  for (let i = 0; i < Math.min(pa.length, pb.length); i++) if (pa[i] !== pb[i]) return false;
+  return true;
+}
+
+// ── Statements and their negation ────────────────────────────────
+
+export interface PolarClaim {
+  key: string;
+  label: string;
+  subject: string;
+  named: boolean;
+  positive: boolean;
+  excerpt: string;
+}
+
+/** Auxiliaries a statement can be negated at, and the class two of them must share to be
+ *  compared: "is" and "are" are one, "is" and "was" are not (a past state may have ended). */
+const AUX_CLASS: Record<string, string> = {
+  is: "is", are: "is", "isn't": "is", "aren't": "is", "isn’t": "is", "aren’t": "is",
+  was: "was", were: "was", "wasn't": "was", "weren't": "was", "wasn’t": "was", "weren’t": "was",
+  can: "can", cannot: "can", "can't": "can", "can’t": "can",
+  will: "will", "won't": "will", "won’t": "will",
+  must: "must", "mustn't": "must", "mustn’t": "must",
+  should: "should", "shouldn't": "should", "shouldn’t": "should",
+  has: "has", have: "has", "hasn't": "has", "haven't": "has", "hasn’t": "has", "haven’t": "has",
+  does: "do", do: "do", "doesn't": "do", "don't": "do", "doesn’t": "do", "don’t": "do",
+  did: "did", "didn't": "did", "didn’t": "did",
+};
+
+/** Words that pair with "not" without denying the rest: "not only", "not necessarily". */
+const HEDGES = new Set(["only", "just", "merely", "necessarily", "exactly", "quite", "yet"]);
+
+/** Words that are "not" plus another: "disabled" is "not enabled". */
+const ANTONYMS: Record<string, string> = {
+  disabled: "enabled", unavailable: "available", incompatible: "compatible", unsupported: "supported",
+  forbidden: "allowed", disallowed: "allowed", optional: "required",
+};
+const MAX_AUX_INDEX = MAX_SUBJECT_TOKENS + 1;
+
+/**
+ * Statements that can be negated: "Tool T supports batch mode", "The public API is not rate
+ * limited", "Plugin P cannot run offline", "Encryption at rest is disabled by default". The
+ * key is the subject, the auxiliary and the whole rest of the sentence, so "does not support
+ * streaming mode" never meets "supports batch mode", and "is not rate limited for internal
+ * callers" never meets "is rate limited for external callers".
+ *
+ * A statement with a full verb and no auxiliary ("Tool T supports batch mode") is found by
+ * matching it against the negated statements ("does not support batch mode"): without a
+ * parser that is the only safe way to tell where its verb is.
+ */
+export function polarClaims(text: string, page: string, list: Sentence[] = pageSentences(text)): { claims: PolarClaim[]; doNegatives: PolarClaim[] } {
+  const claims: PolarClaim[] = [];
+  const doNegatives: PolarClaim[] = [];
+  for (const s of list) {
+    if (s.mark === "?" || s.mark === "？") continue;
+    const ws = words(s.text);
+    const lower = ws.map((w) => w.word.toLowerCase().replace(/’/g, "'"));
+    const auxAt = lower.findIndex((w, i) => i <= MAX_AUX_INDEX && AUX_CLASS[w] !== undefined);
+    if (auxAt < 0) continue;
+    const aux = lower[auxAt]!;
+    const cls = AUX_CLASS[aux]!;
+    let positive = !(aux.endsWith("n't") || aux === "cannot");
+    let restAt = auxAt + 1;
+    if (positive && lower[restAt] === "not") {
+      positive = false;
+      restAt++;
+    }
+    if (restAt >= ws.length || HEDGES.has(lower[restAt]!)) continue;
+    const subject = statementSubject(text, s.at, s.at + ws[auxAt]!.at, page);
+    if (!subject) continue;
+
+    if (cls === "do" || cls === "did") {
+      // "does not support batch mode": the verb, then the rest.
+      const verb = lower[restAt]!;
+      const rest = claimTokens(s.text.slice(ws[restAt]!.at + ws[restAt]!.word.length)).join(" ");
+      if (!rest) continue;
+      const claim: PolarClaim = {
+        key: [subject.subject, cls, verb, rest].join("\u0000"),
+        label: `${cls === "did" ? "[did not]" : "[does not]"} ${verb} ${rest}`,
+        subject: subject.subject,
+        named: subject.named,
+        positive,
+        excerpt: s.text.trim(),
+      };
+      if (!positive) doNegatives.push(claim);
+      claims.push(claim);
+      continue;
+    }
+
+    const rest = claimTokens(s.text.slice(ws[restAt]!.at));
+    for (let i = 0; i < Math.min(2, rest.length); i++) {
+      const plain = ANTONYMS[rest[i]!];
+      if (plain) {
+        rest[i] = plain;
+        positive = !positive;
+        break;
+      }
+    }
+    if (rest.length === 0) continue;
+    claims.push({
+      key: [subject.subject, cls, rest.join(" ")].join("\u0000"),
+      label: `${cls} [not] ${rest.join(" ")}`,
+      subject: subject.subject,
+      named: subject.named,
+      positive,
+      excerpt: s.text.trim(),
+    });
+  }
+  return { claims, doNegatives };
+}
+
+/** The base forms a verb as written may have: "supports" → support, "processes" →
+ *  process, "applies" → apply, "supported" → support, "stopped" → stop. */
+function baseForms(word: string): Array<{ base: string; tense: "do" | "did" }> {
+  const out: Array<{ base: string; tense: "do" | "did" }> = [{ base: word, tense: "do" }];
+  if (word === "has") out.push({ base: "have", tense: "do" });
+  if (word === "had") out.push({ base: "have", tense: "did" });
+  if (word.endsWith("ies")) out.push({ base: `${word.slice(0, -3)}y`, tense: "do" });
+  if (word.endsWith("es")) out.push({ base: word.slice(0, -2), tense: "do" });
+  if (word.endsWith("s")) out.push({ base: word.slice(0, -1), tense: "do" });
+  if (word.endsWith("ied")) out.push({ base: `${word.slice(0, -3)}y`, tense: "did" });
+  if (word.endsWith("ed")) {
+    out.push({ base: word.slice(0, -2), tense: "did" }, { base: word.slice(0, -1), tense: "did" });
+    if (/(.)\1ed$/.test(word)) out.push({ base: word.slice(0, -3), tense: "did" });
+  }
+  return out;
+}
+
+/** The negated do-statements of a wiki, ready to match plain statements against. */
+export interface NegatedIndex {
+  byKey: Map<string, PolarClaim>;
+  /** The rest of each, after the verb: "batch mode". */
+  rests: Set<string>;
+  /** The last word of each rest, to pass over most sentences at once. */
+  lastWords: Set<string>;
+}
+
+export function negatedIndex(negated: Iterable<PolarClaim>): NegatedIndex {
+  const index: NegatedIndex = { byKey: new Map(), rests: new Set(), lastWords: new Set() };
+  for (const c of negated) {
+    const rest = c.key.split("\u0000")[3]!;
+    index.byKey.set(c.key, c);
+    index.rests.add(rest);
+    index.lastWords.add(rest.slice(rest.lastIndexOf(" ") + 1));
+  }
+  return index;
+}
+
+/**
+ * The plain statements in `text` that a negated one denies: for "Tool T does not support
+ * batch mode", the sentence "Tool T supports batch mode".
+ */
+export function affirmedClaims(text: string, page: string, negated: NegatedIndex, list: Sentence[] = pageSentences(text)): PolarClaim[] {
+  if (negated.byKey.size === 0) return [];
+  const out: PolarClaim[] = [];
+  for (const s of list) {
+    if (!negated.lastWords.has(s.last)) continue;
+    const ws = words(s.text);
+    for (let i = 0; i < Math.min(ws.length - 1, MAX_AUX_INDEX + 1); i++) {
+      const lower = ws[i]!.word.toLowerCase();
+      // An auxiliary ends the subject; "has" may be the verb itself ("does not have").
+      if (AUX_CLASS[lower] !== undefined && lower !== "has" && lower !== "have") break;
+      const rest = claimTokens(s.text.slice(ws[i]!.at + ws[i]!.word.length)).join(" ");
+      if (!negated.rests.has(rest)) continue;
+      const subject = statementSubject(text, s.at, s.at + ws[i]!.at, page);
+      if (!subject) continue;
+      const hit = baseForms(lower)
+        .map((f) => negated.byKey.get([subject.subject, f.tense, f.base, rest].join("\u0000")))
+        .find((c) => c !== undefined);
+      if (hit) {
+        out.push({ ...hit, named: subject.named, positive: true, excerpt: s.text.trim() });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+// ── Frontmatter ──────────────────────────────────────────────────
+
+/** Keys that say something about the page, not about the thing it describes. */
+const BOOKKEEPING_KEYS = new Set([
+  "title", "type", "tags", "aliases", "alias", "created", "updated", "date", "sources", "sources_sha",
+  "generated", "verified", "synthesis", "unsupported", "legacyUnsupported", "reconciles",
+  "reconciled_claims", "decisions", "disputes", "dispute", "derived_from", "okf_version",
+  "description", "summary", "status", "id", "slug", "license", "version", "author", "authors",
+  "confidence", "draft", "weight", "order", "layout", "links", "related", "parent",
+]);
+
+/** Title words that name no thing of their own: "Overview", "Getting Started". */
+const GENERIC_TITLE_WORDS = new Set(["home", "index", "about", "contents", "getting", "started", "main", "misc", "todo", "welcome", "start", "here"]);
+
+/** The identities a page describes: its title and its aliases, in claim tokens. A title
+ *  made only of generic words ("Overview", "FAQ") names no one thing: two projects may each
+ *  have an "Overview" page, and is left out. */
+export function pageIdentities(title: string, fm: Record<string, unknown>): string[] {
+  const names = [title];
+  const aliases = fm.aliases ?? fm.alias;
+  for (const a of Array.isArray(aliases) ? aliases : aliases === undefined ? [] : [aliases]) {
+    if (typeof a === "string") names.push(a);
+  }
+  const out = new Set<string>();
+  for (const name of names) {
+    const tokens = claimTokens(name);
+    if (tokens.some((t) => !ASPECT_WORDS.has(t) && !GENERIC_TITLE_WORDS.has(t))) out.add(tokens.join(" "));
+  }
+  return [...out];
+}
+
+/** The frontmatter values that describe the thing: scalars under keys that are not
+ *  bookkeeping, as compared and as written. */
+export function frontmatterValues(fm: Record<string, unknown>): Map<string, { compare: string; shown: string }> {
+  const out = new Map<string, { compare: string; shown: string }>();
+  for (const [key, value] of Object.entries(fm)) {
+    if (BOOKKEEPING_KEYS.has(key) || /^(x[-_]|okf)/i.test(key)) continue;
+    let shown: string;
+    if (value instanceof Date) shown = Number.isNaN(value.getTime()) ? "" : value.toISOString().slice(0, 10);
+    else if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") shown = String(value);
+    else continue;
+    const compare = shown.trim().replace(/\s+/g, " ").toLowerCase();
+    if (compare) out.set(key, { compare, shown: shown.trim() });
+  }
+  return out;
+}
+
+// ── One page ─────────────────────────────────────────────────────
+
+/** Everything the detector reads out of one page. */
+export interface PageClaims {
+  /** What the page is about, from its title (pageSubject). */
+  subject: string;
+  /** The page body with code blanked out. */
+  content: string;
+  sentences: Sentence[];
+  dates: Array<{ label: string; subject: string; excerpt: string; value: number; rawValue: string }>;
+  numbers: NumberClaim[];
+  versions: VersionClaim[];
+  polar: { claims: PolarClaim[]; doNegatives: PolarClaim[] };
+  /** "<type>\u0000<title or alias>" for each identity of a typed page. */
+  identities: string[];
+}

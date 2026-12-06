@@ -1,0 +1,198 @@
+/**
+ * The claim rules of the contradiction detector (plan A4), one by one. Their score on the
+ * labelled set is in src/__tests__/contradiction-set.test.ts; these tests pin the edges.
+ */
+
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import yaml from "js-yaml";
+import { Wiki } from "./wiki.js";
+import {
+  headingsDiffer, nameBefore, numberClaims, pageIdentities, pageSubject, polarClaims, proseOf,
+  sameDate, sameMeasure, sameVersion, unitTable, versionClaims,
+} from "./claims.js";
+
+const units = unitTable();
+const measure = (text: string) => {
+  const [c] = numberClaims(text, units);
+  if (!c) throw new Error(`no number in ${text}`);
+  return c;
+};
+
+describe("number claims", () => {
+  it("compares at the precision written, across units", () => {
+    expect(sameMeasure(measure("takes 1.5 s."), measure("takes 1500 ms."))).toBe(true);
+    expect(sameMeasure(measure("takes 2 s."), measure("takes 2500 ms."))).toBe(false);
+    expect(sameMeasure(measure("reaches 91% accuracy."), measure("reaches 91.2% accuracy."))).toBe(true);
+    expect(sameMeasure(measure("reaches 91.2% accuracy."), measure("reaches 91.4% accuracy."))).toBe(false);
+    expect(sameMeasure(measure("within 2 weeks."), measure("within 14 days."))).toBe(true);
+    expect(sameMeasure(measure("has 7 billion parameters."), measure("has 7000 million parameters."))).toBe(true);
+    expect(sameMeasure(measure("holds 1,500 MB."), measure("holds 1.5 GB."))).toBe(true);
+  });
+
+  it("keys a number by its whole sentence, with other numbers and years kept", () => {
+    expect(measure("Revenue grew 12% in 2023.").key).toBe("revenue grew N % in 2023");
+    expect(measure("Service A responds in 120 ms.").label).toBe("service a responds in ? s");
+    expect(measure("Product Y has 2 million users.").label).toBe("product y has ? users");
+    expect(measure("Model N reaches 91.2% top-1 accuracy, measured on ImageNet.").key)
+      .not.toBe(measure("Model N reaches 78.4% top-1 accuracy, measured on ObjectNet.").key);
+  });
+
+  it("reads currencies before or after the amount, and keeps them apart", () => {
+    expect(measure("costs €49 per month.").key).toBe("costs N eur per month");
+    expect(measure("costs 49 EUR per month.").key).toBe("costs N eur per month");
+    expect(measure("costs $2 million.").value).toBe(2e6);
+    expect(measure("costs $55 per month.").key).toBe("costs N usd per month");
+    expect(numberClaims("costs $5k.", units)).toHaveLength(1);
+  });
+
+  it("does not read a decade, a version or a word that starts with a unit", () => {
+    expect(numberClaims("Popular in the 1990s.", units)).toEqual([]);
+    expect(numberClaims("YOLOv3 achieves great results.", units)).toEqual([]);
+    expect(numberClaims("Ships 10 apples.", units)).toEqual([]);
+  });
+
+  it("takes configured units, alone or as a multiple of another", () => {
+    const table = unitTable([{ name: "rps" }, { name: "krps", as: "rps", factor: 1000 }, { name: "hops", as: "unknown" }]);
+    const [a] = numberClaims("The gateway handles 2 krps.", table);
+    const [b] = numberClaims("The gateway handles 2000 rps.", table);
+    expect(a!.key).toBe(b!.key);
+    expect(sameMeasure(a!, b!)).toBe(true);
+    expect(numberClaims("Takes 3 hops.", table)[0]!.key).toBe("takes N unknown");
+    expect(numberClaims("The gateway handles 2 krps.", units)).toEqual([]);
+  });
+
+  it("takes the name written before the number, not after, and not after an article", () => {
+    expect(nameBefore("YOLOv3 achieves 57.9% mAP on COCO.", 15)).toBe("yolov3");
+    expect(nameBefore("The API responds in 120 ms.", 20)).toBeNull();
+    expect(nameBefore("p99 latency is 120 ms.", 15)).toBeNull();
+    expect(nameBefore("Startup takes 103 ms.", 14)).toBeNull();
+  });
+
+  it("tells a condition in a heading from a different section name", () => {
+    expect(headingsDiffer(["measured", "with", "a", "cold", "cache"], ["measured", "with", "a", "warm", "cache"])).toBe(true);
+    expect(headingsDiffer(["performance"], ["benchmarks"])).toBe(false);
+    expect(headingsDiffer([], ["warm", "cache"])).toBe(false);
+  });
+
+  it("does not read code", () => {
+    const text = "Intro.\n\n```\nsleep 30 s\n```\n\nRun `wait 5 s` first.";
+    expect(numberClaims(proseOf(text), units)).toEqual([]);
+  });
+});
+
+describe("dates and versions", () => {
+  it("compares dates at the precision both give", () => {
+    expect(sameDate("2021-03-01", "2021-11-30")).toBe(false);
+    expect(sameDate("2019-04-01", "2019")).toBe(true);
+    expect(sameDate("2019", "2020")).toBe(false);
+  });
+
+  it("compares versions at the precision both give", () => {
+    expect(sameVersion("17", "17.0.2")).toBe(true);
+    expect(sameVersion("17", "21")).toBe(false);
+    expect(sameVersion("3.10", "3.9")).toBe(false);
+  });
+
+  it("reads a requirement, and passes over lists and ranges", () => {
+    expect(versionClaims("Service Z requires Java 17.", "service z")[0]).toMatchObject({ subject: "service z", version: "17", label: "requires java ?" });
+    expect(versionClaims("It requires at least Node.js 18 or later.", "cli")[0]).toMatchObject({ label: "requires at least node.js ? or later" });
+    expect(versionClaims("Service Z requires Java 17 or 21.", "service z")).toEqual([]);
+    expect(versionClaims("Service Z requires Java 17-21.", "service z")).toEqual([]);
+  });
+});
+
+describe("statements and their negation", () => {
+  const keyOf = (text: string, page = "page") => polarClaims(text, page).claims[0];
+
+  it("keys the subject, the auxiliary and the whole rest of the sentence", () => {
+    const yes = keyOf("The public API is rate limited.")!;
+    const no = keyOf("The public API is not rate limited.")!;
+    expect(yes.key).toBe(no.key);
+    expect([yes.positive, no.positive]).toEqual([true, false]);
+    expect(keyOf("The API is rate limited for external callers.")!.key).not.toBe(keyOf("The API is not rate limited for internal callers.")!.key);
+    expect(keyOf("Tool T is rate limited.")!.key).not.toBe(keyOf("Tool T was not rate limited.")!.key);
+  });
+
+  it("reads an antonym as a negation", () => {
+    const on = keyOf("Encryption at rest is enabled by default.")!;
+    const off = keyOf("Encryption at rest is disabled by default.")!;
+    expect(on.key).toBe(off.key);
+    expect(off.positive).toBe(false);
+  });
+
+  it("passes over questions, conditions, clauses before the subject and hedges", () => {
+    expect(keyOf("Is the API rate limited?")).toBeUndefined();
+    expect(keyOf("If the flag is set, the API is not rate limited.")).toBeUndefined();
+    expect(keyOf("In version 1, Tool T is not rate limited.")).toBeUndefined();
+    expect(keyOf("Tool T is not only fast but cheap.")).toBeUndefined();
+  });
+
+  it("reads a missing subject as the page, and a personal one as about the page", () => {
+    expect(keyOf("- Does not support single sign-on.", "tool r")!.subject).toBe("tool r");
+    expect(keyOf("You cannot change the region.", "free plan")!.subject).toBe("free plan you");
+  });
+});
+
+describe("what a page is about", () => {
+  it("takes aspect words off the end of a title", () => {
+    expect(pageSubject("Refund Policy FAQ")).toBe("refund policy");
+    expect(pageSubject("Product X Release Notes")).toBe("product x");
+    expect(pageSubject("Kafka Streams")).toBe("kafka streams");
+    expect(pageSubject("Overview")).toBe("overview");
+  });
+
+  it("does not take a generic title as an identity", () => {
+    expect(pageIdentities("Overview", {})).toEqual([]);
+    expect(pageIdentities("Billing Service", { aliases: ["Billing", "FAQ"] })).toEqual(["billing service", "billing"]);
+  });
+});
+
+describe("in a wiki", () => {
+  let root: string;
+  let wiki: Wiki;
+  const page = (title: string, body: string, extra = "") => `---\ntitle: ${title}\ntype: concept\ntags: [gateway]\n${extra}---\n${body}\n`;
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "claims-"));
+    Wiki.init(root);
+    wiki = new Wiki(root);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("uses the units in lint.units", () => {
+    wiki.write("gateway.md", page("Gateway", "The gateway handles 2 krps."));
+    wiki.write("gateway-load.md", page("Gateway Load Test", "The gateway handles 2500 rps."));
+    expect(wiki.contradictionState().active).toEqual([]);
+
+    const configPath = join(root, ".agent-wiki.yaml");
+    const config = yaml.load(readFileSync(configPath, "utf-8")) as { lint: Record<string, unknown> };
+    config.lint.units = ["rps", { name: "krps", as: "rps", factor: 1000 }];
+    writeFileSync(configPath, yaml.dump(config));
+    const configured = new Wiki(root);
+    expect(configured.contradictionState().active).toMatchObject([{ kind: "number", claim: "the gateway handles ? rps" }]);
+  });
+
+  it("still takes a reconciliation page that names a number claim the way the rule labelled it before", () => {
+    wiki.write("service-a.md", page("Service A", "Service A responds in 120 ms."));
+    wiki.write("service-a-bench.md", page("Service A Benchmarks", "Service A responds in 180 ms."));
+    const [found] = wiki.contradictionState().active;
+    expect(found).toMatchObject({ kind: "number", claim: "service a responds in ? s" });
+
+    wiki.write("reconciliation.md", `---\ntitle: Latency\ntype: synthesis\nreconciles: [service-a.md, service-a-bench.md]\nreconciled_claims: ["service a responds in ? s."]\n---\nSettled.\n`);
+    const state = wiki.contradictionState();
+    expect(state.active).toEqual([]);
+    expect(state.reconciled.map((c) => c.claim)).toEqual(["service a responds in ? s."]);
+  });
+
+  it("compares frontmatter only between pages of one type about one thing", () => {
+    wiki.write("billing.md", page("Billing Service", "Sends invoices.", "owner: team-a\ntier: 1\n"));
+    wiki.write("billing-2.md", page("Billing", "Charges cards.", "aliases: [Billing Service]\nowner: team-b\ntier: 1\nupdated: 2020-01-01\n"));
+    wiki.write("billing-guide.md", `---\ntitle: Billing Service\ntype: guide\ntags: [gateway]\nowner: sre\n---\nHow to restart it.\n`);
+    const found = wiki.contradictionState().active;
+    expect(found).toMatchObject([{ kind: "attribute", claim: "frontmatter owner", subject: "billing service" }]);
+    expect([found[0]!.excerptA, found[0]!.excerptB].sort()).toEqual(["owner: team-a", "owner: team-b"]);
+  });
+});

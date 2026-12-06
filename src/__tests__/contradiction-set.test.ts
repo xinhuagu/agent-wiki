@@ -38,9 +38,12 @@ interface Case {
  * of the pairs a rule reported, the share that truly contradict.
  */
 const BASELINE = {
-  recall: { date: 0.7, number: 0.7, negation: 0, attribute: 0, all: 0.47 },
-  precision: { date: 1, number: 0.7, all: 0.82 },
+  recall: { date: 0.9, number: 1, negation: 1, attribute: 0.5, all: 0.88 },
+  precision: { date: 1, number: 1, version: 1, negation: 1, attribute: 1, all: 1 },
 };
+
+/** The kinds of finding the detector reports, one per rule. */
+const RULES = ["date", "number", "version", "negation", "attribute"];
 
 const CASES = yaml.load(readFileSync(join(import.meta.dirname, "fixtures", "contradiction-set.yaml"), "utf-8")) as Case[];
 
@@ -83,7 +86,7 @@ function score(results: Scored[]) {
     recall[kind] = { found: labelled.filter((r) => r.found.length > 0).length, total: labelled.length };
   }
   const precision: Record<string, { right: number; reported: number }> = {};
-  for (const kind of ["date", "number", "all"]) {
+  for (const kind of [...RULES, "all"]) {
     const reported = results.filter((r) => r.found.some((f) => kind === "all" || f.kind === kind));
     precision[kind] = { right: reported.filter((r) => r.case.label !== "none").length, reported: reported.length };
   }
@@ -105,7 +108,7 @@ describe("contradiction detector on the labelled set", () => {
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  it("is a set of about 60 pairs, half of them tempting non-contradictions", () => {
+  it("is a set of at least 60 pairs, about half of them tempting non-contradictions", () => {
     const ids = CASES.map((c) => c.id);
     expect(new Set(ids).size).toBe(ids.length);
     expect(CASES.length).toBeGreaterThanOrEqual(60);
@@ -154,7 +157,7 @@ describe("contradiction detector on the labelled set", () => {
     for (const r of results) {
       for (const f of r.found) {
         expect([f.pageA, f.pageB].sort()).toEqual([`${r.case.id}/a.md`, `${r.case.id}/b.md`]);
-        expect(["date", "number"]).toContain(f.kind);
+        expect(RULES).toContain(f.kind);
       }
     }
   });

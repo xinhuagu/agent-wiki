@@ -277,7 +277,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
         description:
           "Create or update a wiki page. Content should include YAML frontmatter (title, type, tags, sources) and Markdown body. Timestamps (created/updated) are auto-managed. Auto-routes root-level pages to matching topic subdirectories (via frontmatter `topic` field or tag matching). Auto-links: scans body for mentions of existing page titles and injects [[slug|text]] links automatically (skips code blocks, existing links, URLs). Wiki pages are MUTABLE — they represent compiled knowledge that improves over time. " +
           "Set `return_content: true` to include the final written content in the response — eliminates the follow-up wiki_read call in write-then-reference workflows. " +
-          "When the page states a date or number that a related page (shared tag or link) states differently, or a recorded dispute names it, the response lists them in `possible_conflicts` with both excerpts. The write is never refused for it.",
+          "When the page states a date, number, required version, negation or frontmatter value that a related page (shared tag or link) states differently, or a recorded dispute names it, the response lists them in `possible_conflicts` with both excerpts. The write is never refused for it.",
         inputSchema: {
           type: "object" as const,
           properties: {
@@ -1980,9 +1980,9 @@ function reconcileSide(page: WikiPage, excerpt: string): Record<string, unknown>
 /** How a set of contradictions came to be known, for a rationale. */
 function howFound(list: Array<{ kind?: string }>): string {
   const recorded = list.filter((c) => c.kind === "recorded").length;
-  if (recorded === 0) return "found by pattern matching on numbers and dates";
+  if (recorded === 0) return "found by pattern matching on dates, numbers, versions, negations and frontmatter";
   if (recorded === list.length) return "recorded with wiki_admin action:dispute";
-  return "found by pattern matching on numbers and dates, or recorded with wiki_admin action:dispute";
+  return "found by pattern matching on dates, numbers, versions, negations and frontmatter, or recorded with wiki_admin action:dispute";
 }
 
 /**

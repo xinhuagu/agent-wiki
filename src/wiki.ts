@@ -83,6 +83,8 @@ export interface LintReport {
 
 export interface Contradiction {
   claim: string;         // what's being contradicted
+  /** Which rule found it: a date claim ("released in 2019") or a measured number. */
+  kind?: "date" | "number";
   /** What both statements are about, in lower case: "yolo", "product 3". */
   subject?: string;
   pageA: string;         // first page
@@ -2593,9 +2595,10 @@ _Chronological view of all knowledge in this wiki._
     };
     // A contradiction a reconciliation page settles does not count toward the limit:
     // settling the first ones must bring the next ones into view.
-    const add = (claim: string, subject: string, a: Claim, b: Claim): boolean => {
+    const add = (kind: "date" | "number", claim: string, subject: string, a: Claim, b: Claim): boolean => {
       const c: Contradiction = {
         claim: claim.replace(/\bn\b/gi, "?"),
+        kind,
         subject,
         pageA: a.page,
         excerptA: a.excerpt,
@@ -2623,7 +2626,7 @@ _Chronological view of all knowledge in this wiki._
           const a = unique[i]!;
           const b = unique[j]!;
           if (a.value === b.value || !related(a.page, b.page)) continue;
-          if (!add(label, subject, a, b)) break dates;
+          if (!add("date", label, subject, a, b)) break dates;
         }
       }
     }
@@ -2646,7 +2649,7 @@ _Chronological view of all knowledge in this wiki._
               : mentionsName(a.sentence, titleB) ? titleB
               : null;
             if (subject === null || !related(a.page, b.page)) continue;
-            if (!add(key, subject, a, b)) break numbers;
+            if (!add("number", key, subject, a, b)) break numbers;
           }
         }
       }

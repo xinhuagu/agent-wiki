@@ -194,9 +194,9 @@ program
     console.log(`Checked ${report.pagesChecked} pages + ${report.rawChecked} raw files\n`);
 
     if (report.contradictions.length > 0) {
-      console.log(`Contradictions (${report.contradictions.length}):`);
+      console.log(`Contradictions (${report.contradictions.length}${report.contradictionsTruncated ? ", detection stopped early" : ""}):`);
       for (const c of report.contradictions) {
-        console.log(`  ${c.pageA} vs ${c.pageB}: ${c.claim}`);
+        console.log(`  ${c.pageA} vs ${c.pageB}: ${c.claim}${c.subject ? ` (about "${c.subject}")` : ""}`);
         console.log(`    "${c.excerptA}" vs "${c.excerptB}"`);
       }
       console.log();

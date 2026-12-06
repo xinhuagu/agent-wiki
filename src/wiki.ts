@@ -77,10 +77,14 @@ export interface LintReport {
   contradictions: Contradiction[];
   /** Detected contradictions that a reconciliation page settles; not listed above. */
   reconciledContradictions?: number;
+  /** Set when detection stopped at MAX_DETECTED_CONTRADICTIONS; the list is incomplete. */
+  contradictionsTruncated?: boolean;
 }
 
 export interface Contradiction {
   claim: string;         // what's being contradicted
+  /** What both statements are about, in lower case: "yolo", "product 3". */
+  subject?: string;
   pageA: string;         // first page
   excerptA: string;      // text from page A
   pageB: string;         // conflicting page
@@ -205,6 +209,105 @@ export function isReconciliationPage(page: Pick<WikiPage, "frontmatter">): boole
 
 function contradictionPairKey(a: string, b: string): string {
   return [a, b].sort().join("\u0000");
+}
+
+// ── Claim subjects ──────────────────────────────────────────────
+//
+// Two statements contradict each other only when they are about the same thing.
+// "Product 3 was released in 2013" and "Product 4 was released in 2014" share a
+// predicate, not a subject. The helpers below find what a claim is about, without
+// a parser: the words before a date claim's verb, or, for a number, which of the two
+// pages the sentence names.
+
+/** Most contradictions lint will collect in one run. Past this the patterns are matching
+ *  noise, and the index would grow without bound (a run over 5,000 sibling pages once
+ *  produced more JSON than a string can hold). */
+export const MAX_DETECTED_CONTRADICTIONS = 10_000;
+
+/** Words between a subject and its verb: "Kubernetes was first released". */
+const SUBJECT_TRAILING_WORDS = new Set([
+  "was", "were", "is", "are", "be", "been", "being", "has", "have", "had",
+  "first", "originally", "initially", "officially", "publicly", "formally", "commercially",
+  "also", "later", "then", "eventually", "finally", "only", "reportedly", "actually",
+  "which", "that", "who", "and",
+]);
+const SUBJECT_LEADING_WORDS = new Set(["the", "a", "an"]);
+/** A subject that is only one of these points back to something named earlier. */
+const SUBJECT_PRONOUNS = new Set(["it", "they", "he", "she", "we", "i"]);
+/** A subject that starts with one of these is the thing named earlier ("this paper"). */
+const SUBJECT_DEMONSTRATIVES = new Set(["this", "these", "that", "those", "our", "my"]);
+/** A subject that starts with one of these is a part of the thing named earlier
+ *  ("its successor"): the earlier name, then the rest. */
+const SUBJECT_POSSESSIVES = new Set(["its", "their", "his", "her"]);
+
+/** Lower-cased word tokens of Markdown text. Link targets become their visible text and
+ *  parenthesised asides are dropped, so "[[k8s|Kubernetes]] (K8s)" reads as "kubernetes". */
+export function claimTokens(text: string): string[] {
+  const plain = text
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target: string, label?: string) =>
+      label ?? (target.split("/").pop() ?? target).replace(/[-_]/g, " "))
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\([^)]*\)/g, " ");
+  return (plain.match(/[\p{L}\p{N}]+(?:[.'’+-][\p{L}\p{N}]+)*\+*/gu) ?? []).map((t) => t.toLowerCase());
+}
+
+/** Start of the sentence that contains `idx`: just after the last line break or
+ *  sentence-ending mark before it. */
+function sentenceStart(text: string, idx: number): number {
+  for (let i = idx - 1; i >= 0; i--) {
+    const ch = text[i]!;
+    if (ch === "\n" || ch === "。" || ch === "！" || ch === "？") return i + 1;
+    if ((ch === "." || ch === "!" || ch === "?") && i + 1 < idx && /\s/.test(text[i + 1]!)) return i + 1;
+  }
+  return 0;
+}
+
+/** End of the sentence that contains `idx` (exclusive). */
+function sentenceEnd(text: string, idx: number): number {
+  for (let i = idx; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === "\n" || ch === "。" || ch === "！" || ch === "？") return i;
+    if ((ch === "." || ch === "!" || ch === "?") && (i + 1 === text.length || /\s/.test(text[i + 1]!))) return i;
+  }
+  return text.length;
+}
+
+/**
+ * What a date claim is about: the words between the start of its clause and its verb, with
+ * auxiliaries ("was first") and a leading article taken off. When the clause before the verb
+ * holds nothing ("YOLO, which was released in 2015"), the first clause that holds something
+ * is used.
+ *
+ * Returns `{ refers: true }` when the subject points back ("It", "This paper") and
+ * `{ refers: true, rest }` for a part of something named earlier ("Its successor").
+ * Returns null when the sentence names nothing before the verb ("Released in 2015.").
+ */
+export function dateClaimSubject(
+  text: string,
+  verbIdx: number,
+): { subject: string } | { refers: true; rest?: string } | null {
+  const before = text.slice(sentenceStart(text, verbIdx), verbIdx).replace(/\([^)]*\)/g, " ");
+  const segments = before.split(/[,;:|()–—]|\s-\s/);
+  const clean = (segment: string): string[] => {
+    const tokens = claimTokens(segment);
+    while (tokens.length > 0 && SUBJECT_TRAILING_WORDS.has(tokens[tokens.length - 1]!)) tokens.pop();
+    while (tokens.length > 0 && SUBJECT_LEADING_WORDS.has(tokens[0]!)) tokens.shift();
+    return tokens;
+  };
+  let tokens = clean(segments[segments.length - 1] ?? "");
+  for (let i = 0; tokens.length === 0 && i < segments.length - 1; i++) tokens = clean(segments[i]!);
+  if (tokens.length === 0) return null;
+  if (tokens.length === 1 && SUBJECT_PRONOUNS.has(tokens[0]!)) return { refers: true };
+  if (SUBJECT_DEMONSTRATIVES.has(tokens[0]!)) return { refers: true };
+  if (SUBJECT_POSSESSIVES.has(tokens[0]!)) {
+    return tokens.length > 1 ? { refers: true, rest: tokens.slice(1).join(" ") } : { refers: true };
+  }
+  return { subject: tokens.join(" ") };
+}
+
+/** True when `tokens` contains the words of `name` in a row. */
+function mentionsName(tokens: string, name: string): boolean {
+  return name !== "" && ` ${tokens} `.includes(` ${name} `);
 }
 
 /** Per-file cache entry for raw integrity verification. */
@@ -2222,12 +2325,23 @@ _Chronological view of all knowledge in this wiki._
       const contradictions = state.active;
       report.contradictions = contradictions;
       if (state.reconciled.length > 0) report.reconciledContradictions = state.reconciled.length;
+      if (state.truncated) {
+        report.contradictionsTruncated = true;
+        report.issues.push({
+          severity: "warning",
+          page: "index.md",
+          message: `Contradiction detection stopped after ${MAX_DETECTED_CONTRADICTIONS} findings; the list is incomplete.`,
+          suggestion: "This many usually means many pages state the same kind of fact about different things. Reconcile the real ones; the rest point at pages that need clearer subjects.",
+          autoFixable: false,
+          category: "contradiction",
+        });
+      }
       this.saveContradictionIndex(state);
       for (const c of contradictions) {
         report.issues.push({
           severity: c.severity,
           page: c.pageA,
-          message: `Contradiction with [[${basename(c.pageB, ".md")}]]: ${c.claim}`,
+          message: `Contradiction with [[${basename(c.pageB, ".md")}]]: ${c.claim}${c.subject ? ` (about "${c.subject}")` : ""}`,
           suggestion: `"${c.excerptA}" vs "${c.excerptB}" — review and resolve`,
           autoFixable: false,
           category: "contradiction",
@@ -2318,40 +2432,64 @@ _Chronological view of all knowledge in this wiki._
    *  - Unit normalization: "1000 ms" and "1 s" are not reported as contradictions
    *  - Topic isolation: only compares pages that share a tag or link to each other
    *  - Extended date patterns: ISO dates and "Month YYYY" in addition to bare years
+   *  - Same subject: two statements are compared only when they are about the same thing
+   *    (see dateClaimSubject; for numbers, the page they stand on or the page they name)
+   *  - Bounded: stops at MAX_DETECTED_CONTRADICTIONS and says so
    */
-  private detectContradictions(pageMap: Map<string, WikiPage>): Contradiction[] {
+  private detectContradictions(pageMap: Map<string, WikiPage>): { found: Contradiction[]; truncated: boolean } {
+    type Claim = { page: string; excerpt: string; value: number; rawValue: string };
     const contradictions: Contradiction[] = [];
+    let truncated = false;
 
-    // Extract claims from pages — look for patterns like "X is Y", dates, numbers
-    const claims = new Map<string, Array<{ page: string; excerpt: string; value: number; rawValue: string }>>();
+    // Date claims are grouped by predicate and subject, so only statements about the same
+    // thing meet. Numeric claims are grouped by their surrounding words and compared below
+    // on what they are about.
+    const dateClaims = new Map<string, { label: string; subject: string; entries: Claim[] }>();
+    const numericClaims = new Map<string, Array<Claim & { sentence: string }>>();
+    const titles = new Map<string, string>();
 
     for (const [pagePath, page] of pageMap) {
       if (isSystemPage(pagePath)) continue;
       // A reconciliation page quotes both sides; it is not a third claim.
       if (isReconciliationPage(page)) continue;
+      const content = page.content;
+      const title = claimTokens(page.title || basename(pagePath, ".md").replace(/[-_]/g, " ")).join(" ");
+      titles.set(pagePath, title);
 
       // Extract date claims: "published in 2021", "released March 2021", "born 2021-03-15"
-      const datePatterns = page.content.matchAll(
+      // What "it" refers to: the last subject named under the current heading, else the page.
+      let antecedent = title;
+      let lastIdx = 0;
+      const datePatterns = content.matchAll(
         /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi
       );
       for (const m of datePatterns) {
+        const idx = m.index ?? 0;
+        if (/\n#{1,6}\s/.test(content.slice(lastIdx, idx))) antecedent = title;
+        lastIdx = idx;
+        const found = dateClaimSubject(content, idx);
+        let subject: string;
+        if (found === null) subject = antecedent;
+        else if ("subject" in found) subject = antecedent = found.subject;
+        else subject = found.rest ? `${antecedent} ${found.rest}` : antecedent;
+
         const year = m[1]!.slice(0, 4); // normalize ISO dates to year only for key
-        const key = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
-        const entry = { page: pagePath, excerpt: m[0]!, value: parseFloat(year), rawValue: m[1]! };
-        if (!claims.has(key)) claims.set(key, []);
-        claims.get(key)!.push(entry);
+        const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
+        const groupKey = `${label}\u0000${subject}`;
+        const group = dateClaims.get(groupKey) ?? { label, subject, entries: [] };
+        group.entries.push({ page: pagePath, excerpt: m[0]!, value: parseFloat(year), rawValue: m[1]! });
+        dateClaims.set(groupKey, group);
       }
 
       // Extract numeric claims: "achieved XX% mAP", "XX FPS", "XX parameters"
-      const numericPatterns = page.content.matchAll(
+      const numericPatterns = content.matchAll(
         /(\d+\.?\d*)\s*(%|fps|ms|s\b|map|ap|parameters|params|layers|million|billion|k\b)/gi
       );
       for (const m of numericPatterns) {
-        // Bug fix: use match.index (correct position for repeated patterns)
-        const idx = m.index ?? page.content.indexOf(m[0]!);
+        const idx = m.index ?? content.indexOf(m[0]!);
         const ctxStart = Math.max(0, idx - 30);
-        const ctxEnd = Math.min(page.content.length, idx + m[0]!.length + 30);
-        const context = page.content.slice(ctxStart, ctxEnd).replace(/\n/g, " ").trim();
+        const ctxEnd = Math.min(content.length, idx + m[0]!.length + 30);
+        const context = content.slice(ctxStart, ctxEnd).replace(/\n/g, " ").trim();
 
         // Key = unit-normalized context with numbers replaced by "N"
         const key = Wiki.normalizeUnitText(context)
@@ -2359,60 +2497,93 @@ _Chronological view of all knowledge in this wiki._
           .toLowerCase()
           .slice(0, 60);
 
+        // The whole sentence, for telling which page it names. Numbers stay: "Product 3".
+        const s0 = Math.max(sentenceStart(content, idx), idx - 200);
+        const s1 = Math.min(sentenceEnd(content, idx + m[0]!.length), idx + m[0]!.length + 200);
+        const sentence = claimTokens(content.slice(s0, s1)).join(" ");
+
         // Value = unit-normalized number for accurate comparison
         const { value: normValue } = Wiki.normalizeUnit(m[1]!, m[2]!);
-        const entry = { page: pagePath, excerpt: context, value: normValue, rawValue: m[1]! };
-        if (!claims.has(key)) claims.set(key, []);
-        claims.get(key)!.push(entry);
+        const entry = { page: pagePath, excerpt: context, value: normValue, rawValue: m[1]!, sentence };
+        if (!numericClaims.has(key)) numericClaims.set(key, []);
+        numericClaims.get(key)!.push(entry);
       }
     }
 
-    // Compare claims from different pages
-    for (const [claimKey, entries] of claims) {
-      if (entries.length < 2) continue;
-
-      // Group by page — keep only the first occurrence per page
-      const byPage = new Map<string, typeof entries[0]>();
-      for (const e of entries) {
-        if (!byPage.has(e.page)) byPage.set(e.page, e);
+    // Topic isolation: only report contradictions between related pages
+    // (pages that share a tag or have a direct [[link]] between them).
+    // Unrelated pages sharing a number are almost never a real contradiction.
+    const related = (a: string, b: string): boolean => {
+      const pA = pageMap.get(a)!;
+      const pB = pageMap.get(b)!;
+      if (pA.tags.some((t) => pB.tags.includes(t))) return true;
+      const slugA = basename(a, ".md");
+      const slugB = basename(b, ".md");
+      const pathA = a.replace(/\.md$/, "");
+      const pathB = b.replace(/\.md$/, "");
+      return pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB)
+        || pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
+    };
+    // The first occurrence per page; a page does not contradict itself.
+    const firstPerPage = <T extends Claim>(entries: T[]): T[] => {
+      const byPage = new Map<string, T>();
+      for (const e of entries) if (!byPage.has(e.page)) byPage.set(e.page, e);
+      return [...byPage.values()];
+    };
+    const add = (claim: string, subject: string, a: Claim, b: Claim): boolean => {
+      if (contradictions.length >= MAX_DETECTED_CONTRADICTIONS) {
+        truncated = true;
+        return false;
       }
-      const uniquePages = [...byPage.values()];
-      if (uniquePages.length < 2) continue;
+      contradictions.push({
+        claim: claim.replace(/\bn\b/gi, "?"),
+        subject,
+        pageA: a.page,
+        excerptA: a.excerpt,
+        pageB: b.page,
+        excerptB: b.excerpt,
+        severity: Math.abs(a.value - b.value) > 10 ? "error" : "warning",
+      });
+      return true;
+    };
 
-      // Check if values differ across pairs
-      for (let i = 0; i < uniquePages.length; i++) {
-        for (let j = i + 1; j < uniquePages.length; j++) {
-          const a = uniquePages[i]!;
-          const b = uniquePages[j]!;
-          if (a.value === b.value) continue;
-
-          // Topic isolation: only report contradictions between related pages
-          // (pages that share a tag or have a direct [[link]] between them).
-          // Unrelated pages sharing a number are almost never a real contradiction.
-          const pA = pageMap.get(a.page)!;
-          const pB = pageMap.get(b.page)!;
-          const sharedTag = pA.tags.some(t => pB.tags.includes(t));
-          const slugB = basename(b.page, ".md");
-          const slugA = basename(a.page, ".md");
-          const pathA = a.page.replace(/\.md$/, "");
-          const pathB = b.page.replace(/\.md$/, "");
-          const linkedAtoB = pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB);
-          const linkedBtoA = pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
-          if (!sharedTag && !linkedAtoB && !linkedBtoA) continue;
-
-          contradictions.push({
-            claim: claimKey.replace(/\bn\b/gi, "?"),
-            pageA: a.page,
-            excerptA: a.excerpt,
-            pageB: b.page,
-            excerptB: b.excerpt,
-            severity: Math.abs(a.value - b.value) > 10 ? "error" : "warning",
-          });
+    dates: for (const { label, subject, entries } of dateClaims.values()) {
+      const unique = firstPerPage(entries);
+      for (let i = 0; i < unique.length; i++) {
+        for (let j = i + 1; j < unique.length; j++) {
+          const a = unique[i]!;
+          const b = unique[j]!;
+          if (a.value === b.value || !related(a.page, b.page)) continue;
+          if (!add(label, subject, a, b)) break dates;
         }
       }
     }
 
-    return contradictions;
+    // A number is about the page it stands on, and also about the other page when the
+    // sentence names it. "Startup takes 103 ms" on Product 3 and "Startup takes 104 ms"
+    // on Product 4 are about two products; "YOLOv3 achieves 55% mAP" on a comparison page
+    // is about the YOLOv3 page.
+    if (!truncated) {
+      numbers: for (const [key, entries] of numericClaims) {
+        const unique = firstPerPage(entries);
+        for (let i = 0; i < unique.length; i++) {
+          for (let j = i + 1; j < unique.length; j++) {
+            const a = unique[i]!;
+            const b = unique[j]!;
+            if (a.value === b.value) continue;
+            const titleA = titles.get(a.page)!;
+            const titleB = titles.get(b.page)!;
+            const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
+              : mentionsName(a.sentence, titleB) ? titleB
+              : null;
+            if (subject === null || !related(a.page, b.page)) continue;
+            if (!add(key, subject, a, b)) break numbers;
+          }
+        }
+      }
+    }
+
+    return { found: contradictions, truncated };
   }
 
   /**
@@ -2445,6 +2616,8 @@ _Chronological view of all knowledge in this wiki._
   contradictionState(pageMap?: Map<string, WikiPage>): {
     active: Contradiction[];
     reconciled: Array<Contradiction & { resolution: string }>;
+    /** Detection stopped at MAX_DETECTED_CONTRADICTIONS; both lists are incomplete. */
+    truncated: boolean;
   } {
     const pages = pageMap ?? this.buildPageCache();
     const settled = new Map<string, Map<string, string>>(); // pair -> claim -> resolution page
@@ -2460,12 +2633,13 @@ _Chronological view of all knowledge in this wiki._
     }
     const active: Contradiction[] = [];
     const reconciled: Array<Contradiction & { resolution: string }> = [];
-    for (const c of this.detectContradictions(pages)) {
+    const { found, truncated } = this.detectContradictions(pages);
+    for (const c of found) {
       const resolution = settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(c.claim);
       if (resolution) reconciled.push({ ...c, resolution });
       else active.push(c);
     }
-    return { active, reconciled };
+    return { active, reconciled, truncated };
   }
 
   private contradictionIndexCache: { mtimeMs: number; index: ContradictionIndex } | null = null;

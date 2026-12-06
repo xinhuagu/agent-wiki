@@ -47,6 +47,9 @@ import type { SerializedDb2LineageEntry } from "./cobol/db2-table-lineage.js";
 import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
 import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./cobol/graph.js";
 
+/** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
+const MAX_LINT_CONTRADICTIONS_LISTED = 50;
+
 // Register built-in plugins
 registerPlugin(cobolPlugin);
 
@@ -2925,6 +2928,23 @@ export async function handleTool(
       try {
         rotateSearchLog(wiki.config.workspace);
       } catch { /* ignore */ }
+      // Contradictions come twice (the list and one issue each) and can run to thousands:
+      // list the first few and say where the rest are.
+      const total = report.contradictions.length;
+      if (total > MAX_LINT_CONTRADICTIONS_LISTED) {
+        let kept = 0;
+        const issues = report.issues.filter((i) =>
+          i.category !== "contradiction" || !i.message.startsWith("Contradiction with ") || kept++ < MAX_LINT_CONTRADICTIONS_LISTED);
+        return JSON.stringify({
+          ...report,
+          issues,
+          contradictions: report.contradictions.slice(0, MAX_LINT_CONTRADICTIONS_LISTED),
+          contradictionsTotal: total,
+          contradictionsOmitted: total - MAX_LINT_CONTRADICTIONS_LISTED,
+          contradictionsHint: `Showing ${MAX_LINT_CONTRADICTIONS_LISTED} of ${total} contradictions. ` +
+            `wiki_admin action:"worklist" kind:"reconcile" lists them by priority, with a limit you choose.`,
+        }, null, 2);
+      }
       return JSON.stringify(report, null, 2);
     }
 

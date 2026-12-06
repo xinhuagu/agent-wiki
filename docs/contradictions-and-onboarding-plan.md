@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. Nothing in this document is implemented yet.
+Status: proposed. Only A0 below is done; it was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -62,6 +62,24 @@ catches the cases where being wrong matters most: numbers and dates.
 ### Phases
 
 Ordered so that each one is useful alone.
+
+**A0. Compare only statements about the same thing.** *Small.* Done.
+
+Found after this plan was written. The detector compared any two pages that
+shared a tag, whatever the statements were about. 200 pages for 200 different
+products, one tag, no real disagreement: 38,232 contradictions, and every one of
+those pages dropped from `strong` to `weak` in search. 5,000 such pages made lint
+fail: the index was larger than a string can hold.
+
+Now a date claim is about the words before its verb ("Product 3 was released"),
+with "it" and "this paper" taken as what was named before. A number is about its
+own page, and about the other page when the sentence names it. The claim labels
+did not change, so reconciliation pages still match. Detection stops at 10,000,
+search names at most three counter pages, and a lint response lists 50. The rules
+are in [tools.md](tools.md#contradictions).
+
+The same 200 pages now give none. The A1 set should include sibling pages of this
+kind among the tempting non-contradictions.
 
 **A1. A labelled set, and the detector's score on it.** *Small.*
 

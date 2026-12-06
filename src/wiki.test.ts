@@ -9,7 +9,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, safePath } from "./wiki.js";
+import { Wiki, safePath, dateClaimSubject, MAX_DETECTED_CONTRADICTIONS } from "./wiki.js";
 import type { WikiPage, LintReport, RawDocument } from "./wiki.js";
 
 /** Helper: rawAdd for single file — asserts non-array return. */
@@ -1624,6 +1624,90 @@ describe("wiki.lint", () => {
     expect(latencyContradictions).toHaveLength(0);
   });
 
+  // ── Same subject ──────────────────────────────────────────────
+  // A shared tag says two pages are related, not that two sentences are about the same
+  // thing. These pin down that only statements with the same subject are compared.
+
+  const page = (title: string, body: string, tags = "[release]") =>
+    `---\ntitle: ${title}\ntype: concept\ntags: ${tags}\n---\n${body}`;
+
+  it("does not flag sibling pages that state the same kind of fact about different things", () => {
+    const wiki = freshWiki();
+    for (let i = 0; i < 20; i++) {
+      wiki.write(`product-${i}.md`, page(`Product ${i}`, `Product ${i} was released in ${2010 + (i % 12)}. Startup takes ${100 + i} ms.`));
+    }
+    expect(wiki.lint().contradictions).toEqual([]);
+  });
+
+  it("does not take 'this paper' on two pages for the same paper", () => {
+    const wiki = freshWiki();
+    wiki.write("paper-a.md", page("Paper A", "This paper was published in 2019."));
+    wiki.write("paper-b.md", page("Paper B", "This paper was published in 2021."));
+    expect(wiki.lint().contradictions).toEqual([]);
+  });
+
+  it("names the subject of a contradiction", () => {
+    const wiki = freshWiki();
+    wiki.write("a.md", page("YOLO Facts A", "YOLO was released in 2015.", "[yolo]"));
+    wiki.write("b.md", page("YOLO Facts B", "YOLO was first released in 2018.", "[yolo]"));
+    const report = wiki.lint();
+    expect(report.contradictions).toHaveLength(1);
+    expect(report.contradictions[0]).toMatchObject({ claim: "released in year", subject: "yolo" });
+    expect(report.issues.find((i) => i.category === "contradiction")!.message).toContain('(about "yolo")');
+  });
+
+  it("reads 'it' as the subject named before it on the same page", () => {
+    const wiki = freshWiki();
+    wiki.write("a.md", page("YOLO Origin", "YOLO was released in 2015. It was announced in 2014.", "[yolo]"));
+    wiki.write("b.md", page("YOLO History", "YOLO was released in 2018. It was announced in 2016.", "[yolo]"));
+    const claims = wiki.lint().contradictions.map((c) => `${c.subject}: ${c.claim}`).sort();
+    expect(claims).toEqual(["yolo: announced in year", "yolo: released in year"]);
+  });
+
+  it("reads 'it' with nothing named before it as the page itself", () => {
+    const wiki = freshWiki();
+    wiki.write("yolo.md", page("YOLO", "It was released in 2015.", "[yolo]"));
+    wiki.write("history.md", page("Detector History", "YOLO was released in 2018.", "[yolo]"));
+    expect(wiki.lint().contradictions.map((c) => c.subject)).toEqual(["yolo"]);
+  });
+
+  it("finds the subject across a relative clause and a parenthesis", () => {
+    const wiki = freshWiki();
+    wiki.write("a.md", page("A", "YOLO, which was released in 2015, is fast.", "[yolo]"));
+    wiki.write("b.md", page("B", "[[yolo|YOLO]] (You Only Look Once) was released in 2018.", "[yolo]"));
+    expect(wiki.lint().contradictions.map((c) => c.subject)).toEqual(["yolo"]);
+  });
+
+  it("compares each subject of a list page on its own", () => {
+    const wiki = freshWiki();
+    wiki.write("overview.md", page("Overview", "- Product 1 was released in 2011.\n- Product 2 was released in 2012."));
+    wiki.write("product-2.md", page("Product 2", "Product 2 was released in 2015."));
+    const found = wiki.lint().contradictions;
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ subject: "product 2", excerptA: "released in 2012", excerptB: "released in 2015" });
+  });
+
+  it("flags a number that a page states about the page another page is about", () => {
+    const wiki = freshWiki();
+    wiki.write("yolov3.md", page("YOLOv3", "YOLOv3 achieves 57.9% mAP on COCO.", "[detection]"));
+    wiki.write("detectors.md", page("Detectors", "YOLOv3 achieves 55.3% mAP on COCO.", "[detection]"));
+    const found = wiki.lint().contradictions;
+    expect(found).toHaveLength(1);
+    expect(found[0]!.subject).toBe("yolov3");
+  });
+
+  it("stops at MAX_DETECTED_CONTRADICTIONS and says the list is incomplete", () => {
+    const wiki = freshWiki();
+    // 150 pages giving 150 different years for one subject: 11,175 pairs.
+    for (let i = 0; i < 150; i++) {
+      wiki.write(`java-${i}.md`, page(`Java Note ${i}`, `Java was released in ${1800 + i}.`, "[java]"));
+    }
+    const report = wiki.lint();
+    expect(report.contradictions).toHaveLength(MAX_DETECTED_CONTRADICTIONS);
+    expect(report.contradictionsTruncated).toBe(true);
+    expect(report.issues.some((i) => i.message.startsWith("Contradiction detection stopped"))).toBe(true);
+  });
+
   it("auto-fixes missing frontmatter when apply_fixes is true", () => {
     const wiki = freshWiki();
     // Write a page with no frontmatter directly
@@ -2698,5 +2782,28 @@ describe("atlassian config in WikiConfig", () => {
     expect(wiki.config.atlassian.maxPages).toBe(100);
     expect(wiki.config.atlassian.maxAttachmentSize).toBe(10 * 1024 * 1024);
     expect(wiki.config.atlassian.allowedHosts).toEqual([]);
+  });
+});
+
+describe("dateClaimSubject", () => {
+  // The subject of the date claim whose verb is the first "released" in the text.
+  const subjectOf = (text: string) => dateClaimSubject(text, text.search(/released/i));
+
+  it.each([
+    ["YOLO was released in 2015.", { subject: "yolo" }],
+    ["Kubernetes was first released in 2014.", { subject: "kubernetes" }],
+    ["The first version of YOLO was released in 2015.", { subject: "first version of yolo" }],
+    ["According to the paper, YOLO was released in 2015.", { subject: "yolo" }],
+    ["YOLO, the detector, was released in 2015.", { subject: "yolo" }],
+    ["Kubernetes (K8s) was released in 2014.", { subject: "kubernetes" }],
+    ["See [[tools/yolo-v2]]. Earlier notes. [[tools/yolo-v2]] was released in 2016.", { subject: "yolo v2" }],
+    ["| YOLO | released in 2015 |", { subject: "yolo" }],
+    ["Node.js was released in 2009.", { subject: "node.js" }],
+    ["Done. Released in 2015.", null],
+    ["It was released in 2015.", { refers: true }],
+    ["This paper was released in 2015.", { refers: true }],
+    ["Its successor was released in 2016.", { refers: true, rest: "successor" }],
+  ])("%s", (text, expected) => {
+    expect(subjectOf(text)).toEqual(expected);
   });
 });

@@ -146,6 +146,7 @@ Create or update a wiki page. Auto-classifies type/tags if missing. Auto-routes 
   "page": "(required) string — Path relative to wiki/",
   "content": "(required) string — Full content with YAML frontmatter + Markdown body",
   "source": "string — Provenance note (why this write happened)",
+  "actor":  "string — Who is writing, as an OKF actor (my-agent/model-name, human:ana). Recorded in generated.by when the content changes. Default: agent-wiki/<version>.",
   "return_content": "boolean — Include final written content in response. Default: false."
 }
 ```
@@ -232,6 +233,7 @@ Full-text BM25 keyword search. Optionally reads top results in one call.
   "tags":    "string array — Filter by tags (any match)",
   "include_content": "boolean — Inline page content in results. Default: false.",
   "inline_budget":   "number — Max total chars of inlined content (with include_content). Omit for no limit.",
+  "min_trust":    "string — machine-confirmed | human-reviewed. When the top cited page is below this trust tier, confidence drops from strong to weak.",
   "read_top_n":   "number — Read top N unique matching pages (max: 10). Activates combined search+read mode.",
   "section":      "string — Section heading filter applied to read pages (with read_top_n).",
   "per_page_limit":"number — Max lines per read page (default: 200, max: 500) (with read_top_n).",
@@ -254,7 +256,7 @@ Wiki administration and maintenance.
 
 ```json
 {
-  "action": "(required) string — init | config | rebuild | lint | reconcile | import | export",
+  "action": "(required) string — init | config | rebuild | lint | reconcile | import | export | verify",
   "path":       "[init] string — Config root where .agent-wiki.yaml is created (default: '.')",
   "workspace":  "[init] string — Separate data directory for wiki/, raw/, schemas/",
   "apply_fixes":"[lint] boolean — Auto-fix fixable issues (missing frontmatter). Default: false.",
@@ -263,6 +265,8 @@ Wiki administration and maintenance.
   "winner":     "[reconcile] string — page_a or page_b: the page whose claim you judge correct. Omit to only view both claims.",
   "note":       "[reconcile] string — Why that page wins; recorded in the reconciliation page",
   "format":     "[import, export] string — okf (Open Knowledge Format v0.3). Default: okf.",
+  "page":       "[verify] string — The page that was reviewed, relative to wiki/",
+  "by":         "[verify] string — Who reviewed it: human:<id>, process:<id> or <producer>/<version>",
   "out":        "[export] string — Directory to write the bundle to; empty or not existing unless overwrite is set.",
   "overwrite":  "[import] boolean — Replace files that already exist in wiki/. [export] Replace an earlier export. Default: false.",
   "dry_run":    "[import] boolean — Check and report, write nothing. Default: false."
@@ -293,6 +297,12 @@ Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, othe
 
 `ok: false` with `refused` when the bundle is not conformant (see `findings` with `level: "error"`) or when files already exist and `overwrite` is not set. Nothing is written in either case.
 
+**action: verify** — Record that `by` confirmed `page` against its sources. Appends a `verified` event; nothing else in the page changes.
+
+Returns: `{ ok, page, verified: { by, at }, trust_tier }`
+
+Call this only when a check really happened, and name the actor that did it: `human:<id>` only when a person told you they reviewed the page, `process:<id>` or your own `<producer>/<version>` for a check you ran yourself. A review counts until the page content changes; after a rewrite the page is `unverified` again.
+
 **action: export** — Write the workspace to `out` as an OKF v0.3 bundle: wikilinks become Markdown links, `sources` become resource mappings, cited raw files are copied to `references/raw/`. The workspace is not changed.
 
 Returns: `{ ok, out, bundle: { okf_version, title, conformant, concepts, other_markdown, assets, raw_files }, written: [...], skipped: [{ path, reason }], links_converted, links_unresolved: [{ page, link }], refused?, findings: [...] }`
@@ -301,7 +311,7 @@ Returns: `{ ok, out, bundle: { okf_version, title, conformant, concepts, other_m
 
 When `wiki_search` returns `evidence.confidence: "weak"` with a rationale starting `Disputed:`, a cited page conflicts with another page: read both, then reconcile.
 
-When the rationale contains `Lifecycle:`, a cited page says of itself that it is not current: `status` is deprecated or draft, or its `stale_after` has passed. For a deprecated page, read the page named after "superseded by" instead. Top results may also carry `okf.trust_tier` (`unverified`, `machine-confirmed`, `human-reviewed`): prefer human-reviewed pages when two results disagree.
+When the rationale contains `Lifecycle:`, a cited page says of itself that it is not current: `status` is deprecated or draft, or its `stale_after` has passed. For a deprecated page, read the page named after "superseded by" instead. Top results may also carry `okf.trust_tier` (`unverified`, `machine-confirmed`, `human-reviewed`): prefer human-reviewed pages when two results disagree. `okf.review_lapsed: true` and a `Trust:` note in the rationale mean the page was reviewed before its last change: say so if you rely on it. Pass `min_trust` when the user needs reviewed knowledge.
 
 When the rationale contains `Source drift:`, a cited page was written against a raw source that has since changed, disappeared or got a newer version. Read the current source (`raw_read`, `raw_versions`), correct the page, and write it again: `wiki_write` records the new SHA in `sources_sha` and the flag clears on the next `lint` or `rebuild`. Do not edit `sources_sha` by hand; it is replaced on every write.
 

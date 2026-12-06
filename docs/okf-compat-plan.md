@@ -1,7 +1,7 @@
 # OKF v0.3 Compatibility Plan
 
-Status: in progress. Phases 0 to 3 are done; trust recording and the upstream
-proposal are not implemented yet.
+Status: in progress. Phases 0 to 4 are done; the upstream proposal (phase 5) is
+not written yet.
 
 This plan makes `agent-wiki` able to read and write bundles of the
 **Open Knowledge Format (OKF) v0.3**, the specification published by Google
@@ -287,6 +287,29 @@ Not done here: the native `log.md` and `index.md` keep their forms (open decisio
 
 Done when a page reviewed by a human and then rewritten by an agent drops from
 human-reviewed to unverified, as §5.3 requires.
+
+Result: done.
+
+- `wiki_write` writes `generated: { by, at }`. `by` is the new `actor` argument
+  or `agent-wiki/<version>` (open decision 5: both, the tool by default). `at`
+  moves only when the body changes beyond whitespace and `[[wikilink]]` markup
+  (code and Markdown links are compared exactly), so
+  auto-linking and frontmatter edits do not invalidate a review (§5.2).
+- `agent-wiki verify <page> --by <actor>` and `wiki_admin` `action: "verify"`
+  append a `verified` event and change nothing else.
+- Both fields belong to the server. `wiki_write` ignores what the submitted
+  frontmatter says about them, so a write cannot add or drop a review.
+- Envelope: trust never raises confidence. `wiki_search` takes `min_trust`;
+  when the top cited page is below it, `strong` becomes `weak`. A review that
+  predates the last change is named in the rationale and marked
+  `review_lapsed` on the result, without lowering confidence: such a page is
+  not worse than one nobody ever reviewed.
+- A page without `generated` whose text does not change on a write stays
+  without it: how that text was made is not known.
+
+Not done: there is no check that the caller of `verify` is who the actor says.
+OKF calls the tiers advisory (§5.3); every review is written to the operation
+log.
 
 ### Phase 5: upstream
 

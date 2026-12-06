@@ -168,8 +168,8 @@ const CODE_SPAN_RE = /(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g;
 const BACKSLASH_ESCAPE_RE = /\\([!-/:-@[-`{-~])/g;
 
 /** Replace every character except newlines with a space: the text keeps its line count. */
-function blankOut(text: string): string {
-  return text.replace(/[^\n]/g, " ");
+function blankOut(text: string, fill = " "): string {
+  return text.replace(/[^\n]/g, fill);
 }
 
 /**
@@ -183,7 +183,7 @@ function blankOut(text: string): string {
  *     blank line outside a list. Indented lines inside a paragraph or a list item are
  *     continuation text and are kept.
  */
-function withoutCode(body: string): string {
+function withoutCode(body: string, fill = " "): string {
   const lines = body.split("\n");
   let fence: { char: string; length: number } | null = null;
   let inCode = false;
@@ -195,7 +195,7 @@ function withoutCode(body: string): string {
     if (fence) {
       const close = inner.match(/^(`+|~+)\s*$/);
       if (close && close[1]![0] === fence.char && close[1]!.length >= fence.length) fence = null;
-      lines[i] = blankOut(line);
+      lines[i] = blankOut(line, fill);
       afterBlank = false;
       continue;
     }
@@ -203,7 +203,7 @@ function withoutCode(body: string): string {
     // An info string after a backtick fence may not contain a backtick (that is a code span).
     if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
       fence = { char: open[1]![0]!, length: open[1]!.length };
-      lines[i] = blankOut(line);
+      lines[i] = blankOut(line, fill);
       inCode = false;
       afterBlank = false;
       continue;
@@ -215,7 +215,7 @@ function withoutCode(body: string): string {
     if (INDENTED_RE.test(line)) {
       if (inCode || (afterBlank && !inList)) {
         inCode = true;
-        lines[i] = blankOut(line);
+        lines[i] = blankOut(line, fill);
         afterBlank = false;
         continue;
       }
@@ -227,7 +227,7 @@ function withoutCode(body: string): string {
     afterBlank = false;
   }
   // Blocks are blank by now, so the backticks that remain delimit code spans.
-  return lines.join("\n").replace(CODE_SPAN_RE, blankOut);
+  return lines.join("\n").replace(CODE_SPAN_RE, (m) => blankOut(m, fill));
 }
 
 /**
@@ -415,6 +415,119 @@ export function parseOkfTimestamp(value: unknown): number | null {
 }
 
 export type OkfTrustTier = "unverified" | "machine-confirmed" | "human-reviewed";
+
+/** The tiers from lowest to highest (§5.3). */
+export const OKF_TRUST_TIERS: readonly OkfTrustTier[] = ["unverified", "machine-confirmed", "human-reviewed"];
+
+/** An actor (§7): `<producer>/<version>` for agents and tools, `<scheme>:<id>` otherwise. */
+const ACTOR_RE = /^(?:[^\s/:]+\/\S+|[A-Za-z][A-Za-z0-9+.-]*:\S+)$/;
+
+export function isOkfActor(value: unknown): value is string {
+  return typeof value === "string" && ACTOR_RE.test(value);
+}
+
+/** `verified` as a list of events; one bare `{ by, at }` mapping is a list of one (§5.2). */
+export function readVerified(value: unknown): unknown[] {
+  return asList(value);
+}
+
+/**
+ * True when two page bodies say the same thing: they differ at most in whitespace and in
+ * `[[wikilink]]` markup around the same words. §5.2: a trivial edit (format, whitespace,
+ * link repair) does not change `generated.at`; agent-wiki's auto-linking is such an edit.
+ * Everything else counts as a change, on purpose: a wrongly kept review is worse than a
+ * review that has to be given again.
+ */
+export function sameContent(a: string, b: string): boolean {
+  return contentKey(a) === contentKey(b);
+}
+
+/**
+ * A body reduced to what it says. Prose: links flattened to their text, runs of whitespace
+ * to one space. Code is kept character for character, because there whitespace and line
+ * breaks carry meaning (an indented Python line that moves out of its block is a change).
+ */
+const SPAN_LITERALS: Record<string, string> = {
+  " ": "\u0001", "\t": "\u0002", "[": "\u0003", "]": "\u0004", "(": "\u0005", ")": "\u0006", "!": "\u0007",
+};
+
+function contentKey(body: string): string {
+  const CODE = "\u0000";
+  const text = replaceWikilinks(body.replace(/\r\n/g, "\n"), (target, alias) => alias ?? target);
+  const masked = withoutCode(text, CODE).split("\n");
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let prose = "";
+  const flushProse = () => {
+    // Wikilinks were flattened above: agent-wiki's auto-linking inserts them, and that is
+    // a trivial edit. Markdown links are compared as written, text and destination: where
+    // a link points is part of what the page says, and guessing which destinations are
+    // "only a repair" would let a changed citation pass as unchanged.
+    const flat = prose.replace(/\s+/g, " ").trim();
+    if (flat !== "") out.push(flat);
+    prose = "";
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const mask = masked[i] ?? "";
+    if (mask !== "" && !/[^\u0000]/.test(mask)) {
+      // a whole line of code (fenced or indented block): exact, with its line break
+      flushProse();
+      out.push(`${CODE}${line}`);
+      continue;
+    }
+    // An empty line between two lines of code belongs to the code block.
+    if (line === "" && out.length > 0 && prose === "" && out[out.length - 1]!.startsWith(CODE)) {
+      let next = i + 1;
+      while (next < lines.length && lines[next] === "") next++;
+      const nextMask = masked[next] ?? "";
+      if (next < lines.length && nextMask !== "" && !/[^\u0000]/.test(nextMask)) {
+        out.push(CODE);
+        continue;
+      }
+    }
+    // prose, possibly with code spans: the spans exact, the rest as prose
+    let piece = "";
+    for (let k = 0; k < line.length; k++) {
+      if (mask[k] === CODE) {
+        if (piece !== "" && !piece.endsWith(CODE) && mask[k - 1] !== CODE) piece += CODE;
+        // What is inside a span is literal: its whitespace must survive the collapsing
+        // of prose whitespace, and its brackets must not be read as a link to flatten.
+        piece += SPAN_LITERALS[line[k]!] ?? line[k];
+        if (mask[k + 1] !== CODE) piece += CODE;
+      } else {
+        piece += line[k];
+      }
+    }
+    prose += `${piece}\n`;
+  }
+  flushProse();
+  return out.join("\n");
+}
+
+export interface OkfTrust {
+  tier: OkfTrustTier;
+  /**
+   * True when the tier would be higher but for §5.3: the page has a review that was made
+   * before its content last changed, and that review no longer counts.
+   */
+  lapsed: boolean;
+  /** The highest tier the reviews on file would give if they were all current. */
+  before_change?: OkfTrustTier;
+}
+
+/**
+ * The trust tier with what §5.3 lets a consumer show next to it: "verified before the
+ * last change". Undefined when the page makes no trust statement at all.
+ */
+export function okfTrust(fm: Record<string, unknown>): OkfTrust | undefined {
+  const tier = okfTrustTier(fm);
+  if (tier === undefined) return undefined;
+  const { generated: _ignored, ...withoutGenerated } = fm;
+  const ever = okfTrustTier(withoutGenerated) ?? "unverified";
+  const lapsed = OKF_TRUST_TIERS.indexOf(ever) > OKF_TRUST_TIERS.indexOf(tier);
+  return lapsed ? { tier, lapsed, before_change: ever } : { tier, lapsed };
+}
 
 /**
  * Trust tier from `generated` and `verified` (§5.3), or undefined when the page carries

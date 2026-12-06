@@ -3123,7 +3123,9 @@ describe("reading an OKF v0.3 bundle placed in wiki/", () => {
       { resource: "/tables/orders.md" },
       { resource: "https://example.com/finance/policy", "x-zebra-reviewed": true },
     ]);
-    expect(fm.generated).toEqual({ by: "reference_agent/gemini-2.5-pro", at: "2026-11-01T00:00:00Z" });
+    // the text changed, so this write is a new generation; the earlier review stays as history
+    expect(fm.generated).toMatchObject({ by: expect.stringMatching(/^agent-wiki\//) });
+    expect(Date.parse((fm.generated as { at: string }).at)).toBeGreaterThan(Date.parse("2026-11-10T09:00:00Z"));
     expect(fm.verified).toEqual([{ by: "human:ana", at: "2026-11-10T09:00:00Z" }]);
     expect(fm.status).toBe("stable");
     expect(fm.unsupported).toBeUndefined(); // mapping sources count as grounded
@@ -3148,8 +3150,9 @@ describe("reading an OKF v0.3 bundle placed in wiki/", () => {
     wiki.write("beta-note.md", "---\ntitle: Beta Note\ntype: concept\nsources: [\"https://example.com/b\"]\n---\nEnd.");
     expect(wiki.read("alpha-note.md")!.links).toEqual(["beta-note"]);
     const r = await call(wiki, "wiki_search", { query: "pangolin" });
-    expect(r.results[0].okf).toBeUndefined();
-    expect(r.evidence.rationale).not.toMatch(/Lifecycle/);
+    // a page written here records who generated it, so it states a trust tier: nobody reviewed it yet
+    expect(r.results[0].okf).toEqual({ trust_tier: "unverified" });
+    expect(r.evidence.rationale).not.toMatch(/Lifecycle|Trust/);
   });
 });
 

@@ -22,7 +22,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, or `reconcile`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, or `import`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -395,7 +395,43 @@ Pages written in upstream [Open Knowledge Format](https://github.com/open-knowle
 - A result with `status` other than `stable`, or with a `stale_after` that has passed or cannot be parsed, lowers a `strong` envelope to `weak`. The rationale says why and, for a deprecated page, names what `superseded_by` points to.
 - The trust tier is shown, not acted on: it does not raise or lower the envelope yet.
 
-Exporting and importing whole bundles is planned; see [`okf-compat-plan.md`](okf-compat-plan.md).
+**Importing a bundle.** `agent-wiki import <path>` (or `wiki_admin` with `action: "import"`) brings a whole OKF v0.3 bundle into `wiki/`. `<path>` is a directory or a `.zip`; a tarball has to be unpacked first.
+
+```bash
+agent-wiki import ./acme-retail --dry-run     # check and list, write nothing
+agent-wiki import ./acme-retail.zip
+agent-wiki import ./acme-retail --overwrite   # replace files that already exist
+```
+
+1. **Check.** The bundle is checked against §11.1 of the spec. One that is not conformant is refused and nothing is written. Each finding names the file, the line and the rule, with the same codes the upstream validator uses:
+
+   | Code | Rule |
+   |------|------|
+   | `E002` | frontmatter does not parse as a YAML mapping, or its closing `---` is missing (§4) |
+   | `E007` | frontmatter repeats a key (§4) |
+   | `E004` | an `index.md` below the bundle root has frontmatter (§8) |
+   | `E006` | a `log.md` has frontmatter (§9) |
+   | `E005` | a `log.md` date heading is not `YYYY-MM-DD` (§9) |
+
+   Warnings never block an import. They point at what a consumer ignores or reads as not current: a Markdown file that is not a concept (`W120`), a `sources` entry without `resource` (`W106`), a `verified` event without `by` and `at` (`W104`), a `status` outside the vocabulary (`W105`), an unreadable `stale_after` (`W101`), a `superseded_by` that leads nowhere (`W116`), a missing `okf_version` (`W125`), two paths that differ only by case (`AW01`).
+
+2. **Copy.** Concepts, other Markdown files and assets are copied byte for byte to the same relative path, so the bundle root becomes the wiki root and paths with a leading `/` keep their meaning. Nothing is converted or re-serialised.
+
+3. **Rebuild.** The index is rebuilt, as after any bulk change.
+
+What is not copied, and why (all listed under `skipped` in the report):
+
+- **Root `log.md`**: agent-wiki keeps its own operation log there. The bundle's history is not carried over.
+- **`index.md` below the root**: agent-wiki regenerates directory indexes.
+- **Root `index.md`** as a file: its bundle metadata (`okf_version`, `title`, `description`, `license`, extension keys) is merged into the wiki's `index.md`, where a rebuild keeps it.
+- **Root `timeline.md` and `evidence-report.md`**: agent-wiki generates these on every rebuild, so a copy would be lost at once. Reported as warning `AW03`; rename the file in the bundle to keep it. The same holds for a path a code-analysis plugin writes or removes on rebuild, such as `cobol/field-lineage.md`.
+- **Dot-paths and symbolic links**: not part of a bundle (§3.2). Links are never followed.
+
+Existing files are never replaced silently: if any target path exists, the whole import is refused unless `overwrite` is set. A wiki holds one bundle root, so importing a second, different bundle also needs `overwrite`. A wiki file standing where the bundle needs a directory is refused even with `overwrite`, before anything is written. An archive entry that would land outside the archive is refused.
+
+A bundle wrapped in one extra folder (as archives usually are) is recognised by the root `index.md` inside that folder. Without a root `index.md`, the given directory is taken as the bundle root.
+
+Exporting is planned; see [`okf-compat-plan.md`](okf-compat-plan.md).
 
 ### Contradictions
 

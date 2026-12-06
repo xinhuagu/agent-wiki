@@ -18,6 +18,7 @@ import {
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
 import { lifecycleConcerns, okfLifecycle, okfTrustTier } from "./okf-compat.js";
+import { importOkfBundle } from "./okf-import.js";
 import type { SearchResult } from "./search.js";
 import { rotateEventLog, summarizeLastWeek } from "./evidence-write-log.js";
 import { appendSearchEvent, rotateSearchLog } from "./evidence-search-log.js";
@@ -451,18 +452,19 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `rebuild`: Rebuild index.md, timeline.md, code knowledge graphs, and optionally the vector index (when search.hybrid is enabled). Set evidence_report=true to also regenerate the evidence report and persist it to wiki/evidence-report.md as part of the rebuild. Set okf_report=true to persist evidence/okf-report.json.\n" +
           "- `lint`: Run comprehensive health checks: contradictions, orphan pages, broken links, raw file integrity (SHA-256), synthesis page integrity. Set apply_fixes=true to auto-repair fixable issues.\n" +
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
-          "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.",
+          "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
+          "- `import`: Import an Open Knowledge Format (OKF) v0.3 bundle from `path` (a directory or a .zip) into wiki/. The bundle is checked first and refused, with the rule it breaks, when it is not conformant; nothing is converted. Refuses to replace existing files unless `overwrite` is true. Set `dry_run` to check and list what would be copied without writing.",
         inputSchema: {
           type: "object" as const,
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import"],
               description: "Administration action to perform",
             },
             path: {
               type: "string",
-              description: "[init] Config root — where .agent-wiki.yaml is created (default: current directory)",
+              description: "[init] Config root — where .agent-wiki.yaml is created (default: current directory). [import] Directory or .zip archive that holds the OKF bundle, on the machine the server runs on.",
             },
             workspace: {
               type: "string",
@@ -483,6 +485,19 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             okf_report: {
               type: "boolean",
               description: "[rebuild] If true, regenerate the agent-wiki package inventory/conformance report and persist it to evidence/okf-report.json. Default: false.",
+            },
+            format: {
+              type: "string",
+              enum: ["okf"],
+              description: "[import] Bundle format. Only okf (Open Knowledge Format v0.3) is supported. Default: okf.",
+            },
+            overwrite: {
+              type: "boolean",
+              description: "[import] Replace files that already exist in wiki/. Default: false, the import is refused instead.",
+            },
+            dry_run: {
+              type: "boolean",
+              description: "[import] Check the bundle and report what would be imported without writing anything. Default: false.",
             },
             page_a: {
               type: "string",
@@ -1583,6 +1598,25 @@ function applyDerivedArtifacts(
     wiki.write(page.path, page.content);
   }
   return writtenArtifacts;
+}
+
+/**
+ * The wiki paths rebuildDeferredGraphs would write or delete right now, without doing it.
+ * An import uses this to keep bundle files off paths a plugin owns.
+ */
+function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
+  const paths = new Set<string>();
+  for (const plugin of listPlugins()) {
+    const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
+    try {
+      for (const page of plugin.rebuildAggregatePages?.(parsedDir) ?? []) paths.add(page.path);
+      for (const page of plugin.buildKnowledgeGraph?.(parsedDir)?.wikiPages ?? []) paths.add(page.path);
+      const derived = plugin.buildDerivedArtifacts?.(parsedDir, { config: wiki.config });
+      for (const page of derived?.wikiPages ?? []) paths.add(page.path);
+      for (const stale of derived?.staleWikiPages ?? []) paths.add(stale);
+    } catch { /* a plugin that cannot build now will not write on the rebuild either */ }
+  }
+  return paths;
 }
 
 function rebuildDeferredGraphs(wiki: Wiki): void {
@@ -2789,6 +2823,29 @@ export async function handleTool(
       return JSON.stringify(report, null, 2);
     }
 
+    case "wiki_import": {
+      const format = (args.format as string | undefined) ?? "okf";
+      if (format !== "okf") throw new Error(`wiki_admin import: unknown format "${format}". Expected: okf`);
+      const source = args.path;
+      if (typeof source !== "string" || source.trim() === "") throw new Error('wiki_admin import: "path" is required');
+      const importOpts = { overwrite: args.overwrite === true, generatedPaths: pluginGeneratedWikiPaths(wiki) };
+      let report = importOkfBundle(wiki, source, { ...importOpts, dryRun: true });
+      if (report.ok && args.dry_run !== true) {
+        // The one-shot legacy migration tags every page it finds without sources. Let it
+        // settle the pages that are here now, so the rebuild after the import does not
+        // take the imported files for legacy pages and rewrite them.
+        try {
+          migrateExistingPagesForEvidence(wiki, listPlugins().map((p) => p.id));
+        } catch { /* the rebuild below reports migration problems */ }
+        report = importOkfBundle(wiki, source, importOpts);
+      }
+      if (report.ok && !report.dryRun) {
+        wiki.log("import", "—", `Imported OKF bundle${report.bundle.title ? ` "${report.bundle.title}"` : ""}: ${report.bundle.concepts} concepts, ${report.imported.length} files`);
+        if (!opts?.skipRebuild) await handleTool(wiki, "wiki_rebuild", {}, opts);
+      }
+      return JSON.stringify(report, null, 2);
+    }
+
     case "wiki_reconcile": {
       const result = reconcilePages(wiki, args);
       if (result.written && !opts?.skipRebuild) wiki.rebuildIndex();
@@ -3722,7 +3779,8 @@ export async function handleTool(
         case "lint": return handleTool(wiki, "wiki_lint", args, opts);
         case "evidence-report": return handleTool(wiki, "wiki_evidence_report", args, opts);
         case "reconcile": return handleTool(wiki, "wiki_reconcile", args, opts);
-        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile`);
+        case "import": return handleTool(wiki, "wiki_import", args, opts);
+        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | import`);
       }
     }
 

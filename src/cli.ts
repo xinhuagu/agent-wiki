@@ -265,6 +265,64 @@ program
     }
   });
 
+program
+  .command("import <path>")
+  .description(
+    "Import a knowledge bundle into wiki/.\n" +
+    "Open Knowledge Format (OKF) v0.3 bundles are supported: a directory or a .zip.\n" +
+    "The bundle is checked first; one that is not conformant is refused and nothing is written.\n" +
+    "Examples:\n" +
+    "  import ./acme-retail --dry-run\n" +
+    "  import ./acme-retail.zip\n" +
+    "  import ./acme-retail --overwrite"
+  )
+  .option("--format <format>", "Bundle format", "okf")
+  .option("--overwrite", "Replace files that already exist in wiki/")
+  .option("--dry-run", "Check and list what would be imported, write nothing")
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (path: string, opts: { format: string; overwrite?: boolean; dryRun?: boolean; wikiPath: string; workspace?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "wiki_admin", {
+        action: "import",
+        path,
+        format: opts.format,
+        overwrite: opts.overwrite === true,
+        dry_run: opts.dryRun === true,
+      });
+      const report = JSON.parse(result as string) as {
+        ok: boolean; dryRun: boolean; refused?: string; imported: string[]; conflicts: string[];
+        skipped: Array<{ path: string; reason: string }>;
+        bundle: { title?: string; okf_version?: string; concepts: number; other_markdown: number; assets: number };
+        findings: Array<{ level: string; code: string; path: string; line?: number; message: string }>;
+      };
+      if (program.opts().json) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        const b = report.bundle;
+        console.log(`Bundle: ${b.title ?? "(untitled)"}${b.okf_version ? `, OKF ${b.okf_version}` : ""}`);
+        console.log(`  ${b.concepts} concepts, ${b.other_markdown} other Markdown files, ${b.assets} assets`);
+        for (const f of report.findings) {
+          const where = f.path === "" ? "(bundle)" : f.path + (f.line ? `:${f.line}` : "");
+          console.log(`  ${f.level.padEnd(7)} ${f.code}  ${where}  ${f.message}`);
+        }
+        for (const c of report.conflicts) console.log(`  exists  ${c}`);
+        if (report.ok) {
+          console.log(report.dryRun
+            ? `Dry run: ${report.imported.length} files would be imported, ${report.skipped.length} skipped. Nothing was written.`
+            : `Imported ${report.imported.length} files into wiki/, ${report.skipped.length} skipped. Index rebuilt.`);
+        } else {
+          console.log(`Not imported: ${report.refused}`);
+        }
+      }
+      if (!report.ok) process.exit(1);
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  });
+
 // ── Install as skill for various agent harnesses ─────────
 program
   .command("install <target>")

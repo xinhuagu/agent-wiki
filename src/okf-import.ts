@@ -113,6 +113,9 @@ export function readFrontmatter(text: string): FrontmatterState {
   return { state: "invalid", reason: "the closing --- line is missing" };
 }
 
+/** Root pages agent-wiki writes itself on a rebuild (index.md and log.md are handled as reserved files). */
+const GENERATED_ROOT_PAGES = new Set(["timeline.md", "evidence-report.md"]);
+
 function isBlank(v: unknown): boolean {
   return v === null || v === undefined || v === "" || (Array.isArray(v) && v.length === 0);
 }
@@ -124,17 +127,19 @@ function listOf(v: unknown): unknown[] {
 
 /**
  * Where the bundle root is inside `dir`. An archive often wraps the bundle in one folder,
- * so a directory that holds nothing but a single subdirectory is stepped into.
+ * so a chain of single subdirectories is followed, but only a root index.md at its end
+ * proves it was a wrapper. Without that proof the folder is part of the bundle's own
+ * paths (a bundle may hold nothing but `tables/orders.md`) and `dir` stays the root.
  */
 function findBundleRoot(dir: string): string {
   let current = dir;
   for (let depth = 0; depth < 4; depth++) {
     if (existsSync(join(current, "index.md"))) return current;
     const entries = readdirSync(current, { withFileTypes: true }).filter((e) => !e.name.startsWith("."));
-    if (entries.length !== 1 || !entries[0]!.isDirectory()) return current;
+    if (entries.length !== 1 || !entries[0]!.isDirectory()) return dir;
     current = join(current, entries[0]!.name);
   }
-  return current;
+  return existsSync(join(current, "index.md")) ? current : dir;
 }
 
 /**
@@ -438,7 +443,19 @@ export function importOkfBundle(wiki: Wiki, source: string, opts: OkfImportOptio
       return report;
     }
 
-    const toCopy: string[] = [...check.concepts, ...check.otherMarkdown, ...check.assets];
+    const toCopy: string[] = [];
+    for (const rel of [...check.concepts, ...check.otherMarkdown, ...check.assets]) {
+      // agent-wiki regenerates these root pages on every rebuild; a copy would be lost at once
+      if (GENERATED_ROOT_PAGES.has(rel.toLowerCase())) {
+        report.skipped.push({ path: rel, reason: `agent-wiki generates its own ${rel.toLowerCase()} at the wiki root` });
+        report.findings.push({
+          level: "warning", code: "AW03", path: rel,
+          message: `not imported: agent-wiki generates ${rel.toLowerCase()} at the wiki root; rename the file in the bundle to keep it`,
+        });
+      } else {
+        toCopy.push(rel);
+      }
+    }
     for (const rel of check.reserved) {
       if (rel === "index.md") {
         report.skipped.push({ path: rel, reason: "bundle metadata merged into the wiki's index.md; the listing is regenerated" });
@@ -453,8 +470,29 @@ export function importOkfBundle(wiki: Wiki, source: string, opts: OkfImportOptio
     toCopy.sort();
 
     const wikiDir = wiki.config.wikiDir;
+    // A file where the bundle needs a directory (or the reverse) cannot be settled by
+    // overwrite; find these before anything is written so an import is all or nothing.
+    const blocked: string[] = [];
     for (const rel of toCopy) {
-      if (existsSync(safePath(wikiDir, rel))) report.conflicts.push(rel);
+      const target = safePath(wikiDir, rel);
+      const parts = rel.split("/");
+      let blocker: string | null = null;
+      for (let i = 1; i < parts.length && !blocker; i++) {
+        const ancestor = parts.slice(0, i).join("/");
+        const st = lstatSync(join(wikiDir, ancestor), { throwIfNoEntry: false });
+        if (st && !st.isDirectory()) blocker = `${rel} (wiki/${ancestor} is a file, the bundle needs a directory)`;
+      }
+      if (blocker) {
+        blocked.push(blocker);
+        continue;
+      }
+      const own = lstatSync(target, { throwIfNoEntry: false });
+      if (own && !own.isFile()) blocked.push(`${rel} (wiki/${rel} is not a regular file)`);
+      else if (own) report.conflicts.push(rel);
+    }
+    if (blocked.length > 0) {
+      report.refused = `${blocked.length} path(s) cannot be created in wiki/: ${blocked.slice(0, 5).join("; ")}${blocked.length > 5 ? "; …" : ""}`;
+      return report;
     }
     // One wiki holds one bundle root: another bundle's metadata would replace the first's.
     // Importing the same bundle again is a question of file conflicts, handled below.

@@ -424,9 +424,12 @@ What is not copied, and why (all listed under `skipped` in the report):
 - **Root `log.md`**: agent-wiki keeps its own operation log there. The bundle's history is not carried over.
 - **`index.md` below the root**: agent-wiki regenerates directory indexes.
 - **Root `index.md`** as a file: its bundle metadata (`okf_version`, `title`, `description`, `license`, extension keys) is merged into the wiki's `index.md`, where a rebuild keeps it.
+- **Root `timeline.md` and `evidence-report.md`**: agent-wiki generates these on every rebuild, so a copy would be lost at once. Reported as warning `AW03`; rename the file in the bundle to keep it.
 - **Dot-paths and symbolic links**: not part of a bundle (§3.2). Links are never followed.
 
-Existing files are never replaced silently: if any target path exists, the whole import is refused unless `overwrite` is set. A wiki holds one bundle root, so importing a second, different bundle also needs `overwrite`. An archive entry that would land outside the archive is refused.
+Existing files are never replaced silently: if any target path exists, the whole import is refused unless `overwrite` is set. A wiki holds one bundle root, so importing a second, different bundle also needs `overwrite`. A wiki file standing where the bundle needs a directory is refused even with `overwrite`, before anything is written. An archive entry that would land outside the archive is refused.
+
+A bundle wrapped in one extra folder (as archives usually are) is recognised by the root `index.md` inside that folder. Without a root `index.md`, the given directory is taken as the bundle root.
 
 Exporting is planned; see [`okf-compat-plan.md`](okf-compat-plan.md).
 

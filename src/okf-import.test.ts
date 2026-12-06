@@ -147,6 +147,13 @@ describe("checkOkfBundle", () => {
     rmSync(BUNDLE, { recursive: true, force: true });
     writeTree(BUNDLE, { "a.md": "---\ntype: Metric\n---\nbody\n" });
     expect(codes(checkOkfBundle(BUNDLE).findings)).toEqual(["W125"]);
+    // a single folder without a root index.md below it is part of the bundle's paths, not a wrapper
+    rmSync(BUNDLE, { recursive: true, force: true });
+    writeTree(BUNDLE, { "tables/orders.md": "---\ntype: Table\n---\nbody\n" });
+    const flat = checkOkfBundle(BUNDLE);
+    expect(flat.root).toBe(BUNDLE);
+    expect(flat.concepts).toEqual(["tables/orders.md"]);
+    rmSync(BUNDLE, { recursive: true, force: true });
     writeTree(BUNDLE, { "index.md": "---\nokf_version: 0.2\n---\n# Old\n" });
     const old = checkOkfBundle(BUNDLE);
     expect(old.okfVersion).toBe("0.2");
@@ -284,6 +291,32 @@ describe("importOkfBundle", () => {
     const updated = await admin(wiki, { path: BUNDLE, overwrite: true });
     expect(updated.ok).toBe(true);
     expect(wiki.read("tables/orders.md")!.content).toContain("revised");
+  });
+
+  it("does not import a root timeline.md or evidence-report.md, which a rebuild would replace", async () => {
+    writeTree(BUNDLE, { ...GOOD, "timeline.md": "---\ntype: Timeline\n---\nThe bundle's own timeline.\n", "metrics/timeline.md": "---\ntype: Timeline\n---\nNested is fine.\n" });
+    const wiki = Wiki.init(WS);
+    const r = await admin(wiki, { path: BUNDLE, overwrite: true });
+    expect(r.ok).toBe(true);
+    expect(r.imported).toContain("metrics/timeline.md");
+    expect(r.imported).not.toContain("timeline.md");
+    expect(r.skipped.find((s: { path: string }) => s.path === "timeline.md").reason).toContain("generates its own timeline.md");
+    expect(r.findings.find((f: { code: string }) => f.code === "AW03")).toMatchObject({ level: "warning", path: "timeline.md" });
+    expect(readFileSync(join(wiki.config.wikiDir, "timeline.md"), "utf-8")).not.toContain("The bundle's own timeline");
+  });
+
+  it("refuses, before writing anything, when a wiki file stands where the bundle needs a directory", async () => {
+    writeTree(BUNDLE, GOOD);
+    const wiki = Wiki.init(WS);
+    writeFileSync(join(wiki.config.wikiDir, "tables"), "a file named tables");
+    for (const args of [{ dry_run: true }, {}, { overwrite: true }]) {
+      const r = await admin(wiki, { path: BUNDLE, ...args });
+      expect(r.ok).toBe(false);
+      expect(r.refused).toContain("wiki/tables is a file, the bundle needs a directory");
+      expect(r.imported).toEqual([]);
+    }
+    expect(existsSync(join(wiki.config.wikiDir, "metrics"))).toBe(false);
+    expect(existsSync(join(wiki.config.wikiDir, "README.md"))).toBe(false);
   });
 
   it("imports a .zip, also one that wraps the bundle in a folder", async () => {

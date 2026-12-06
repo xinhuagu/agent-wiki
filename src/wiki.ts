@@ -1764,9 +1764,36 @@ _Chronological view of all knowledge in this wiki._
       const withMd = fullPath.endsWith(".md") ? fullPath : fullPath + ".md";
       // withMd is derived from already-validated fullPath, so no re-check needed
       if (!existsSync(withMd)) return null;
-      return this.parsePage(relative(this.config.wikiDir, withMd), readFileSync(withMd, "utf-8"));
+      return this.readParsed(withMd, relative(this.config.wikiDir, withMd));
     }
-    return this.parsePage(pagePath, readFileSync(fullPath, "utf-8"));
+    return this.readParsed(fullPath, pagePath);
+  }
+
+  /**
+   * Parsed pages by file, reused while the file is unchanged. Parsing the frontmatter is
+   * most of what reading a page costs, and a write reads every page again (index rebuild,
+   * conflict check), so an unchanged page is parsed once per process. A file counts as
+   * unchanged when its modification time, change time, size and inode are; one modified
+   * in the last two seconds is parsed again regardless, so that a file system with coarse
+   * timestamps cannot hide a same-size edit. Callers must not modify the pages they get.
+   */
+  private parsedPages = new Map<string, { stamp: string; page: WikiPage }>();
+  private static readonly PARSED_PAGES_MAX = 50_000;
+  private static readonly RACY_MS = 2_000;
+
+  private readParsed(file: string, pagePath: string): WikiPage {
+    const st = statSync(file);
+    const stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+    const hit = this.parsedPages.get(file);
+    if (hit && hit.stamp === stamp && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > Wiki.RACY_MS) {
+      return hit.page.path === pagePath ? hit.page : { ...hit.page, path: pagePath };
+    }
+    const page = this.parsePage(pagePath, readFileSync(file, "utf-8"));
+    if (!hit && this.parsedPages.size >= Wiki.PARSED_PAGES_MAX) {
+      this.parsedPages.delete(this.parsedPages.keys().next().value!);
+    }
+    this.parsedPages.set(file, { stamp, page });
+    return page;
   }
 
   /** Write (create or update) a wiki page. Content must include frontmatter.
@@ -1974,6 +2001,7 @@ _Chronological view of all knowledge in this wiki._
     // Reconstruct content with updated frontmatter
     const finalContent = matter.stringify(parsed.content, parsed.data);
     writeFileSync(fullPath, finalContent.trimEnd() + "\n");
+    this.parsedPages.delete(fullPath);
 
     this.searchEngine.invalidate();
 
@@ -2089,6 +2117,7 @@ _Chronological view of all knowledge in this wiki._
     const fullPath = safePath(this.config.wikiDir, pagePath);
     if (!existsSync(fullPath)) return false;
     unlinkSync(fullPath);
+    this.parsedPages.delete(fullPath);
     this.searchEngine.invalidate();
 
     // Remove from title index cache
@@ -3252,6 +3281,21 @@ _Chronological view of all knowledge in this wiki._
    *
    * Returns `{ content, linksAdded }`. Content is unchanged when linksAdded === 0.
    */
+  /** Title → its auto-link pattern. Compiling a Unicode-aware regex is the expensive part
+   *  of auto-linking, so each is compiled once per process. */
+  private titleRegexCache = new Map<string, RegExp>();
+
+  private titleRegex(title: string): RegExp {
+    let re = this.titleRegexCache.get(title);
+    if (!re) {
+      const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re = new RegExp(`(?<![\\p{L}\\p{N}\\[])${escaped}(?![\\p{L}\\p{N}\\]])`, "giu");
+      this.titleRegexCache.set(title, re);
+    }
+    re.lastIndex = 0;
+    return re;
+  }
+
   autoLink(content: string, selfPath: string): { content: string; linksAdded: number } {
     const parsed = matter(content);
     const body = parsed.content;
@@ -3283,13 +3327,18 @@ _Chronological view of all knowledge in this wiki._
     const newSegments = segments.map(seg => {
       if (seg.skip) return seg.text;
       const text = seg.text;
+      // Most titles do not occur in the text at all; a substring test says so without
+      // compiling a regex for each. Lower and upper case together catch what the regex's
+      // case folding matches ("ſ" and "s", "K" and "k").
+      const lower = text.toLowerCase();
+      const upper = text.toUpperCase();
 
       // Collect every candidate occurrence in this segment
       const allMatches: SegMatch[] = [];
       for (const { title, slug } of candidates) {
         if (linked.has(slug)) continue;
-        const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const re = new RegExp(`(?<![\\p{L}\\p{N}\\[])${escaped}(?![\\p{L}\\p{N}\\]])`, "giu");
+        if (!lower.includes(title.toLowerCase()) && !upper.includes(title.toUpperCase())) continue;
+        const re = this.titleRegex(title);
         let m2: RegExpExecArray | null;
         while ((m2 = re.exec(text)) !== null) {
           allMatches.push({ start: m2.index, end: m2.index + m2[0].length, matchText: m2[0], slug });
@@ -3786,6 +3835,7 @@ _Chronological view of all knowledge in this wiki._
     const event = { by, at: moment.toISOString() };
     data.verified = [...readVerified(data.verified), event];
     writeFileSync(fullPath, matter.stringify(parsed.content, data).trimEnd() + "\n");
+    this.parsedPages.delete(fullPath);
     this.searchEngine.invalidate();
     this.log("verify", withMd, `Verified by ${by}`);
     return { page: withMd, event, trust: okfTrust(data)! };

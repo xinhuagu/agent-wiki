@@ -26,7 +26,7 @@ import { Readable } from "node:stream";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
-import { withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
+import { moveToNativeKeys, withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
@@ -1573,6 +1573,8 @@ _Chronological view of all knowledge in this wiki._
 
     // Parse incoming content to inject timestamps
     const parsed = matter(content);
+    // Content that came from an OKF export may carry agent-wiki's keys as x-agent-wiki-*.
+    moveToNativeKeys(parsed.data as Record<string, unknown>);
     // Read existing on-disk frontmatter once — used for created-timestamp
     // preservation and for evidence-first classification (telemetry dedupe
     // and legacy-flag preservation across edits). Resilient to a corrupted
@@ -1581,7 +1583,7 @@ _Chronological view of all knowledge in this wiki._
     let existingFrontmatter: Record<string, unknown> | null = null;
     if (existsSync(fullPath)) {
       try {
-        existingFrontmatter = matter(readFileSync(fullPath, "utf-8")).data as Record<string, unknown>;
+        existingFrontmatter = withNativeKeys(matter(readFileSync(fullPath, "utf-8")).data as Record<string, unknown>);
       } catch {
         existingFrontmatter = null;
       }

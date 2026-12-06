@@ -285,6 +285,36 @@ describe("export: edge cases and refusals", () => {
     expect(r.bundle.raw_files).toBe(0);
   });
 
+  it("gives two raw files that would share a renamed path each its own", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    wiki.rawAdd("report.md", { content: "the Markdown report" });
+    wiki.rawAdd("report.md.txt", { content: "a different text file" });
+    wiki.write("a.md", "---\ntitle: A\ntype: note\nsources: [raw/report.md.txt, raw/report.md]\n---\nText.");
+    const out = dir("bundle");
+    const r = await admin(wiki, { action: "export", out });
+    expect(r).toMatchObject({ ok: true, findings: [] });
+    const sources = fmOf(out, "a.md").sources as Array<Record<string, string>>;
+    expect(sources.map((s) => s.resource)).toEqual(["/references/raw/report.md.txt", "/references/raw/report.md.raw.txt"]);
+    expect(read(out, "references/raw/report.md.txt")).toBe("a different text file");
+    expect(read(out, "references/raw/report.md.raw.txt")).toBe("the Markdown report");
+    expect(sources[0]!["x-agent-wiki-sha256"]).not.toBe(sources[1]!["x-agent-wiki-sha256"]);
+    expect(new Set(r.written).size).toBe(r.written.length);
+  });
+
+  it("a page written by agent-wiki is native again: a cleared flag does not come back", async () => {
+    const wiki = Wiki.init(dir("ws"));
+    const exported = "---\ntitle: Old note\ntype: note\nx-agent-wiki-legacy-unsupported: true\nx-agent-wiki-created: \"2025-01-01T00:00:00.000Z\"\n---\nNo sources yet.\n";
+    writeFileSync(join(wiki.config.wikiDir, "old-note.md"), exported);
+    expect(wiki.read("old-note.md")!.frontmatter.legacyUnsupported).toBe(true);
+    wiki.rawAdd("proof.pdf", { content: "x" });
+    wiki.write("old-note.md", exported.replace("type: note", "type: note\nsources: [raw/proof.pdf]"));
+    const after = wiki.read("old-note.md")!;
+    expect(after.frontmatter).not.toHaveProperty("legacyUnsupported");
+    expect(after.frontmatter).not.toHaveProperty("x-agent-wiki-legacy-unsupported");
+    expect(after.frontmatter).not.toHaveProperty("x-agent-wiki-created");
+    expect(after.created).toBe("2025-01-01T00:00:00.000Z");
+  });
+
   it("refuses an output directory it should not write to", async () => {
     const wiki = Wiki.init(dir("ws"));
     wiki.write("a.md", "---\ntitle: A\ntype: note\nsynthesis: true\n---\nText.");

@@ -147,10 +147,20 @@ function toTimestamp(value: unknown): string | null {
   return ms === null ? null : new Date(ms).toISOString().replace(/\.000Z$/, "Z");
 }
 
-/** The bundle path of a raw file: Markdown evidence is renamed so it is not read as a concept. */
-function rawBundlePath(rawRel: string): string {
+/**
+ * The bundle path of a raw file. Markdown evidence is renamed so it is not read as a
+ * concept: `report.md` becomes `report.md.txt`. When raw/ already holds a file of that
+ * name, the next free one is taken (`report.md.raw.txt`, `report.md.raw2.txt`, …), so two
+ * raw files never share a destination. Decided from what is in raw/, not from the order
+ * in which pages cite the files.
+ */
+function rawBundlePath(rawDir: string, rawRel: string): string {
   const clean = posix.normalize(rawRel.replace(/\\/g, "/")).replace(/^\/+/, "");
-  return `${OKF_RAW_DIR}/${clean}${/\.md$/i.test(clean) ? ".txt" : ""}`;
+  if (!/\.md$/i.test(clean)) return `${OKF_RAW_DIR}/${clean}`;
+  for (let i = 0; ; i++) {
+    const suffix = i === 0 ? ".txt" : i === 1 ? ".raw.txt" : `.raw${i}.txt`;
+    if (!existsSync(join(rawDir, `${clean}${suffix}`))) return `${OKF_RAW_DIR}/${clean}${suffix}`;
+  }
 }
 
 function dumpFrontmatter(data: Record<string, unknown>): string {
@@ -317,7 +327,7 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
   const rawNeeded = new Map<string, string>(); // raw-relative path → bundle path
   const needRaw = (rawRel: string): string => {
     const clean = posix.normalize(rawRel.replace(/\\/g, "/")).replace(/^\/+/, "");
-    const dest = rawBundlePath(clean);
+    const dest = rawBundlePath(rawDir, clean);
     rawNeeded.set(clean, dest);
     return `/${dest}`;
   };
@@ -458,12 +468,14 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(source, target);
     report.written.push(dest);
+    written.add(dest);
     report.bundle.raw_files++;
     const sidecar = `${source}.meta.yaml`;
     const sidecarDest = `${OKF_RAW_DIR}/${rawRel}.meta.yaml`;
     if (existsSync(sidecar) && !written.has(sidecarDest)) {
       copyFileSync(sidecar, safePath(out, sidecarDest));
       report.written.push(sidecarDest);
+      written.add(sidecarDest);
     }
   }
 

@@ -100,6 +100,20 @@ export function withNativeKeys(fm: Record<string, unknown>): Record<string, unkn
   return out;
 }
 
+/**
+ * For a page that agent-wiki writes: move every `x-agent-wiki-*` key to its native name,
+ * in place. A written page is in native form, so a flag that the write path clears (an
+ * imported page that gets sources stops being `legacyUnsupported`) does not come back
+ * through the extension key on the next read. A native key that is present wins.
+ */
+export function moveToNativeKeys(fm: Record<string, unknown>): void {
+  for (const [native, extension] of Object.entries(AGENT_WIKI_EXTENSION_KEYS)) {
+    if (fm[extension] === undefined) continue;
+    if (fm[native] === undefined) fm[native] = fm[extension];
+    delete fm[extension];
+  }
+}
+
 const HAS_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
 /**

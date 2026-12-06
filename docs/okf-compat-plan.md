@@ -251,11 +251,13 @@ because the validator (or the round trip) required it:
 - **Raw Markdown is copied as `<name>.md.txt`.** Every `.md` file in a bundle is
   either a concept or a warning (W120), and a raw file with a `type` in its
   frontmatter would become a concept. The bytes are unchanged, so the sealed
-  hash still matches. Other raw files keep their names.
+  hash still matches. Other raw files keep their names. If raw/ already has a
+  file called `<name>.md.txt`, the Markdown file goes to `<name>.md.raw.txt`.
 - **`derived_from` entries are marked.** They become `sources` entries with
   `x-agent-wiki-relation: derived_from`, so they can be told apart from cited
   evidence when the bundle is read back.
-- **Extension keys are read back.** A page that carries `x-agent-wiki-synthesis`,
+- **Extension keys are read back.** When agent-wiki writes such a page it moves
+  the keys to their native names, so the file is native again. A page that carries `x-agent-wiki-synthesis`,
   `x-agent-wiki-reconciles` and so on is read as if it had the native key. Without
   this an exported reconciliation page stopped settling its contradiction after
   the import.

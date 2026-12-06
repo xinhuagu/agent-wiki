@@ -2531,6 +2531,34 @@ evidence_policy:
   });
 });
 
+describe("contradictions: lint response size", () => {
+  beforeEach(cleanUp);
+  afterEach(cleanUp);
+
+  it("lists the first 50 contradictions and says how many there are", async () => {
+    const wiki = freshWiki();
+    // 12 pages, 12 different years for one subject: 66 contradictions.
+    for (let i = 0; i < 12; i++) {
+      wiki.write(`java-${i}.md`, `---\ntitle: Java Note ${i}\ntype: concept\ntags: [java]\n---\nJava was released in ${1990 + i}.`);
+    }
+    const r = JSON.parse(await handleTool(wiki, "wiki_admin", { action: "lint" }) as string);
+    expect(r.contradictionsTotal).toBe(66);
+    expect(r.contradictionsOmitted).toBe(16);
+    expect(r.contradictions).toHaveLength(50);
+    expect(r.issues.filter((i: { category?: string }) => i.category === "contradiction")).toHaveLength(50);
+    expect(r.contradictionsHint).toMatch(/worklist/);
+  });
+
+  it("leaves a short list as it is", async () => {
+    const wiki = freshWiki();
+    wiki.write("a.md", "---\ntitle: A\ntype: concept\ntags: [java]\n---\nJava was released in 1995.");
+    wiki.write("b.md", "---\ntitle: B\ntype: concept\ntags: [java]\n---\nJava was released in 1996.");
+    const r = JSON.parse(await handleTool(wiki, "wiki_admin", { action: "lint" }) as string);
+    expect(r.contradictions).toHaveLength(1);
+    expect(r.contradictionsTotal).toBeUndefined();
+  });
+});
+
 describe("contradictions: search envelope + wiki_admin reconcile", () => {
   beforeEach(cleanUp);
   afterEach(() => { vi.restoreAllMocks(); cleanUp(); });

@@ -179,6 +179,10 @@ export function downgradeForReadPage(
   };
 }
 
+/** Counter pages named, and cited, per disputed result. The rest are counted: a page in
+ *  dispute with dozens of others would otherwise fill the caller's context with names. */
+export const MAX_COUNTER_PAGES_NAMED = 3;
+
 /** A cited result page that the contradiction index lists as disputed. */
 export interface DisputedResult {
   /** Path relative to wiki/. */
@@ -204,10 +208,14 @@ export function downgradeForContradictions(
   const provenance = [...envelope.provenance];
   const cited = new Set(provenance.map((p) => p.wikiPage));
   for (const d of open) {
-    const counterPages = [...new Set(d.disputes.map((x) => x.page))];
+    const allCounterPages = [...new Set(d.disputes.map((x) => x.page))];
+    const counterPages = allCounterPages.slice(0, MAX_COUNTER_PAGES_NAMED);
+    const unnamed = allCounterPages.length - counterPages.length;
     const claim = d.disputes[0]!.claim;
     notes.push(
-      `wiki/${d.page} conflicts with ${counterPages.map((p) => `wiki/${p}`).join(", ")} on "${claim}"` +
+      `wiki/${d.page} conflicts with ${counterPages.map((p) => `wiki/${p}`).join(", ")}` +
+        (unnamed > 0 ? ` and ${unnamed} more page(s)` : "") +
+        ` on "${claim}"` +
         (d.disputes.length > 1 ? ` and ${d.disputes.length - 1} more claim(s)` : ""),
     );
     for (const p of counterPages) {

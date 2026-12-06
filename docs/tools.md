@@ -521,9 +521,19 @@ See [`okf-compat-plan.md`](okf-compat-plan.md) for what is still planned.
 
 `wiki_admin` `lint` already detects pages that state different numbers or dates for the same claim. Three things now consume that result.
 
+**What counts as the same claim.** Two statements are compared only when their pages are related (a shared tag or a direct link) **and** they are about the same thing. A shared tag alone is not enough: "Product 3 was released in 2013" and "Product 4 was released in 2014" share a predicate, not a subject.
+
+- A date claim is about the words before its verb, without auxiliaries and a leading article: "Kubernetes was first released in 2014" is about `kubernetes`. When the clause before the verb is empty ("YOLO, which was released in 2015") the first clause that names something is used.
+- "It", "this paper" and "these", and a sentence that starts with its verb ("Released in 2015."), refer to the subject of the sentence before: "YOLO is a detector. It was released in 2015." is about `yolo`. A sentence that only points back is passed over, up to three sentences. The search stops at a heading, and at a sentence whose subject cannot be read (no "is", "was", "has" or similar verb); the claim is then about the page itself. "Its successor" is the successor of that. "This paper" on two different pages is two different papers.
+- A number is about the page it stands on, and about the other page when the sentence names that page's title. "Startup takes 103 ms" on *Product 3* and "Startup takes 104 ms" on *Product 4* are about two products. "YOLOv3 achieves 55% mAP" on a comparison page is about the *YOLOv3* page.
+
+Each contradiction carries its `subject`, and the lint message names it: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label itself (`released in year`) is unchanged, so existing reconciliation pages keep settling what they settled.
+
+**Limits.** Detection stops after 10,000 open contradictions; lint then sets `contradictionsTruncated` and says the list is incomplete. Settled contradictions do not count, so reconciling the first ones brings the next ones into view, and `reconcile` reads only its two pages, so any pair can be reconciled whatever the limit. A `lint` response through MCP lists the first 50 and reports `contradictionsTotal`; `wiki_admin` `worklist` with `kind: "reconcile"` lists all of them by priority.
+
 **Index.** `lint` and `rebuild` persist `.contradiction-index.json` in the workspace: for each disputed page, the pages it disagrees with. Search reads this file (one `stat` per query, re-read only when it changed) and never runs detection itself. Without the file, search does nothing extra.
 
-**Search downgrade.** When one of the top 3 results of `wiki_search` / `wiki_search_read` is in the index, a `strong` envelope becomes `weak`, the rationale names the counter-claim page, and that page is added to `provenance`. `weak` stays `weak`; an abstaining envelope is left alone.
+**Search downgrade.** When one of the top 3 results of `wiki_search` / `wiki_search_read` is in the index, a `strong` envelope becomes `weak`, the rationale names the counter-claim page, and that page is added to `provenance`. At most 3 counter pages are named and cited per result; the rest are counted ("and 4 more page(s)"). `weak` stays `weak`; an abstaining envelope is left alone.
 
 **Reconcile.** `wiki_admin` with `action: "reconcile"`:
 

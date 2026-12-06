@@ -5,6 +5,7 @@ import {
   downgradeForReadPage,
   downgradeForSourceDrift,
   ABSOLUTE_FLOOR,
+  MAX_COUNTER_PAGES_NAMED,
 } from "./evidence-search.js";
 import type { SearchResult } from "./search.js";
 
@@ -158,6 +159,19 @@ describe("downgradeForContradictions", () => {
   it("leaves an abstaining envelope alone", () => {
     const env = buildSearchEnvelope([], "q");
     expect(downgradeForContradictions(env, [{ page: "a.md", disputes: [dispute("c.md")] }])).toBe(env);
+  });
+
+  it("names and cites only the first few counter pages, and counts the rest", () => {
+    const env = strong();
+    const counter = ["c.md", "d.md", "e.md", "f.md", "g.md"];
+    const out = downgradeForContradictions(env, [{ page: "a.md", disputes: counter.map((p) => dispute(p)) }]);
+    expect(MAX_COUNTER_PAGES_NAMED).toBe(3);
+    expect(out.rationale).toMatch(/wiki\/a\.md conflicts with wiki\/c\.md, wiki\/d\.md, wiki\/e\.md and 2 more page\(s\) on "released in year"/);
+    expect(out.rationale).not.toContain("wiki/f.md");
+    const cited = out.provenance.map((p) => p.wikiPage);
+    expect(cited).toEqual(expect.arrayContaining(["wiki/c.md", "wiki/d.md", "wiki/e.md"]));
+    expect(cited).not.toContain("wiki/f.md");
+    expect(cited).not.toContain("wiki/g.md");
   });
 });
 

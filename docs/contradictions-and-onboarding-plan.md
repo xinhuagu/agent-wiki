@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. Nothing in this document is implemented yet.
+Status: proposed. Only A0 below is done; it was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -63,14 +63,47 @@ catches the cases where being wrong matters most: numbers and dates.
 
 Ordered so that each one is useful alone.
 
+**A0. Compare only statements about the same thing.** *Small.* Done.
+
+Found after this plan was written. The detector compared any two pages that
+shared a tag, whatever the statements were about. 200 pages for 200 different
+products, one tag, no real disagreement: 38,232 contradictions, and every one of
+those pages dropped from `strong` to `weak` in search. 5,000 such pages made lint
+fail: the index was larger than a string can hold.
+
+Now a date claim is about the words before its verb ("Product 3 was released"),
+with "it" and "this paper" taken as the subject of the sentence before. A number is about its
+own page, and about the other page when the sentence names it. The claim labels
+did not change, so reconciliation pages still match. Detection stops at 10,000
+open contradictions (settled ones do not count), search names at most three
+counter pages, and a lint response lists 50. The rules are in
+[tools.md](tools.md#contradictions).
+
+The same 200 pages now give none. The A1 set should include sibling pages of this
+kind among the tempting non-contradictions.
+
+What A0 gave up, on purpose, because telling these apart from the sibling pages
+needs a measure first (A1):
+
+- Two pages that both leave the subject out and have different titles: "YOLO
+  Origin" and "YOLO History", each with "Released in 2015." and "Released in
+  2018.".
+- A number about something named in the sentence that is neither page's title:
+  "YOLOv3 achieves 57.9% mAP on COCO." on *Detector Survey* and "YOLOv3 achieves
+  55.3% mAP on COCO." on *Detector Benchmarks*. Reading "YOLOv3" as the subject
+  is easy; not reading "COCO" in "45% mAP on COCO" the same way on two papers'
+  pages is the hard part. See A4, item 6.
+
 **A1. A labelled set, and the detector's score on it.** *Small.*
 
 A fixture of page pairs, each labelled as contradiction or not, with the kind
 (date, number, negation, attribute, none). Around 60 pairs, half of them not
 contradictions and chosen to be tempting: the same number about different
 things, the same fact in different units, a statement and its correction on a
-reconciled pair. A test prints precision and recall per kind and fails when
-precision falls below the recorded baseline.
+reconciled pair, sibling pages that each state the same kind of fact about
+themselves. Among the contradictions, the two kinds A0 misses. A test prints
+precision and recall per kind and fails when precision falls below the recorded
+baseline.
 
 This comes first because every later phase changes what is detected, and
 without it there is no telling whether a change helped.
@@ -124,6 +157,10 @@ In this order, each one kept only if precision on the labelled set holds:
    the set is as good as the date detector's.
 5. Frontmatter: two pages of the same `type` that describe the same thing (same
    title or alias) and give different values for the same key.
+6. A number about a name the sentence gives before it ("YOLOv3 achieves …"), when
+   that name is not a page title. Candidates for a name: a token with a digit or
+   an inner capital, or all capitals. Only before the number, so that "on COCO"
+   after it does not make two papers' results one claim.
 
 Done when recall on the labelled set has improved by a margin recorded here and
 precision has not dropped.

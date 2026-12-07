@@ -159,8 +159,8 @@ const REF_SHORTCUT_RE = /(!?)(?<!\])\[((?:[^\]\\]|\\.)+)\](?![[(:])/g;
 const LIST_ITEM_RE = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 const INDENTED_RE = /^(?: {4}|\t)/;
 // A fence may sit inside a blockquote or a list item, so the markers of those containers
-// are stripped first. Indentation is not limited: a fence indented four spaces outside a
-// list is an indented code block, which is code either way.
+// are stripped first. Indentation is not limited past that: a line of an indented code
+// block is read as one before a fence is looked for.
 const CONTAINER_PREFIX_RE = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(?:\s*>)*\s*/;
 const FENCE_OPEN_RE = /^(`{3,}|~{3,})(.*)$/;
 // A code span: a run of backticks, content, the same run again. It may cross a line
@@ -174,18 +174,9 @@ function blankOut(text: string, fill = " "): string {
   return text.replace(/[^\n]/g, fill);
 }
 
-/**
- * The body with code blanked out, line for line.
- *   - Fenced blocks: opened by three or more backticks or tildes, closed by a run of the
- *     same character at least as long. A longer outer fence can therefore hold shorter
- *     fences as text, and a fence that is never closed runs to the end. Fences inside a
- *     blockquote or a list item are recognised.
- *   - Code spans with any number of backticks, also across a line break.
- *   - Indented blocks: a run of lines indented four spaces (or a tab) that starts after a
- *     blank line outside a list. Indented lines inside a paragraph or a list item are
- *     continuation text and are kept.
- */
-function withoutCode(body: string, fill = " "): string {
+/** The body with code blocks blanked out, fenced and indented, as `withoutCode` reads them;
+ *  code spans are left. Every line keeps its length. */
+export function withoutCodeBlocks(body: string, fill = " "): string {
   const lines = body.split("\n");
   let fence: { char: string; length: number } | null = null;
   let inCode = false;
@@ -201,6 +192,18 @@ function withoutCode(body: string, fill = " "): string {
       afterBlank = false;
       continue;
     }
+    if (line.trim() === "") {
+      afterBlank = true;
+      continue;
+    }
+    const indented = INDENTED_RE.test(line);
+    // A line of an indented code block is code whatever it holds: it opens no fence.
+    if (indented && (inCode || (afterBlank && !inList))) {
+      inCode = true;
+      lines[i] = blankOut(line, fill);
+      afterBlank = false;
+      continue;
+    }
     const open = inner.match(FENCE_OPEN_RE);
     // An info string after a backtick fence may not contain a backtick (that is a code span).
     if (open && (open[1]![0] === "~" || !open[2]!.includes("`"))) {
@@ -210,26 +213,30 @@ function withoutCode(body: string, fill = " "): string {
       afterBlank = false;
       continue;
     }
-    if (line.trim() === "") {
-      afterBlank = true;
-      continue;
-    }
-    if (INDENTED_RE.test(line)) {
-      if (inCode || (afterBlank && !inList)) {
-        inCode = true;
-        lines[i] = blankOut(line, fill);
-        afterBlank = false;
-        continue;
-      }
-    } else {
+    if (!indented) {
       inCode = false;
       if (LIST_ITEM_RE.test(line)) inList = true;
       else if (afterBlank) inList = false;
     }
     afterBlank = false;
   }
+  return lines.join("\n");
+}
+
+/**
+ * The body with code blanked out, line for line.
+ *   - Fenced blocks: opened by three or more backticks or tildes, closed by a run of the
+ *     same character at least as long. A longer outer fence can therefore hold shorter
+ *     fences as text, and a fence that is never closed runs to the end. Fences inside a
+ *     blockquote or a list item are recognised.
+ *   - Code spans with any number of backticks, also across a line break.
+ *   - Indented blocks: a run of lines indented four spaces (or a tab) that starts after a
+ *     blank line outside a list. Indented lines inside a paragraph or a list item are
+ *     continuation text and are kept.
+ */
+function withoutCode(body: string, fill = " "): string {
   // Blocks are blank by now, so the backticks that remain delimit code spans.
-  return lines.join("\n").replace(CODE_SPAN_RE, (m) => blankOut(m, fill));
+  return withoutCodeBlocks(body, fill).replace(CODE_SPAN_RE, (m) => blankOut(m, fill));
 }
 
 /**

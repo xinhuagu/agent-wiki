@@ -348,6 +348,7 @@ Every retrieval / query / read tool returns an `evidence: EvidenceEnvelope` fiel
 | `code_query dataflow_edges` | `strong` for non-empty edge lists; `absent` + `abstain` when the filter matches nothing. |
 | `wiki_graph` | A direct `[[link]]` (backlinks, 1-hop neighbors, 1-hop path) is `strong` + `deterministic`. A path or neighbourhood over 2+ hops is `weak` + `inferred`: every link is real, but a chain of links does not show the ends are related. Orphans, broken links and a `shortest_path` stopped by `max_depth` are `absent` + `unsupported` + `abstain`; an empty result the graph can vouch for (no backlinks, no path in a fully searched graph) is `absent` + `deterministic` + `abstain`. |
 | `wiki_search`, `wiki_search_read`, drifted page | A cited page whose raw source changed, disappeared or got a newer version after the page was written drops `strong` to `weak` (see [Source drift](#source-drift)). |
+| `wiki_search`, `wiki_search_read`, page at odds with its source | A cited page that states a figure, date, version or denial otherwise than a raw file it cites drops `strong` to `weak`, and the rationale quotes both (see [Source check](#source-check)). |
 | `wiki_search`, `wiki_search_read`, not-current page | A cited page whose own frontmatter says `status` is not `stable`, or whose `stale_after` has passed or cannot be parsed, drops `strong` to `weak` (see [Reading OKF v0.3 pages](#reading-okf-v03-pages)). |
 | `wiki_admin reconcile` | Always `inferred`, never `deterministic`: `weak` + `inferred` both when it shows the two claims and after a winner is recorded, with both pages and their `raw/` sources in `provenance`. `absent` + `abstain` when the pair has no open contradiction. |
 | `wiki_search`, `wiki_search_read` | Built by `buildSearchEnvelope` from BM25 score relative to the corpus floor (2.0) and the top1/top2 ratio. `wiki_search_read` further downgrades by the top read page's metadata (no sources, `synthesis: true`, `legacyUnsupported`, staleness). A cited page with an open contradiction in the index drops `strong` to `weak`, and the rationale names the counter-claim page (see [Contradictions](#contradictions)). |
@@ -426,15 +427,40 @@ The page's frontmatter is **not** rewritten. Drift is a relationship between a p
 
 The evidence report (`wiki_admin` `action: "evidence-report"`) has a **Source drift** section with the counts and the drifted pages, computed live.
 
+### Source check
+
+Sealing notices a source that changed after the page was written; it cannot notice a page that was wrong from the start. The source check reads every page against the raw files it cites, with the contradiction detector's rules, and finds two things:
+
+| Finding | Example | Where it shows |
+|---------|---------|----------------|
+| mismatch | the page says "Snapshots are kept for 14 days", `raw/ops-runbook.md` says "Snapshots are kept for 30 days" | `source_mismatches` in the `wiki_write` result; search drops to `weak` with `Source mismatch:`; a `rewrite` item; a `source-mismatch` lint warning |
+| not in sources | the page says "The battery lasts 12 hours" and no source has that figure | `not_in_sources` in the `wiki_write` result; a `review` item until the page is verified; a `not-in-sources` lint note |
+
+A value missing from the sources is reported only when every cited source could be read (no URL, no document without extracted text) and the page is not a synthesis. Pages generated from code, reconciliation and dispute pages are not checked. PDF, DOCX, XLSX and PPTX sources are read from text extracted once per file content into `.source-text-cache/`; a spreadsheet is read cell by cell. Findings are kept in `.source-check-index.json`, updated by every write and by `lint`, `rebuild` and the worklist. Turn it off with `lint.check_sources: false`.
+
+```json
+{
+  "ok": true,
+  "page": "nightly-backup.md",
+  "source_mismatches": [
+    { "claim": "snapshots are kept for ? s", "kind": "number", "page_says": "Snapshots are kept for 14 days",
+      "source": "raw/ops-runbook.md", "source_says": "Snapshots are kept for 30 days" }
+  ],
+  "next": "The page was written. It states 1 thing(s) otherwise than a source it cites: read the source and correct the page, or cite the source its value comes from."
+}
+```
+
+The rules, what they leave alone, the labelled set they are measured on and their known limits are in [source-check.md](source-check.md).
+
 ### Worklist: what needs attention
 
-Lint reports a changed source, lint reports a contradiction, search notes a lapsed review, `raw_coverage` lists unread files. `agent-wiki worklist` (or `wiki_admin` with `action: "worklist"`) puts them in one list, ordered by what goes wrong if the item is left:
+Lint reports a changed source, a page at odds with its source and a contradiction, search notes a lapsed review, `raw_coverage` lists unread files. `agent-wiki worklist` (or `wiki_admin` with `action: "worklist"`) puts them in one list, ordered by what goes wrong if the item is left:
 
 | Kind | On the list because | What to do |
 |------|---------------------|------------|
-| `rewrite` | A page cites a raw source that is gone, has changed, or has a newer version | Read the current source, correct the page, write it again |
+| `rewrite` | A page cites a raw source that is gone, has changed, or has a newer version, or states something otherwise than a source it cites | Read the source, correct the page, write it again |
 | `reconcile` | Two pages state different things (detected, or recorded with `dispute`) | Check both, then `wiki_admin` `reconcile` |
-| `review` | A page was changed after its last review, or is past its `stale_after` | Check it; `wiki_admin` `verify` if it holds, rewrite if not |
+| `review` | A page was changed after its last review, is past its `stale_after`, or states a value none of its sources contains | Check it; `wiki_admin` `verify` if it holds, rewrite if not |
 | `ingest` | A raw file that no page cites yet | `raw_read` it and write what it adds |
 
 Within a kind, the page that more pages rest on comes first: the ones that link to it and the synthesis pages derived from it (`dependents`). Unread files are listed newest first. A new version of a file that a page already cites appears once, as the reason to rewrite that page.

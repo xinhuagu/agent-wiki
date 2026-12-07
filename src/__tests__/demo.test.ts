@@ -40,11 +40,13 @@ describe("init --demo", () => {
     expect(readFileSync(join(dir, "inbox", "backup-schedule.md"), "utf-8")).toMatch(/valid from 2026-11-01/);
   });
 
-  it("has a reconcile, a review and an ingest item, each for the reason it was built for", async () => {
+  it("has a rewrite, a reconcile, a review and an ingest item, each for the reason it was built for", async () => {
     const { call } = await demo("worklist");
     const list = await call("wiki_admin", { action: "worklist" });
-    expect(list.summary).toEqual({ rewrite: 0, reconcile: 1, review: 1, ingest: 1, total: 3 });
+    expect(list.summary).toEqual({ rewrite: 1, reconcile: 1, review: 1, ingest: 1, total: 4 });
     const byKind = Object.fromEntries(list.items.map((i: { kind: string }) => [i.kind, i]));
+    expect(byKind.rewrite).toMatchObject({ page: "nightly-backup.md", raw: ["ops-runbook.md"] });
+    expect(byKind.rewrite.reason).toBe('The page says "Snapshots are kept for 14 days" where raw/ops-runbook.md says "Snapshots are kept for 30 days".');
     expect([byKind.reconcile.page, byKind.reconcile.other_page].sort()).toEqual(["upload-history.md", "upload-size-limit.md"]);
     expect(byKind.review).toMatchObject({ page: "backup-format.md" });
     expect(byKind.review.reason).toMatch(/human-reviewed before its last change/);
@@ -67,12 +69,18 @@ describe("init --demo", () => {
     expect(after.evidence.rationale).toContain("wiki/snapshot-job.md: raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md)");
 
     const list = await call("wiki_admin", { action: "worklist" });
-    expect(list.summary).toEqual({ rewrite: 1, reconcile: 1, review: 1, ingest: 1, total: 4 });
-    expect(list.items[0]).toMatchObject({ kind: "rewrite", page: "snapshot-job.md", raw: ["backup-schedule_v2.md"] });
+    expect(list.summary).toEqual({ rewrite: 2, reconcile: 1, review: 1, ingest: 1, total: 5 });
+    expect(list.items.map((i: { kind: string; page?: string }) => `${i.kind} ${i.page}`).slice(0, 2)).toEqual(["rewrite nightly-backup.md", "rewrite snapshot-job.md"]);
+    expect(list.items[1]).toMatchObject({ raw: ["backup-schedule_v2.md"] });
   });
 
-  it("answers the disputed question with a warning and the missing one with nothing", async () => {
+  it("answers the question a page gets wrong and the disputed one with a warning, the missing one with nothing", async () => {
     const { call } = await demo("searches");
+    const wrong = await call("wiki_search", { query: DEMO_QUERIES.wrong, limit: 2 });
+    expect(wrong.results[0].path).toBe("nightly-backup.md");
+    expect(wrong.evidence.confidence).toBe("weak");
+    expect(wrong.evidence.rationale).toContain('Source mismatch: wiki/nightly-backup.md says "Snapshots are kept for 14 days", raw/ops-runbook.md says "Snapshots are kept for 30 days"');
+
     const disputed = await call("wiki_search", { query: DEMO_QUERIES.disputed, limit: 3 });
     expect(disputed.results[0].path).toBe("upload-size-limit.md");
     expect(disputed.evidence.confidence).toBe("weak");
@@ -172,11 +180,12 @@ describe("README", () => {
     throw new Error(`the README runs a command this test does not know: ${command}`);
   }
 
-  it("opens with the demo: init, then the loop, then the disputed and the missing search", () => {
+  it("opens with the demo: init, an answer, a page its source contradicts, the loop, then the disputed and the missing search", () => {
     const readme = readFileSync(join(import.meta.dirname, "..", "..", "README.md"), "utf-8");
     expect(readme.indexOf("agent-wiki init kestrel --demo")).toBeLessThan(readme.indexOf("## What is different"));
     expect(examples().map((e) => e.command)).toEqual([
       `agent-wiki search "${DEMO_QUERIES.changing}" -n 2`,
+      `agent-wiki search "${DEMO_QUERIES.wrong}" -n 2`,
       "agent-wiki raw-add inbox/backup-schedule.md",
       `agent-wiki search "${DEMO_QUERIES.changing}" -n 2`,
       "agent-wiki worklist",

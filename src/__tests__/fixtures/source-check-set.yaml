@@ -1,0 +1,417 @@
+# Labelled cases for the source check (docs/source-check.md): does a page say what the
+# raw files it cites say?
+#
+# Every case is one page and the text of the sources it cites. `expect` lists the findings
+# the check should make, as <finding>:<kind>:
+#   mismatch        the page and a source state the same thing with different values
+#   not-in-sources  the page states a year, a measured number or a required version that
+#                   none of its sources contains
+# and kind is date, number, version or negation. An empty list means the page says what
+# its sources say, or the check cannot tell.
+#
+# `complete: false` stands for a page that also cites something the check could not read
+# (a URL, a file it has no text for): absence cannot be concluded then.
+#
+# Products and companies here are invented.
+
+# ── Mismatches ────────────────────────────────────────────────────
+
+- id: release-year-differs
+  expect: [mismatch:date]
+  why: The page gives the release year the announcement does not.
+  page:
+    title: Lumen Notes
+    body: Lumen Notes was released in 2019 for phones and tablets.
+  sources:
+    raw/announcement.md: |
+      # Lumen Notes is here
+      Lumen Notes was released in 2020, first for phones and later for tablets.
+
+- id: launch-year-through-pronoun
+  expect: [mismatch:date]
+  why: '"It" is the app the sentence before names; the source gives another year.'
+  page:
+    title: Fernwood Maps
+    body: |
+      Fernwood Maps is a map app for hikers. It was launched in 2017 with offline maps.
+  sources:
+    raw/press-kit.md: |
+      Fernwood Maps was launched in 2018. Offline maps came a year later.
+
+- id: launch-date-differs-by-a-day
+  expect: [mismatch:date]
+  why: Two full dates must be the same day.
+  page:
+    title: Tidepool Weather
+    body: Tidepool Weather was launched on 2021-03-15.
+  sources:
+    raw/changelog.md: |
+      Tidepool Weather was launched on 2021-03-16, a day later than planned.
+
+- id: same-sentence-other-size
+  expect: [mismatch:number]
+  why: The page copied the sentence and changed the limit.
+  page:
+    title: Upload Limits
+    body: Uploads larger than 100 MB are refused.
+  sources:
+    raw/limits.md: |
+      Uploads larger than 50 MB are refused. Larger files must be split.
+
+- id: same-sentence-other-duration
+  expect: [mismatch:number]
+  why: Same statement, other duration, in other units that do not convert to the same time.
+  page:
+    title: Nightly Snapshot
+    body: The snapshot takes 2 hours on a normal night.
+  sources:
+    raw/runbook.md: |
+      The snapshot takes 90 minutes on a normal night.
+
+- id: section-of-the-page-subject
+  expect: [mismatch:number]
+  why: The source gives a figure for each model; the page is about the one it gets wrong.
+  page:
+    title: Aero 4
+    body: Charging to full takes 65 minutes.
+  sources:
+    raw/spec-sheet.md: |
+      # Charging
+      ## Aero 3
+      Charging to full takes 70 minutes.
+      ## Aero 4
+      Charging to full takes 55 minutes.
+
+- id: required-runtime-differs
+  expect: [mismatch:version]
+  why: The page names another required version.
+  page:
+    title: Quill Editor
+    body: Quill Editor requires Node 18 to build.
+  sources:
+    raw/readme.md: |
+      # Quill Editor
+      Quill Editor requires Node 20 to build.
+
+- id: support-denied-by-source
+  expect: [mismatch:negation]
+  why: The page says the app supports what the source says it does not.
+  page:
+    title: Orbit Calendar
+    body: Orbit Calendar supports recurring events.
+  sources:
+    raw/faq.md: |
+      Orbit Calendar does not support recurring events.
+
+- id: under-two-titles
+  expect: [mismatch:number]
+  why: Page and source each start with a title, and the titles share a word; a title is not a condition the statement is made under.
+  page:
+    title: Nightly Backup
+    body: |
+      # Nightly Backup
+      Snapshots are kept for 14 days.
+  sources:
+    raw/runbook.md: |
+      # Runbook: nightly backup
+      Snapshots are kept for 30 days.
+
+- id: other-condition-under-titles
+  expect: [not-in-sources:number]
+  why: Under the titles, the two statements stand under different conditions all the same.
+  page:
+    title: Installing Quill
+    body: |
+      # Installing Quill
+      ## On Windows
+      Installing takes 5 minutes.
+  sources:
+    raw/install.md: |
+      # Install guide for Quill
+      ## On Linux
+      Installing takes 2 minutes.
+
+- id: figure-of-another-section
+  expect: [mismatch:number]
+  why: The page gives the figure the source gives for another model; only the section that names the page's model is compared.
+  page:
+    title: Aero 4
+    body: Charging to full takes 70 minutes.
+  sources:
+    raw/spec-sheet.md: |
+      ## Aero 3
+      Charging to full takes 70 minutes.
+      ## Aero 4
+      Charging to full takes 55 minutes.
+
+- id: state-denied-by-source
+  expect: [mismatch:negation]
+  why: '"is not" against "is", the rest of the sentence the same.'
+  page:
+    title: Lumen Notes
+    body: The sharing link is not password protected.
+  sources:
+    raw/sharing.md: |
+      The sharing link is password protected.
+
+# ── Figures the sources do not contain ───────────────────────────
+
+- id: battery-figure-from-nowhere
+  expect: [not-in-sources:number]
+  why: The source gives no battery life in hours.
+  page:
+    title: Aero 3
+    body: The battery lasts 12 hours of video playback.
+  sources:
+    raw/spec-sheet.md: |
+      The battery lasts a full day of normal use.
+
+- id: release-year-from-nowhere
+  expect: [not-in-sources:date]
+  why: No source mentions the year.
+  page:
+    title: Quill Editor
+    body: Quill Editor was released in 2016 as a side project.
+  sources:
+    raw/readme.md: |
+      # Quill Editor
+      Quill Editor is a Markdown editor with live preview.
+
+- id: required-version-from-nowhere
+  expect: [not-in-sources:version]
+  why: The source asks for a recent Python and names no version.
+  page:
+    title: Quill Editor
+    body: Quill Editor requires Python 3.11 for its plugins.
+  sources:
+    raw/install.md: |
+      Plugins are written in Python; install a recent Python first.
+
+- id: other-model-only
+  expect: [not-in-sources:number]
+  why: The source gives the figure for two other models; the page's model is not in it, so nothing contradicts the page, and its figure is in no source.
+  page:
+    title: Aero 5
+    body: Charging to full takes 50 minutes.
+  sources:
+    raw/spec-sheet.md: |
+      ## Aero 3
+      Charging to full takes 70 minutes.
+      ## Aero 4
+      Charging to full takes 55 minutes.
+
+- id: other-condition-only
+  expect: [not-in-sources:number]
+  why: The source times the install on Linux only; the page's Windows figure is in no source, and the two do not contradict.
+  page:
+    title: Installing Quill
+    body: |
+      ## On Windows
+      Installing takes 5 minutes.
+  sources:
+    raw/install.md: |
+      ## On Linux
+      Installing takes 2 minutes.
+
+- id: derived-total
+  expect: [not-in-sources:number]
+  why: The page adds up two durations. The figure is right, and it is still in no source; the check says so and leaves it to the reader.
+  page:
+    title: Nightly Backup
+    body: The two jobs together take 3 hours.
+  sources:
+    raw/runbook.md: |
+      The snapshot takes 2 hours. The offsite copy takes 1 hour after it.
+
+# ── The page says what its sources say ───────────────────────────
+
+- id: same-release-year
+  expect: []
+  why: Page and source agree.
+  page:
+    title: Lumen Notes
+    body: Lumen Notes was released in 2020.
+  sources:
+    raw/announcement.md: Lumen Notes was released in 2020 for phones.
+
+- id: converted-units
+  expect: []
+  why: 1.5 s and 1500 ms are the same time.
+  page:
+    title: Nightly Snapshot
+    body: The snapshot of one album takes 1.5 s.
+  sources:
+    raw/benchmarks.md: The snapshot of one album takes 1500 ms.
+
+- id: rounded-figure
+  expect: []
+  why: '"About 10 hours" is 9.6 hours at the precision it is written in.'
+  page:
+    title: Aero 3
+    body: The battery lasts about 10 hours of video playback.
+  sources:
+    raw/spec-sheet.md: The battery lasts 9.6 hours of video playback in our tests.
+
+- id: paraphrased-figure
+  expect: []
+  why: Other words, the same figure.
+  page:
+    title: Lumen Notes
+    body: Lumen Notes syncs your notes every 15 minutes.
+  sources:
+    raw/sync.md: Notes are sent to the cloud every 15 minutes while the app is open.
+
+- id: matches-one-of-several-sections
+  expect: []
+  why: The source gives one limit per plan; the page's is the free plan's.
+  page:
+    title: Free Plan
+    body: Uploads up to 50 MB are accepted.
+  sources:
+    raw/plans.md: |
+      ## Free plan
+      Uploads up to 50 MB are accepted.
+      ## Pro plan
+      Uploads up to 200 MB are accepted.
+
+- id: same-condition-agrees
+  expect: []
+  why: Under the same condition, the same figure; the other condition says nothing against it.
+  page:
+    title: Installing Quill
+    body: |
+      ## On Windows
+      Installing takes 5 minutes.
+  sources:
+    raw/install.md: |
+      ## On Linux
+      Installing takes 2 minutes.
+      ## On Windows
+      Installing takes 5 minutes.
+
+- id: figure-in-a-table
+  expect: []
+  why: The source has the figure in a table whose header gives the unit.
+  page:
+    title: Nightly Backup
+    body: The snapshot job takes 40 minutes.
+  sources:
+    raw/durations.md: |
+      | Job      | Duration (minutes) |
+      |----------|--------------------|
+      | Snapshot | 40                 |
+      | Copy     | 25                 |
+
+- id: year-in-other-words
+  expect: []
+  why: The source has the year, in a sentence the date rule does not read.
+  page:
+    title: Fernwood Maps
+    body: Fernwood Maps was founded in 2015.
+  sources:
+    raw/about.md: The team behind Fernwood Maps started work in 2015, in a garage.
+
+- id: percent-agrees
+  expect: []
+  why: The same share, written with a space before the sign.
+  page:
+    title: Aero 4
+    body: Crash-free sessions reached 99.5% in the last release.
+  sources:
+    raw/quality.md: Crash-free sessions reached 99.5 % in the last release.
+
+- id: version-in-other-words
+  expect: []
+  why: The source names the version, in a sentence the requirement rule does not read.
+  page:
+    title: Quill Editor
+    body: Quill Editor requires Node 20.
+  sources:
+    raw/readme.md: Build with Node 20 or later.
+
+- id: denial-agrees
+  expect: []
+  why: Both say the app does not do it.
+  page:
+    title: Orbit Calendar
+    body: Orbit Calendar does not support offline mode.
+  sources:
+    raw/faq.md: Orbit Calendar does not support offline mode.
+
+- id: sources-disagree-page-follows-one
+  expect: []
+  why: The sources disagree among themselves; the page says what one of them says. That is for the contradiction check, not this one.
+  page:
+    title: Upload Limits
+    body: Uploads larger than 100 MB are refused.
+  sources:
+    raw/limits-2023.md: Uploads larger than 50 MB are refused.
+    raw/limits-2025.md: Uploads larger than 100 MB are refused.
+
+- id: denial-under-another-condition
+  expect: []
+  why: The page and the source speak of different systems.
+  page:
+    title: Lumen Notes
+    body: |
+      ## On Linux
+      Lumen Notes cannot run offline.
+  sources:
+    raw/platforms.md: |
+      ## On Windows
+      Lumen Notes can run offline.
+
+# ── What the check does not judge ────────────────────────────────
+
+- id: synthesis-page
+  expect: []
+  why: A synthesis page draws its own conclusions; a figure missing from its sources is not reported.
+  page:
+    title: Upload Trends
+    synthesis: true
+    body: Uploads grew 40% in a year.
+  sources:
+    raw/stats.md: Uploads grew from 1 million to 1.4 million a month.
+
+- id: unreadable-source
+  expect: []
+  complete: false
+  why: The page also cites something the check could not read; the figure may come from there.
+  page:
+    title: Aero 3
+    body: The battery lasts 12 hours of video playback.
+  sources:
+    raw/spec-sheet.md: The battery lasts a full day of normal use.
+
+- id: unreadable-source-still-contradicts
+  expect: [mismatch:number]
+  complete: false
+  why: What the readable source says is still compared.
+  page:
+    title: Upload Limits
+    body: Uploads larger than 100 MB are refused.
+  sources:
+    raw/limits.md: Uploads larger than 50 MB are refused.
+
+- id: figure-in-code
+  expect: []
+  why: A value in a code block is an example, not a claim.
+  page:
+    title: Sync Settings
+    body: |
+      The sync interval is set in the config file:
+
+      ```yaml
+      sync_interval: 30 s
+      ```
+  sources:
+    raw/config.md: The sync interval is set in the config file.
+
+- id: question-is-no-claim
+  expect: []
+  why: A question states nothing.
+  page:
+    title: Nightly Backup
+    body: Does the snapshot job take 30 minutes on busy nights?
+  sources:
+    raw/runbook.md: The snapshot job is slower on busy nights.

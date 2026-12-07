@@ -8,6 +8,8 @@
  *
  * What is due once it is built, and how it comes about:
  *
+ *   rewrite    nightly-backup.md says snapshots are kept for 14 days; the runbook it cites
+ *              says 30.
  *   reconcile  upload-size-limit.md and upload-history.md give different years for when
  *              the upload size limit was introduced. Their sources disagree too.
  *   review     backup-format.md was reviewed by a person and has been rewritten since.
@@ -58,6 +60,8 @@ The upload size limit was introduced in 2021, when video uploads were added.
 
 A snapshot is a compressed archive with a manifest, one file per album, and a checksum file.
 The restore tool rejects a snapshot whose checksum file does not match its album files.
+
+Snapshots are kept for 30 days.
 `,
   },
   {
@@ -125,6 +129,8 @@ const PAGES: DemoPage[] = [
     body: `The nightly backup protects every album and photo users have uploaded to Kestrel.
 It runs as two jobs, [[snapshot-job]] and then [[offsite-copy-job]], and is owned by the
 [[platform-team]]. Uploads over the [[upload-size-limit]] are refused.
+
+Snapshots are kept for 14 days.
 
 Kestrel is a fictional app; this workspace is the agent-wiki demo.`,
   },
@@ -213,6 +219,8 @@ checksum file does not match the album files.`,
 export const DEMO_QUERIES = {
   /** Hits snapshot-job.md, which inbox/backup-schedule.md makes out of date. */
   changing: "snapshot job",
+  /** Hits nightly-backup.md, which says otherwise than the runbook it cites. */
+  wrong: "how long are snapshots kept",
   /** Hits two pages that disagree. */
   disputed: "upload size limit",
   /** Hits nothing. */

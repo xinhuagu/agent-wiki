@@ -225,6 +225,26 @@ describe("buildSearchDoc", () => {
 });
 
 describe("buildIndex", () => {
+  it("builds the same index from pages it has tokenized before as from new ones", () => {
+    const pages = [
+      makePage({ path: "a.md", title: "Alpha", tags: ["x"], content: "alpha beta beta", frontmatter: { note: "delta" } }),
+      makePage({ path: "b.md", title: "Beta", content: "beta gamma" }),
+      makePage({ path: "c.md", title: "Gamma Ray", content: "gamma gamma alpha" }),
+    ];
+    const first = buildIndex(pages);
+    const again = buildIndex(pages); // same page objects: tokens reused
+    const fresh = buildIndex(pages.map((p) => ({ ...p }))); // new objects: tokenized anew
+    expect(again).toEqual(fresh);
+    expect(first).toEqual(fresh);
+    expect([...again.docs.keys()]).toEqual([...fresh.docs.keys()]);
+    expect([...again.postings.get("gamma")!.keys()]).toEqual([...fresh.postings.get("gamma")!.keys()]);
+
+    // A changed page is a new object, and only it is tokenized again.
+    const changed = [pages[0]!, makePage({ path: "b.md", title: "Beta", content: "epsilon" }), pages[2]!];
+    expect(buildIndex(changed)).toEqual(buildIndex(changed.map((p) => ({ ...p }))));
+    expect(buildIndex(changed).postings.has("epsilon")).toBe(true);
+  });
+
   it("builds inverted index with correct postings", () => {
     const pages = [
       makePage({ path: "a.md", title: "Alpha", content: "alpha beta" }),
@@ -466,6 +486,23 @@ describe("SearchEngine", () => {
     const results = engine.search("YOLO");
     expect(loadCount).toBe(2);
     expect(results[0]!.path).toBe("concept-yolo.md");
+  });
+
+  it("invalidate sees a page the caller changed in place", () => {
+    const page = makePage({ path: "a.md", title: "Alpha", content: "alpha content", tags: ["first"], frontmatter: { owner: "ana" } });
+    const engine = new SearchEngine();
+    engine.setLoader(() => [page]);
+    expect(engine.search("alpha").map((r) => r.path)).toEqual(["a.md"]);
+
+    page.content = "zebra content";
+    engine.invalidate();
+    expect(engine.search("zebra").map((r) => r.path)).toEqual(["a.md"]);
+
+    page.tags.push("quokka");
+    page.frontmatter.owner = "wombat";
+    page.title = "Narwhal";
+    engine.invalidate();
+    for (const word of ["quokka", "wombat", "narwhal"]) expect(engine.search(word).map((r) => r.path), word).toEqual(["a.md"]);
   });
 
   it("no duplicate results", () => {

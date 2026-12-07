@@ -382,6 +382,21 @@ export interface NumberClaim {
   conditions: string;
 }
 
+/** A comparison sign written just before a number. Claim tokens have no signs, so it is
+ *  kept as the words a page would write for it: "< 30 ms" is "less than 30 ms", a bound
+ *  that "> 10 ms" does not contradict and "less than 40 ms" does. */
+const COMPARISON_SIGN = /(<=|>=|≤|≥|⩽|⩾|<|>)\s*$/;
+const COMPARISON_WORDS: Record<string, string[]> = {
+  "<": ["less", "than"],
+  ">": ["more", "than"],
+  "<=": ["at", "most"],
+  "≤": ["at", "most"],
+  "⩽": ["at", "most"],
+  ">=": ["at", "least"],
+  "≥": ["at", "least"],
+  "⩾": ["at", "least"],
+};
+
 /** Every number with a known unit in `text` (which proseOf has been applied to). */
 export function numberClaims(text: string, table: UnitTable): NumberClaim[] {
   type Hit = { start: number; end: number; value: number; half: number; dim: string; unit?: string };
@@ -420,7 +435,9 @@ export function numberClaims(text: string, table: UnitTable): NumberClaim[] {
     const before = text.slice(s0, h.start);
     const after = text.slice(h.end, s1);
     const dimLabel = DIM_LABEL[h.dim] ?? h.dim;
-    const keyTokens = [...statementTokens(before), "N", ...(dimLabel ? [dimLabel] : []), ...statementTokens(after)];
+    const sign = COMPARISON_SIGN.exec(before);
+    const beforeTokens = sign ? [...statementTokens(before.slice(0, sign.index)), ...COMPARISON_WORDS[sign[1]!]!] : statementTokens(before);
+    const keyTokens = [...beforeTokens, "N", ...(dimLabel ? [dimLabel] : []), ...statementTokens(after)];
     const key = keyTokens.join(" ");
     const claim: NumberClaim = {
       key,

@@ -125,6 +125,13 @@ describe("formatCellNumber", () => {
     [999.96, "##0.0E+0", "1.0E+3"],
     [1234567, "##0.00E+00", "1.23E+06"],
     [0, "##0.0E+0", "0.0E+0"],
+    // A format may start at the decimal point.
+    [0.125, ".00", ".13"],
+    [1.5, ".00", "1.50"],
+    [0.5, '"x".0', "x.5"],
+    [0.125, ".0%", "12.5%"],
+    [1.25, '.0" "0', "1.2 5"],
+    [0.25, '.0" "0', ".2 5"],
   ])("%s with %s → %s", (value, format, expected) => {
     expect(formatCellNumber(value, format)).toBe(expected);
   });

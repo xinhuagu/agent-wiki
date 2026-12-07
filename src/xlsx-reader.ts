@@ -499,7 +499,8 @@ function fillSlots(slots: FormatChar[], intDigits: string, fracDigits: string): 
     if (isDigitSlot(c)) fracOut += next < fracDigits.length ? fracDigits[next++] : empty(c);
     else if (shown(c)) fracOut += c.ch;
   }
-  const intText = intOut.reverse().join("");
+  // With no integer slot (.0" "0) the integer digits still show, before the point.
+  const intText = leftmost === -1 ? intDigits + intOut.reverse().join("") : intOut.reverse().join("");
   return fracOut ? `${intText}.${fracOut}` : intText;
 }
 
@@ -526,7 +527,9 @@ export function formatCellNumber(value: number, format: string, date1904 = false
     return generalNumber(value); // fractions and text formats
   }
 
-  const first = chars.findIndex(isDigitSlot);
+  // The number starts at its first digit slot, or at a decimal point just before it (.00).
+  const firstSlot = chars.findIndex(isDigitSlot);
+  const first = firstSlot > 0 && !chars[firstSlot - 1]!.literal && chars[firstSlot - 1]!.ch === "." ? firstSlot - 1 : firstSlot;
   let last = chars.length - 1;
   while (!isDigitSlot(chars[last])) last--;
   const exponent = chars.findIndex((c, i) => i > first && !c.literal && /^e$/i.test(c.ch) && /^[+-]$/.test(chars[i + 1]?.ch ?? ""));

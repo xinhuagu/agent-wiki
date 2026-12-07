@@ -1,6 +1,6 @@
 {
   "name": "@agent-wiki/cli",
-  "version": "0.22.6",
+  "version": "0.23.0",
   "description": "The LLM wiki that checks itself. Your agent writes Markdown pages; agent-wiki checks each one against its sources and tells the agent when an answer is not safe to rely on. MCP server and CLI, no LLM needed.",
   "type": "module",
   "bin": {

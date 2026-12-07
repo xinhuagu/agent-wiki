@@ -73,49 +73,59 @@ function nameEnd(text: string, i: number, end: number): number {
 
 /**
  * Every element tag in `xml`, in order. A tag is a "<" with a name after it, up to the next
- * ">", with no "<" before it. Scanned by index, each character a bounded number of times:
- * a pattern that can split a run of letters between tag name and attributes tries every
- * split when no ">" follows, which a crafted part makes take minutes. Comments, processing
- * instructions and CDATA are not tags here.
+ * ">" outside quotes (an attribute value may hold a ">"). A "<" before that ends it: no
+ * attribute value may hold one, so the text is not a tag. Scanned by index, each character
+ * once: a pattern that can split a run of letters between tag name and attributes tries
+ * every split when no ">" follows, which a crafted part makes take minutes. Comments,
+ * processing instructions and CDATA are not tags here.
  */
 function* tags(xml: string): Generator<Tag> {
-  let gt = -1;
+  const n = xml.length;
   for (let lt = xml.indexOf("<"); lt !== -1;) {
-    const next = xml.indexOf("<", lt + 1);
-    // The next ">" moves only forward, so the search for it covers each character once.
-    if (gt < lt) gt = xml.indexOf(">", lt + 1);
-    if (gt === -1) return;
-    if (next === -1 || gt < next) {
-      const tag = readTag(xml, lt, gt);
-      if (tag) yield tag;
+    const close = xml.charCodeAt(lt + 1) === 47; // "/"
+    let start = close ? lt + 2 : lt + 1;
+    let end = nameEnd(xml, start, n);
+    if (end === start) {
+      lt = xml.indexOf("<", lt + 1);
+      continue;
     }
-    lt = next;
-  }
-}
-
-/** The tag from "<" at `lt` to ">" at `gt`, or null if no name follows the "<" (or "</"). */
-function readTag(xml: string, lt: number, gt: number): Tag | null {
-  const close = xml.charCodeAt(lt + 1) === 47; // "/"
-  let start = close ? lt + 2 : lt + 1;
-  let end = nameEnd(xml, start, gt);
-  if (end === start) return null;
-  // <x:row>: the local name follows the prefix.
-  if (xml.charCodeAt(end) === 58 /* ":" */ && end + 1 < gt) {
-    const localEnd = nameEnd(xml, end + 1, gt);
-    if (localEnd > end + 1) {
-      start = end + 1;
-      end = localEnd;
+    // <x:row>: the local name follows the prefix.
+    if (xml.charCodeAt(end) === 58 /* ":" */) {
+      const localEnd = nameEnd(xml, end + 1, n);
+      if (localEnd > end + 1) {
+        start = end + 1;
+        end = localEnd;
+      }
     }
+    let p = end;
+    let quote = 0;
+    for (; p < n; p++) {
+      const c = xml.charCodeAt(p);
+      if (c === 60) break; // "<"
+      if (quote !== 0) {
+        if (c === quote) quote = 0;
+      } else if (c === 34 || c === 39) {
+        quote = c;
+      } else if (c === 62) {
+        break; // ">"
+      }
+    }
+    if (p === n) return;
+    if (xml.charCodeAt(p) === 60) {
+      lt = p;
+      continue;
+    }
+    const selfClose = p > end && xml.charCodeAt(p - 1) === 47;
+    yield {
+      name: xml.slice(start, end),
+      close,
+      selfClose,
+      attrs: xml.slice(end, selfClose ? p - 1 : p),
+      start: lt,
+      end: p + 1,
+    };
+    lt = xml.indexOf("<", p + 1);
   }
-  const selfClose = gt > end && xml.charCodeAt(gt - 1) === 47;
-  return {
-    name: xml.slice(start, end),
-    close,
-    selfClose,
-    attrs: xml.slice(end, selfClose ? gt - 1 : gt),
-    start: lt,
-    end: gt + 1,
-  };
 }
 
 /** An element's attributes, keyed by local name (r:id is "id"). Scanned by index, like tags. */
@@ -334,6 +344,57 @@ function formatDate(serial: number, code: string, date1904: boolean): string {
 
 const isDigitSlot = (c: FormatChar | undefined) => !!c && !c.literal && /[0#?]/.test(c.ch);
 
+/**
+ * The digits Excel keeps of a value: 15 significant ones. Returned as a digit string and
+ * the power of ten of its first digit, so 1.005 is "100500000000000" and 0.
+ */
+function significantDigits(magnitude: number): { digits: string; exp: number } {
+  const [mantissa = "0", exp = "0"] = magnitude.toExponential(14).split("e");
+  return { digits: mantissa.replace(".", ""), exp: Number(exp) };
+}
+
+/** The first `keep` digits of `digits`, rounded half up on the next one: "1005", 3 → "101".
+ *  A carry makes it one longer: "9995", 3 → "1000". */
+function roundDigits(digits: string, keep: number): string {
+  if (keep >= digits.length) return digits.padEnd(keep, "0");
+  const head = digits.slice(0, keep).split("");
+  if (digits.charCodeAt(keep) < 53 /* "5" */) return head.join("");
+  let i = head.length - 1;
+  while (i >= 0 && head[i] === "9") head[i--] = "0";
+  if (i < 0) return `1${head.join("")}`;
+  head[i] = String(Number(head[i]) + 1);
+  return head.join("");
+}
+
+/**
+ * `magnitude` (not negative) with `decimals` decimals, as Excel shows it: rounded half away
+ * from zero from its 15-digit decimal value. toFixed rounds the binary value instead, and
+ * 1.005, which is 1.00499999999999989... in binary, would show as 1.00 where Excel shows 1.01.
+ */
+function excelFixed(magnitude: number, decimals: number): string {
+  const { digits, exp } = significantDigits(magnitude);
+  // The digits with the decimal point after the first `point` of them.
+  const all = exp >= 0 ? digits.padEnd(exp + 1, "0") : "0".repeat(-exp) + digits;
+  const point = exp >= 0 ? exp + 1 : 1;
+  const rounded = roundDigits(all, point + decimals);
+  const intPart = rounded.slice(0, rounded.length - decimals).replace(/^0+(?=\d)/, "");
+  return decimals > 0 ? `${intPart}.${rounded.slice(rounded.length - decimals)}` : intPart;
+}
+
+/** `magnitude` (not negative) in scientific form with `decimals` decimals, rounded as
+ *  excelFixed rounds: 1.005 → "1.01" and 0. */
+function excelExponential(magnitude: number, decimals: number): { mantissa: string; exp: number } {
+  const { digits, exp } = significantDigits(magnitude);
+  let rounded = roundDigits(digits, decimals + 1);
+  let e = exp;
+  if (rounded.length > decimals + 1) {
+    rounded = rounded.slice(0, decimals + 1); // 9.995 → 10.00: one more power of ten
+    e++;
+  }
+  if (magnitude === 0) e = 0;
+  return { mantissa: decimals > 0 ? `${rounded[0]}.${rounded.slice(1)}` : rounded, exp: e };
+}
+
 /** Show `value` with the number format `format`. Formats not modelled here fall back to General. */
 export function formatCellNumber(value: number, format: string, date1904 = false): string {
   if (!Number.isFinite(value)) return String(value);
@@ -375,15 +436,16 @@ export function formatCellNumber(value: number, format: string, date1904 = false
   const minInt = (intCode.match(/0/g) ?? []).length;
   const magnitude = Math.abs(v * scale);
 
+  if (!Number.isFinite(magnitude)) return generalNumber(value);
+
   let body: string;
   if (exponent >= 0) {
-    const [mantissa = "", exp = "0"] = magnitude.toExponential(maxDecimals).split("e");
-    const e = Number(exp);
+    const { mantissa, exp: e } = excelExponential(magnitude, maxDecimals);
     const expWidth = codeOf(chars.slice(exponent + 2)).match(/^[0#?]+/)?.[0].length ?? 1;
     const sign = e < 0 ? "-" : chars[exponent + 1]!.ch === "+" ? "+" : "";
     body = `${mantissa}E${sign}${String(Math.abs(e)).padStart(expWidth, "0")}`;
   } else {
-    let [intPart = "", fracPart = ""] = magnitude.toFixed(maxDecimals).split(".");
+    let [intPart = "", fracPart = ""] = excelFixed(magnitude, maxDecimals).split(".");
     // Optional decimal slots (# and ?) drop trailing zeros; required ones (0) keep them.
     while (fracPart.length > minDecimals && fracPart.endsWith("0")) fracPart = fracPart.slice(0, -1);
     if (minInt === 0 && intPart === "0") intPart = "";

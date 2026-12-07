@@ -97,6 +97,20 @@ describe("formatCellNumber", () => {
     [0.5, "# ?/?", "0.5"], // fractions are not modelled: General
     [-0.001, "0.00", "0.00"], // no "-0.00"
     [100, "[>=100]0;0.00", "100"], // conditions are not modelled: General
+    // Excel rounds the 15-digit decimal value, half away from zero; toFixed would round the
+    // binary one (1.005 is 1.00499999999999989... in binary).
+    [1.005, "0.00", "1.01"],
+    [2.55, "0.0", "2.6"],
+    [-1.005, "#,##0.00", "-1.01"],
+    [9.995, "0.00", "10.00"],
+    [0.0115, "0.0%", "1.2%"],
+    [1234.5, "#,##0", "1,235"],
+    [0.0049, "0.00", "0.00"],
+    [0.005, "0.00", "0.01"],
+    [1.005, "0.00E+00", "1.01E+00"],
+    [0.9995, "0.00E+00", "1.00E+00"],
+    [99950, "0.00E+00", "1.00E+05"],
+    [0, "0.00E+00", "0.00E+00"],
   ])("%s with %s → %s", (value, format, expected) => {
     expect(formatCellNumber(value, format)).toBe(expected);
   });
@@ -242,6 +256,15 @@ describe("readXlsx", () => {
     const started = Date.now();
     expect(csv(workbook([{ name: "Open", rows: unclosed }, { name: "Attr", rows: inTag }]))).toEqual(["1", "2"]);
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("reads a \">\" inside a quoted attribute value as part of the value", () => {
+    const zip = new AdmZip(workbook([{ name: "Placeholder", rows: '<row r="1"><c r="A1"><v>7</v></c></row>' }]));
+    const xml = zip.readAsText("xl/workbook.xml").replace('name="Placeholder"', "name=\"Q1 > Q2\" note='a>b'");
+    zip.updateFile("xl/workbook.xml", Buffer.from(xml, "utf-8"));
+    const book = readXlsx(zip.toBuffer());
+    expect(book.sheetNames).toEqual(["Q1 > Q2"]);
+    expect(book.sheets.map((s) => s.csv)).toEqual(["7"]);
   });
 
   it("reads tags and attributes as before", () => {

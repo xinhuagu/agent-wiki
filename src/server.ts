@@ -1846,13 +1846,23 @@ function rebuildPluginGraph(
   return written;
 }
 
-/** True when the page exists with this body and these sources, word for word. */
+/**
+ * True when the page exists with this body and these sources, word for word, sealed against
+ * the sources as they are now. A source added again with other content changes no word of a
+ * page built from it, but the page must be sealed against it again, or it reads as drifted.
+ */
 function generatedPageUnchanged(wiki: Wiki, path: string, content: string): boolean {
   const existing = wiki.read(path);
   if (!existing) return false;
   const next = matter(content);
   const sources = (value: unknown): string => (Array.isArray(value) ? value.map(String).sort().join("\n") : "");
-  return existing.content.trim() === next.content.trim() && sources(existing.frontmatter.sources) === sources(next.data.sources);
+  const seals = (value: unknown): string => {
+    const map = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    return Object.keys(map).sort().map((key) => `${key}=${String(map[key])}`).join("\n");
+  };
+  return existing.content.trim() === next.content.trim()
+    && sources(existing.frontmatter.sources) === sources(next.data.sources)
+    && seals(existing.frontmatter.sources_sha) === seals(wiki.sourceSeals(next.data.sources));
 }
 
 /** After plugin `id`'s graph changed: rebuild the graphs that read it, if anything is parsed for them. */

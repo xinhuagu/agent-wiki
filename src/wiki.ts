@@ -1940,12 +1940,7 @@ _Chronological view of all knowledge in this wiki._
     // write, which is what re-seals a page when it is edited. Skipped for internal
     // state-restoring writes, which must not count as the author re-reading the sources.
     if (!isSystemPage(pagePath) && !opts?._bypassEvidenceClassification) {
-      const sealed: Record<string, string> = {};
-      for (const src of readSources(parsed.data.sources)) {
-        const rawPath = rawPathOfSource(src);
-        const sha = rawPath === null ? undefined : this.rawSha(rawPath);
-        if (sha) sealed[src] = sha;
-      }
+      const sealed = this.sourceSeals(parsed.data.sources);
       if (Object.keys(sealed).length > 0) parsed.data.sources_sha = sealed;
       else delete parsed.data.sources_sha;
       // Writing the page is the author's re-check: drift carried in from an export is settled.
@@ -3040,6 +3035,17 @@ _Chronological view of all knowledge in this wiki._
 
   private rawSha(rawPath: string): string | undefined {
     return this.rawState(rawPath)?.sha256;
+  }
+
+  /** The `sources_sha` a write would record now for these `sources`: each raw source's SHA-256. */
+  sourceSeals(sources: unknown): Record<string, string> {
+    const sealed: Record<string, string> = {};
+    for (const src of readSources(sources)) {
+      const rawPath = rawPathOfSource(src);
+      const sha = rawPath === null ? undefined : this.rawSha(rawPath);
+      if (sha) sealed[src] = sha;
+    }
+    return sealed;
   }
 
   /**

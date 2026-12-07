@@ -247,4 +247,24 @@ describe("JCL through code_parse and code_query", () => {
     expect(page("jcl/jobs/joba.md")).toContain("[PROCA](../procs/proca.md)");
     expect(page("jcl/jobs/jobb.md")).toContain("[PROCB](../procs/procb.md)");
   });
+  it("seals the JCL pages a re-parse rebuilds again, also when their text comes out the same", async () => {
+    await parseAll([...COBOL_FILES, ...JCL_FILES]);
+    expect(page("jcl/batch-flow.md")).toContain("raw/PAYEXTR.cbl");
+    // The source is removed and added again under its name, changed in a comment only:
+    // what the pages say stays the same, but the file they were sealed against is not.
+    const source = join(tmp, "raw", "PAYEXTR.cbl");
+    const lines = readFileSync(source, "utf-8").split("\n");
+    lines.splice(1, 0, "      * A NOTE ADDED LATER");
+    rmSync(source);
+    rmSync(`${source}.meta.yaml`);
+    wiki.rawAdd("PAYEXTR.cbl", { content: lines.join("\n") });
+    const citing = (): string[] => Object.entries(wiki.sourceDriftState().pages)
+      .filter(([, entries]) => entries.some((e) => e.source.includes("PAYEXTR.cbl")))
+      .map(([path]) => path)
+      .sort();
+    expect(citing()).toContain("jcl/batch-flow.md");
+
+    await handleTool(wiki, "code_parse", { path: "PAYEXTR.cbl" });
+    expect(citing()).toEqual([]);
+  });
 });

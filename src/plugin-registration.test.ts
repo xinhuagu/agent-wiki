@@ -12,6 +12,7 @@ import { registerPlugin, type CodeAnalysisPlugin } from "./code-analysis.js";
 import { Wiki } from "./wiki.js";
 import { handleTool, listedTools } from "./server.js";
 import { loadWorkspacePlugins } from "./plugins.js";
+import { withPlugins } from "./__tests__/use-plugins.js";
 
 const root = mkdtempSync(join(tmpdir(), "plugin-registration-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -43,5 +44,26 @@ describe("a plugin registered in code", () => {
     const query = listedTools("all", await loadWorkspacePlugins(wiki)).find((t) => t.name === "code_query")!;
     expect(query.inputSchema.properties.query_type!.enum).toContain("lines");
     expect(query.inputSchema.properties.file).toEqual({ type: "string", description: "[lines] Raw file to count" });
+  });
+
+  it("is not asked to parse its files when it builds no graph", async () => {
+    registerPlugin(notes);
+    await withPlugins(async () => {
+      const wiki = Wiki.init(join(root, "impact"));
+      wiki.rawAdd("ORDERS.cbl", {
+        content: [
+          "       IDENTIFICATION DIVISION.",
+          "       PROGRAM-ID. ORDERS.",
+          "       PROCEDURE DIVISION.",
+          "           CALL 'BILLING'.",
+          "           STOP RUN.",
+        ].join("\n"),
+      });
+      await handleTool(wiki, "code_parse", { path: "ORDERS.cbl" });
+      wiki.rawAdd("a.note", { content: "one" });
+      // impact over every graph: notes builds none, so a.note is not part of what it read.
+      const impact = JSON.parse((await handleTool(wiki, "code_query", { query_type: "impact", node_id: "ORDERS" })) as string);
+      expect(impact.freshness).toBeUndefined();
+    }, "cobol");
   });
 });

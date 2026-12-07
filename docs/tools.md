@@ -376,7 +376,7 @@ A `code_query` result is read off parsed artifacts: one file's parsed model (`pr
 | Result read off | Not current when |
 |-----------------|------------------|
 | one file (`path`) | the file changed after it was parsed, or `path` names an earlier version (`ORDERS.cbl` while `ORDERS_v2.cbl` exists). `trace_variable` reads the file as it is, so only the second applies. |
-| a graph | any code file of the plugins that graph is built from has a newer version not parsed, changed after it was parsed, or was never parsed: the result may describe code that is gone or miss code that is there. `impact` without `language` reads every plugin's graph; with it, that plugin's and the ones it reads (`graphInputs`). `rests_on: true` marks a file the result names; those come first. At most 20 are listed; `total` counts all. |
+| a graph | any code file of the plugins that graph is built from has a newer version not parsed, changed after it was parsed, or was never parsed: the result may describe code that is gone or miss code that is there. `impact` without `language` reads the graph of every plugin that builds one; with it, that plugin's and the ones it reads (`graphInputs`). A plugin that builds no graph adds nothing to it, so its files are not listed. `rests_on: true` marks a file the result names; those come first. At most 20 are listed; `total` counts all. |
 
 A changed file is told by the SHA-256 `code_parse` records in the sidecar of each artifact (`sourceSha256`), compared with the file's as a page would seal it now; an artifact written before this was recorded is not compared. `absent` stays `absent`, with the same note. Without `freshness`, the result is current. The worklist lists the same files as `parse` items.
 

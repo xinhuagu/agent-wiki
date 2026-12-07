@@ -1364,14 +1364,15 @@ async function runPluginQuery(wiki: Wiki, queryType: string | undefined, args: R
   return freshness ? current(result as Record<string, unknown>, freshness) : result;
 }
 
-/** A plugin and, through graphInputs, the plugins whose graphs its own is built from. */
+/** A plugin and, through graphInputs, the plugins whose graphs its own is built from
+ *  (an input that builds no graph gives it nothing). */
 function graphPlugins(wiki: Wiki, id: string): string[] {
   const plugins = workspacePlugins(wiki);
   const out: string[] = [];
   const visit = (pid: string) => {
     if (out.includes(pid)) return;
     const plugin = plugins.get(pid);
-    if (!plugin) return;
+    if (!plugin || (pid !== id && !plugin.buildKnowledgeGraph)) return;
     out.push(pid);
     for (const input of plugin.graphInputs ?? []) visit(input);
   };
@@ -3501,7 +3502,10 @@ export async function handleTool(
       const graph = await loadCompiledGraph(wiki, language);
       const sourceNode = resolveImpactNode(graph, requestedNode, kind);
       const response = buildImpactResponse(graph, sourceNode, maxDepth);
-      const read = language ? graphPlugins(wiki, language) : workspacePlugins(wiki).list().map((p) => p.id);
+      // The plugins whose graphs were merged: a file of a plugin that builds no graph is not in it.
+      const read = language
+        ? graphPlugins(wiki, language)
+        : workspacePlugins(wiki).list().filter((p) => p.buildKnowledgeGraph).map((p) => p.id);
       return JSON.stringify(current(response, graphFreshness(wiki, read, response)), null, 2);
     }
 

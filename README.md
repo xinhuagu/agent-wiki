@@ -5,7 +5,7 @@
 [![npm](https://img.shields.io/npm/v/@agent-wiki/cli?label=%40agent-wiki%2Fcli)](https://www.npmjs.com/package/@agent-wiki/cli)
 [![CI](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml)
 [![MCP](https://img.shields.io/badge/protocol-MCP-blue)](https://modelcontextprotocol.io)
-[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
 An MCP server and CLI for Andrej Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) pattern. Your agent reads the sources and keeps a wiki of plain Markdown pages, in Git. agent-wiki has no LLM of its own and needs no API key. It keeps track of what each page rests on. It works with Claude Code, Cursor, VS Code, Codex, Windsurf and any other MCP client, and from the shell.
 
@@ -372,4 +372,4 @@ The idea comes from Andrej Karpathy's [LLM Wiki](https://gist.github.com/karpath
 
 ## License
 
-MIT
+[MIT](LICENSE) © Xinhua Gu

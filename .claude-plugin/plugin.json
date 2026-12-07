@@ -2,6 +2,6 @@
   "name": "agent-wiki",
   "description": "The LLM wiki that checks itself: a Markdown wiki compiled from raw sources, with each page checked against its sources, changed sources and contradictions flagged, and search that says how far to trust an answer. Use when managing knowledge bases, importing documents, writing wiki pages, or parsing source code.",
   "author": {
-    "name": "Xinhua Chen"
+    "name": "Xinhua Gu"
   }
 }

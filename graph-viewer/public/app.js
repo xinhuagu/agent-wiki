@@ -313,8 +313,20 @@ function applyGraph(g) {
       highlightNodes = nn;
       highlightLinks = ll;
       refreshColors();
+      // The panel shows what the page was when it was clicked: show it again when that
+      // changed (a contradiction or a new source version turns a page red while it is open).
+      const n = g.nodes.find((x) => x.id === selectedId);
+      if (n && sideSignature(n, g) !== shownSignature) showSide(n);
     }
   }
+}
+
+/** What the side panel shows of a page: the node and its links. */
+let shownSignature = "";
+function sideSignature(n, g) {
+  const links = g.edges.filter((e) => e.source === n.id || e.target === n.id).map((e) => `${e.source}→${e.target}`).sort();
+  const { x, y, z, vx, vy, vz, fx, fy, fz, index, __threeObj, ...shown } = n;
+  return JSON.stringify([shown, links]);
 }
 
 function onNodeHover(n) {
@@ -390,6 +402,7 @@ function neighborhood(id, hops) {
 }
 
 async function showSide(n) {
+  shownSignature = sideSignature(n, currentGraph);
   sideEl.classList.remove("hidden");
   sidePathEl.textContent = n.broken ? `(broken) ${n.path}` : n.path;
 

@@ -167,11 +167,16 @@ export interface Sentence {
 export function pageSentences(text: string): Sentence[] {
   const out: Sentence[] = [];
   let i = 0;
+  // The start of the line `i` is on, kept up as `i` moves: looking back for it at each
+  // sentence would read a long line once per sentence on it.
+  let lineStart = 0;
+  let scanned = 0;
   while (i < text.length) {
     while (i < text.length && /\s/.test(text[i]!)) i++;
     if (i >= text.length) break;
     const end = sentenceEnd(text, i);
-    let k = text.lastIndexOf("\n", i - 1) + 1;
+    for (; scanned < i; scanned++) if (text[scanned] === "\n") lineStart = scanned + 1;
+    let k = lineStart;
     while (text[k] === " " || text[k] === "\t") k++;
     if (text[k] !== "#" && text[k] !== "|") {
       const sentence = text.slice(i, end);

@@ -20,7 +20,7 @@
  *   - Knowledge compounds: every write improves the whole
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, appendFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, appendFileSync, rmSync, openSync, readSync, closeSync } from "node:fs";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
@@ -196,6 +196,32 @@ export const SOURCE_TEXT_CACHE_DIR = ".source-text-cache";
 const EXTRACTED_SOURCE = new Set([".pdf", ".docx", ".xlsx", ".pptx"]);
 /** The most of a source the check reads; past it, absence is not concluded. */
 const MAX_SOURCE_TEXT = 512 * 1024;
+
+/**
+ * The first `max` UTF-16 units of a UTF-8 file, and whether that is all of it, reading no
+ * more of the file than that takes: a large log or CSV is not loaded whole to look at its
+ * start. A unit takes at most 3 bytes, so 3 × (max + 1) bytes hold more than `max` units
+ * whenever the file has them.
+ */
+function readTextPrefix(file: string, max: number): { text: string; complete: boolean } {
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(Math.min(statSync(file).size, 3 * (max + 1)) + 1);
+    let got = 0;
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    // The extra byte says whether the file goes on past what was asked for.
+    const more = got > 3 * (max + 1);
+    const text = buf.toString("utf-8", 0, Math.min(got, 3 * (max + 1)));
+    if (!more && text.length <= max) return { text, complete: true };
+    return { text: text.slice(0, max), complete: false };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** What happened to a cited source, as the end of a sentence that starts with its name. */
 export function describeSourceDrift(d: Pick<SourceDriftEntry, "reason" | "newerVersion">): string {
@@ -3261,28 +3287,26 @@ _Chronological view of all knowledge in this wiki._
     } catch {
       return null;
     }
-    let text: string;
+    let read: { text: string; complete: boolean };
     try {
       if (!statSync(full).isFile()) return null;
       if (EXTRACTED_SOURCE.has(extname(rawPath).toLowerCase())) {
         const cached = join(this.config.workspace, SOURCE_TEXT_CACHE_DIR, `${this.contentSha(full)}.txt`);
         if (!existsSync(cached)) return null;
-        text = readFileSync(cached, "utf-8");
+        read = readTextPrefix(cached, MAX_SOURCE_TEXT);
         // A document with no text to extract (a scanned PDF) was not read, whatever it says.
-        if (text.trim() === "") return null;
+        if (read.text.trim() === "") return null;
       } else if (isTextMime(this.rawMime(rawPath, full))) {
-        text = readFileSync(full, "utf-8");
+        read = readTextPrefix(full, MAX_SOURCE_TEXT);
       } else {
         return null;
       }
     } catch {
       return null;
     }
-    const complete = text.length <= MAX_SOURCE_TEXT;
-    if (!complete) text = text.slice(0, MAX_SOURCE_TEXT);
     // A row of a table is no sentence: read each cell as one.
-    if (/\.(?:xlsx|csv)$/i.test(rawPath)) text = tableAsText(text);
-    return { text, complete };
+    if (/\.(?:xlsx|csv)$/i.test(rawPath)) read.text = tableAsText(read.text);
+    return read;
   }
 
   /** SHA-256 of a file's bytes as they are now, not as its sidecar recorded them: text kept

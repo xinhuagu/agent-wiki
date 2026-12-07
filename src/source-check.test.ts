@@ -173,6 +173,28 @@ describe("source check in the wiki", () => {
     expect(readFileSync(join(cache, `${scan!.sha256}.txt`), "utf-8")).toBe("\n  \n"); // kept, not extracted again
   });
 
+  it("reads a long text source only up to the limit, and reads all of one whose characters take more bytes", async () => {
+    const wiki = fresh();
+    // 600 000 characters, past the 512 Ki the check reads: what the end says is not read.
+    const filler = "Nightly jobs ran. ".repeat(600_000 / 18);
+    wiki.rawAdd("upload.log", { content: `Uploads larger than 50 MB are refused.\n${filler}\nRetries wait 30 seconds.\n` });
+    const long = wiki.sourceText("raw/upload.log")!;
+    expect(long.complete).toBe(false);
+    expect(long.text).toHaveLength(512 * 1024);
+    const r = await write(wiki, "a.md", page("A", "Uploads larger than 100 MB are refused. Retries wait 45 seconds.", "sources: [raw/upload.log]\n"));
+    expect(r.source_mismatches).toMatchObject([{ source_says: "Uploads larger than 50 MB are refused" }]); // the start is read
+    expect(r).not.toHaveProperty("not_in_sources"); // the 45 seconds may be past where it stopped
+
+    // 400 000 characters of three bytes each: over the limit in bytes, under it in characters.
+    const wide = "夜间任务运行。".repeat(400_000 / 7);
+    wiki.rawAdd("wide.txt", { content: `${wide}\nRetries wait 30 seconds.\n` });
+    const all = wiki.sourceText("raw/wide.txt")!;
+    expect(all.complete).toBe(true);
+    expect(all.text.endsWith("Retries wait 30 seconds.\n")).toBe(true);
+    const end = await write(wiki, "b.md", page("B", "Retries wait 45 seconds.", "sources: [raw/wide.txt]\n"));
+    expect(end.source_mismatches).toMatchObject([{ source_says: "Retries wait 30 seconds" }]);
+  });
+
   it("skips pages it does not judge: generated from code, reconciliation pages, pages with no readable source", async () => {
     const wiki = fresh();
     wiki.rawAdd("limits.md", { content: "Uploads larger than 50 MB are refused." });

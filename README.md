@@ -345,6 +345,7 @@ See [Search configuration](docs/tools.md#hybrid-bm25vector-search) for weight tu
 - [Configuration, CLI & Security](docs/configuration.md)
 - [Case study: a COBOL batch job — the optional language plugins](docs/case-studies/cobol-batch.md)
 - [Code analysis plugins — writing a language plugin](docs/code-analysis-plugins.md)
+- [How well the code tools read real COBOL and JCL — precision and recall on IBM's Z Open Editor sample](docs/code-accuracy.md)
 - [Request Optimization — Batch Digest, Pagination, Context Limits](docs/request-optimization.md)
 - [Open Knowledge Format — Git-native knowledge packages for agents](docs/open-knowledge-format.md)
 - [Package profile adoption plan (earlier, written as "OKF") — feasibility, current-state audit, and implementation plan](docs/okf-adoption-plan.md)

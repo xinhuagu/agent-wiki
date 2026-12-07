@@ -272,5 +272,8 @@ Seen, but not scored:
 - `IBMZPLI`, IBM's PL/I compiler, is also reported as unresolved, where the COBOL compiler and the binder are recognised as system programs.
 - PLIALLOC.jcl and RUNPSAM1.jcl end with a DOS end-of-file character (`^Z`), which is read as in-stream data, with an info message.
 
-Items 1 to 4 are fixed in a change of their own, which updates this page. Item 5 is a limit of the graph today: a job is identified by its name, so two members with the same job name are one job there, and the warning is all that shows the second.
+Items 1 to 3 are parsing errors, fixed in a change of their own that updates this page. Items 4 and 5 are limits of how the graph names things:
+
+- **Item 4.** Without JCL, the FD name is all the COBOL graph knows of a file, so a program's files are datasets named after their FDs. Once JCL binds them to real datasets, the FD nodes stay as well.
+- **Item 5.** A job is identified by its name, so two members with the same job name are one job in the graph, and the warning is all that shows the second.
 

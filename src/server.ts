@@ -1880,30 +1880,33 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
     throw new Error("node_id must not be empty");
   }
   const needle = trimmed.toLowerCase();
+  const nodes = Array.from(graph.nodes.values()).filter((node) => !kind || node.kind === kind);
+  // Names match without regard to case, but where that finds several (a UNIX file is
+  // case-sensitive: /u/app/Data and /u/app/data are two), the one spelled exactly wins.
+  const pick = (matches: GraphNode[], exact: (node: GraphNode) => boolean): GraphNode | GraphNode[] | null => {
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length === 0) return null;
+    const same = matches.filter(exact);
+    return same.length === 1 ? same[0]! : matches;
+  };
 
-  const exactMatches = Array.from(graph.nodes.values()).filter((node) => {
-    if (kind && node.kind !== kind) return false;
-    return node.id.toLowerCase() === needle;
-  });
-  if (exactMatches.length === 1) return exactMatches[0]!;
-  if (exactMatches.length > 1) {
-    throw new Error(`node_id "${requested}" names more than one thing: ${exactMatches.map((n) => n.id).join(", ")}. Pass kind, or one of these ids.`);
+  const byId = pick(nodes.filter((node) => node.id.toLowerCase() === needle), (node) => node.id === trimmed);
+  if (Array.isArray(byId)) {
+    throw new Error(`node_id "${requested}" names more than one thing: ${byId.map((n) => n.id).join(", ")}. Pass kind, or one of these ids.`);
   }
+  if (byId) return byId;
 
-  const labelMatches = Array.from(graph.nodes.values()).filter((node) => {
-    if (kind && node.kind !== kind) return false;
-    return displayLabel(node.id).toLowerCase() === needle;
-  });
-  if (labelMatches.length === 1) return labelMatches[0]!;
-  if (labelMatches.length > 1) {
+  const byLabel = pick(nodes.filter((node) => displayLabel(node.id).toLowerCase() === needle), (node) => displayLabel(node.id) === trimmed);
+  if (Array.isArray(byLabel)) {
     throw new Error(
-      `"${requested}" names more than one thing: ${labelMatches.map((n) => n.id).join(", ")}. Pass kind, or one of these ids as node_id.`
+      `"${requested}" names more than one thing: ${byLabel.map((n) => n.id).join(", ")}. Pass kind, or one of these ids as node_id.`
     );
   }
+  if (byLabel) return byLabel;
 
   if (kind) {
     const canonical = canonicalNodeId(kind, trimmed);
-    const canonicalMatch = Array.from(graph.nodes.values()).find((node) => node.id.toLowerCase() === canonical.toLowerCase());
+    const canonicalMatch = graph.nodes.get(canonical) ?? Array.from(graph.nodes.values()).find((node) => node.id.toLowerCase() === canonical.toLowerCase());
     if (canonicalMatch) return canonicalMatch;
   }
 

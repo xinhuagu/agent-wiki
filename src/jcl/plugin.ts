@@ -217,7 +217,7 @@ export const jclPlugin: CodeAnalysisPlugin = {
     }
     const procs = catalogedProcs(library);
     for (const proc of procs) {
-      const usedBy: Array<{ job: string; step: string }> = [];
+      const usedBy: Array<{ job: string; step: string; sources: string[] }> = [];
       for (const job of jobs) {
         // The names this job calls the PROC by: its member name, or its PROC statement's.
         const names = new Set(job.procsUsed.filter((u) => u.kind === "cataloged" && u.sourceFile === proc.sourceFile).map((u) => u.name));
@@ -226,7 +226,9 @@ export const jclPlugin: CodeAnalysisPlugin = {
           const at = step.procs?.findIndex((n) => names.has(n)) ?? -1;
           if (at < 0) continue;
           const caller = step.path.slice(0, at + 1).join(".");
-          if (!usedBy.some((u) => u.job === job.name && u.step === caller)) usedBy.push({ job: job.name, step: caller });
+          // Where the calling EXEC can be: the job's file, an INCLUDE member, an outer PROC.
+          const sources = [job.sourceFile, ...[...job.includes, ...job.procsUsed].flatMap((u) => (u.sourceFile ? [u.sourceFile] : []))];
+          if (!usedBy.some((u) => u.job === job.name && u.step === caller)) usedBy.push({ job: job.name, step: caller, sources });
         }
       }
       const { steps, filesRead } = interpretProc(proc, library);

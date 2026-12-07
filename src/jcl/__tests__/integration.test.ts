@@ -185,6 +185,32 @@ describe("JCL through code_parse and code_query", () => {
     expect(lint.issues.filter((i) => i.page.startsWith("jcl/"))).toEqual([]);
   });
 
+  it("lists among a PROC page's sources the files of the jobs it names as callers", async () => {
+    wiki.rawAdd("P.proc", { content: "//P        PROC\n//S1       EXEC PGM=IEFBR14\n//         PEND\n" });
+    wiki.rawAdd("CALLER.jcl", { content: "//CALLER   JOB (ACCT01),'C'\n//STEP1    EXEC P\n" });
+    wiki.rawAdd("OTHER.jcl", { content: "//OTHER    JOB (ACCT01),'O'\n//STEP1    EXEC PGM=IEFBR14\n" });
+    await parseAll(["P.proc", "CALLER.jcl", "OTHER.jcl"]);
+    const proc = page("jcl/procs/p.md");
+    expect(proc).toContain("- [CALLER](../jobs/caller.md), step STEP1");
+    const sources = proc.match(/sources:\n((?:  - .*\n)+)/)![1]!;
+    expect(sources).toContain("raw/CALLER.jcl");
+    expect(sources).toContain("raw/P.proc");
+    expect(sources).not.toContain("raw/OTHER.jcl");
+  });
+
+  it("tells UNIX files apart by case: an exact id or path finds its own file", async () => {
+    wiki.rawAdd("UPPER.jcl", { content: "//UPPER    JOB (ACCT01),'U'\n//S1       EXEC PGM=BPXBATCH\n//OUT      DD PATH='/u/app/Data',PATHOPTS=OWRONLY\n" });
+    wiki.rawAdd("LOWER.jcl", { content: "//LOWER    JOB (ACCT01),'L'\n//S1       EXEC PGM=BPXBATCH\n//OUT      DD PATH='/u/app/data',PATHOPTS=OWRONLY\n" });
+    await parseAll(["UPPER.jcl", "LOWER.jcl"]);
+    const jobs = (result: Impact) => result.impactedByDepth.flatMap((l) => l.nodes.map((n) => n.node_id)).filter((id) => id.startsWith("job:"));
+    expect(jobs(await impact("dataset:/u/app/Data"))).toEqual(["job:UPPER"]);
+    expect(jobs(await impact("dataset:/u/app/data"))).toEqual(["job:LOWER"]);
+    expect(jobs(await impact("/u/app/data", { kind: "dataset" }))).toEqual(["job:LOWER"]);
+    expect(jobs(await impact("/u/app/Data"))).toEqual(["job:UPPER"]);
+    // A spelling that is neither still names both.
+    await expect(impact("dataset:/U/APP/DATA")).rejects.toThrow(/names more than one thing/);
+  });
+
   it("keeps a job and a PROC with the same file name apart, whichever is parsed first", async () => {
     for (const [name, procFirst] of [["PAY", false], ["PAZ", true]] as const) {
       const lower = name.toLowerCase();
@@ -211,7 +237,8 @@ describe("JCL through code_parse and code_query", () => {
     const b = page("jcl/procs/procb.md");
     expect(a).toContain("PGMA");
     expect(a).not.toContain("PGMB");
-    expect(a).toMatch(/sources:\n  - raw\/PROCA\.proc\n[a-z]/);
+    // Its own file and its caller's, not the other member's.
+    expect(a).toMatch(/sources:\n  - raw\/JOBA\.jcl\n  - raw\/PROCA\.proc\n[a-z]/);
     expect(a).toContain("- [JOBA](../jobs/joba.md), step STEP1");
     expect(a).not.toContain("JOBB");
     expect(b).toContain("PGMB");

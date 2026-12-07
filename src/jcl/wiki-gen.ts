@@ -375,13 +375,15 @@ export function generateProcPage(
   proc: JclProc,
   steps: JclStep[],
   programs: Map<string, CobolProgramInfo>,
-  usedBy: Array<{ job: string; step: string }>,
+  usedBy: Array<{ job: string; step: string; sources?: string[] }>,
   filesRead: string[] = [],
 ): Page {
   const member = memberName(proc.sourceFile);
   const path = catalogedProcPage(proc.sourceFile);
   const sources = new Set<string>([proc.sourceFile]);
   addStepSources(sources, steps, filesRead);
+  // "Used by" comes from the callers' files: a change there is a change to this page.
+  for (const use of usedBy) for (const file of use.sources ?? []) sources.add(file);
   const lines = frontmatter(`PROC ${member}`, "code", ["jcl", "proc"], [...sources]);
 
   lines.push(`# PROC ${member}`);

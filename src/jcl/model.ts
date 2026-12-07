@@ -149,8 +149,9 @@ interface Ctx {
   /** The file whose statements are being run (changes inside an INCLUDE or a PROC) */
   file: string;
   symbols: Symbols;
-  /** Files of the INCLUDE members read, here and in the PROCs called (one set for the whole run) */
-  included: Set<string>;
+  /** Files read besides the one being run: INCLUDE members and the cataloged PROCs called,
+   *  here and in the PROCs called (one set for the whole run) */
+  filesRead: Set<string>;
   /** Symbols the EXEC that called the PROC being run gave values to; a SET does not change them */
   execSymbols: ReadonlySet<string>;
   conditions: string[];
@@ -251,7 +252,7 @@ function runStatements(list: JclStatement[], ctx: Ctx): void {
         }
         const found = ctx.library.includes.get(member);
         ctx.job?.includes.push({ member, line: st.line, resolved: Boolean(found), ...(found ? { sourceFile: found.sourceFile } : {}) });
-        if (found) ctx.included.add(found.sourceFile);
+        if (found) ctx.filesRead.add(found.sourceFile);
         if (!found) {
           diag(ctx, "info", `INCLUDE MEMBER=${member} (line ${st.line}): no parsed file is named ${member}, so its statements are missing here. Parse the member to fill them in.`, st.line);
         } else if (ctx.includeDepth >= MAX_INCLUDE_DEPTH) {
@@ -347,6 +348,7 @@ function runExec(st: JclStatement, ctx: Ctx): void {
   const inStream = ctx.instreamProcs.get(procName);
   const cataloged = inStream ? undefined : ctx.library.procs.get(procName);
   const proc = inStream ?? cataloged;
+  if (cataloged) ctx.filesRead.add(cataloged.sourceFile);
   if (ctx.job && !ctx.job.procsUsed.some((p) => p.name === procName)) {
     ctx.job.procsUsed.push(
       proc
@@ -838,7 +840,7 @@ function newCtx(file: string, library: JclLibrary, job: JclJob | null, diagnosti
   return {
     file,
     symbols: {},
-    included: new Set(),
+    filesRead: new Set(),
     execSymbols: new Set(),
     conditions: [],
     instreamProcs: new Map(),
@@ -904,7 +906,7 @@ export function interpretJobs(
 }
 
 /** The steps of a PROC on its own, with its default values (for the PROC's page). */
-export function interpretProc(proc: JclProc, library: JclLibrary): { steps: JclStep[]; diagnostics: JclDiagnostic[]; included: string[] } {
+export function interpretProc(proc: JclProc, library: JclLibrary): { steps: JclStep[]; diagnostics: JclDiagnostic[]; filesRead: string[] } {
   const diagnostics: JclDiagnostic[] = [];
   const ctx = newCtx(proc.sourceFile, library, null, diagnostics);
   ctx.symbols = { ...proc.defaults };
@@ -912,7 +914,7 @@ export function interpretProc(proc: JclProc, library: JclLibrary): { steps: JclS
   runStatements(proc.statements, ctx);
   const steps = ctx.steps.map(stepFromDraft);
   resolveReferbacks(steps, diagnostics, proc.sourceFile);
-  return { steps, diagnostics, included: [...ctx.included] };
+  return { steps, diagnostics, filesRead: [...ctx.filesRead] };
 }
 
 /** The model of one file read on its own: PROCs and INCLUDEs in other files are not expanded. */

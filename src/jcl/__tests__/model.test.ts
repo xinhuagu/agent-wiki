@@ -434,9 +434,28 @@ describe("INCLUDE and file kinds", () => {
     const asts = Object.entries(files).map(([name, text]) => parseJcl(text, name));
     const { library } = buildLibrary(asts);
     const proc = library.procs.get("P")!;
-    const { steps, included } = interpretProc(proc, library);
+    const { steps, filesRead } = interpretProc(proc, library);
     expect(steps[0]!.program).toBe("PAYROLL");
-    expect(sourcesOf(generateProcPage(proc, steps, new Map(), [], included).content)).toEqual(["raw/ENV.jcl", "raw/P.proc"]);
+    expect(sourcesOf(generateProcPage(proc, steps, new Map(), [], filesRead).content)).toEqual(["raw/ENV.jcl", "raw/P.proc"]);
+  });
+
+  it("names in its sources every PROC a step was expanded through, not only the one the step is in", () => {
+    const files = {
+      "TOP.proc": lines("//TOP PROC", "//T EXEC OUTER", "//  PEND"),
+      "OUTER.proc": lines("//OUTER PROC", "//O EXEC INNER,PG=PAYROLL", "//  PEND"),
+      "INNER.proc": lines("//INNER PROC PG=X", "//S EXEC PGM=&PG", "//  PEND"),
+      "J.jcl": lines("//J JOB", "//S1 EXEC OUTER"),
+    };
+    const sourcesOf = (content: string) => /^sources: \[(.*)\]$/m.exec(content)![1]!.split(", ").map((s) => JSON.parse(s) as string).sort();
+    const job = jobsOf(files, "J.jcl").jobs[0]!;
+    expect(job.steps.map((s) => s.program)).toEqual(["PAYROLL"]);
+    expect(sourcesOf(generateJobPage(job, new Map()).content)).toEqual(["raw/INNER.proc", "raw/J.jcl", "raw/OUTER.proc"]);
+
+    const { library } = buildLibrary(Object.entries(files).map(([name, text]) => parseJcl(text, name)));
+    const top = library.procs.get("TOP")!;
+    const { steps, filesRead } = interpretProc(top, library);
+    expect(steps.map((s) => s.program)).toEqual(["PAYROLL"]);
+    expect(sourcesOf(generateProcPage(top, steps, new Map(), [], filesRead).content)).toEqual(["raw/INNER.proc", "raw/OUTER.proc", "raw/TOP.proc"]);
   });
 
   it("tells a job, a cataloged PROC and an INCLUDE member apart", () => {

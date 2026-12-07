@@ -15,7 +15,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Wiki } from "./wiki.js";
 import { createServer, handleTool } from "./server.js";
 import { createDemo, DEMO_QUERIES } from "./demo.js";
-import { BUNDLED_PLUGINS, workspacePlugins } from "./plugins.js";
+import { BUNDLED_PLUGINS, pluginNote, workspacePlugins } from "./plugins.js";
 import { formatStatus } from "./cli-format.js";
 import type { WorkspaceStatus } from "./status.js";
 
@@ -131,19 +131,24 @@ describe("a workspace that names no plugin", () => {
 });
 
 describe("which plugins a workspace uses", () => {
-  it("keeps the plugins whose raw/parsed/ a workspace has from before the setting, and says so", async () => {
+  it("turns on no plugin by itself, and says how when raw/parsed/ has a plugin's output", async () => {
     const wiki0 = workspace("old");
     mkdirSync(join(wiki0.config.rawDir, "parsed", "cobol"), { recursive: true });
+    mkdirSync(join(wiki0.config.rawDir, "parsed", "jcl"), { recursive: true });
     const wiki = new Wiki(wiki0.config.configRoot);
-    expect(wiki.config.plugins).toEqual({ enabled: ["cobol"], from: "parsed" });
+    expect(wiki.config.plugins).toEqual({ enabled: [], from: "default" });
+    expect((await tools(wiki)).map((t) => t.name)).not.toContain("code_parse");
+    const note =
+      "raw/parsed/ has output of the cobol and jcl plugins, which this workspace does not use: the code tools are off. " +
+      "To use them, add `plugins: [cobol, jcl]` to .agent-wiki.yaml (or set AGENT_WIKI_PLUGINS=cobol,jcl).";
     const status = await call(wiki, "wiki_admin", { action: "status" });
-    expect(status.plugins.note).toBe(
-      "Language plugins cobol are on because raw/parsed/ has their output; add `plugins: [cobol]` to .agent-wiki.yaml to keep them, or `plugins: []` to turn them off.",
-    );
-    const text = formatStatus(status as WorkspaceStatus);
-    expect(text).toMatch(/^Plugins {3}cobol$/m);
-    expect(text).toContain("are on because raw/parsed/ has their output");
-    expect((await tools(wiki)).map((t) => t.name)).toContain("code_parse");
+    expect(status.plugins.note).toBe(note);
+    expect(formatStatus(status as WorkspaceStatus)).toContain(note);
+    // A workspace that says which plugins it uses is not told again.
+    expect(pluginNote(workspace("chosen", ["jcl"]).config)).toBeNull();
+    const none = workspace("none", []);
+    mkdirSync(join(none.config.rawDir, "parsed", "cobol"), { recursive: true });
+    expect(pluginNote(new Wiki(none.config.configRoot).config)).toBeNull();
   });
 
   it("takes plugins from .agent-wiki.yaml, as a list or one string, and AGENT_WIKI_PLUGINS over it", () => {
@@ -233,7 +238,9 @@ describe("the core's imports", () => {
     for (const entry of ["server.ts", "cli.ts", "index.ts", "wiki.ts"]) {
       const files = [...reached(join(src, entry))].map((f) => f.slice(src.length + 1));
       expect(files.filter((f) => f.startsWith("cobol/") || f.startsWith("jcl/")), entry).toEqual([]);
-      expect(files).toContain("plugins.ts");
+      // The walk follows imports: the entries that load plugins reach the catalog that loads them.
+      if (entry !== "wiki.ts") expect(files, entry).toContain("plugins.ts");
+      else expect(files).toContain("okf-compat.ts");
     }
   });
 

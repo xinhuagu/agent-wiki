@@ -4,13 +4,14 @@
  * The core never imports a plugin. A workspace names the plugins it wants
  * (`plugins: [cobol, jcl]` in .agent-wiki.yaml, or AGENT_WIKI_PLUGINS=cobol,jcl),
  * and only those are loaded, the first time a tool runs. A workspace that names
- * none uses none, with one exception kept for workspaces that parsed code before
- * this setting existed: one that has raw/parsed/<id>/ keeps that plugin, and
- * `status` says so (see WikiConfig.plugins).
+ * none uses none, also when raw/parsed/ has a plugin's output from an earlier
+ * version; `status` then says how to turn it on (pluginNote).
  *
  * A plugin registered in code (registerPlugin) is in every workspace's set.
  */
 
+import { existsSync } from "fs";
+import { join } from "path";
 import { PluginSet, registeredPlugins, type CodeAnalysisPlugin } from "./code-analysis.js";
 import type { Wiki, WikiConfig } from "./wiki.js";
 
@@ -86,12 +87,19 @@ export function pluginSettingHint(config: WikiConfig, ids: string[]): string {
   return `add \`plugins: [${wanted.join(", ")}]\` to .agent-wiki.yaml (or set AGENT_WIKI_PLUGINS=${wanted.join(",")})`;
 }
 
-/** One line on how the workspace came to use its plugins, or null when it names them itself. */
+/**
+ * One line on the workspace's plugins that it should know, or null: a name in the setting
+ * this version does not have, or, when nothing is set, output in raw/parsed/ of plugins
+ * the workspace does not use (parsed by an earlier version, which turned them on by itself).
+ */
 export function pluginNote(config: WikiConfig): string | null {
-  const { enabled, from } = config.plugins;
-  if (from === "parsed") {
-    return `Language plugins ${enabled.join(", ")} are on because raw/parsed/ has their output; ` +
-      `add \`plugins: [${enabled.join(", ")}]\` to .agent-wiki.yaml to keep them, or \`plugins: []\` to turn them off.`;
+  if (config.plugins.from === "default") {
+    const parsed = BUNDLED_PLUGIN_IDS.filter((id) => existsSync(join(config.rawDir, "parsed", id)));
+    if (parsed.length > 0) {
+      const which = parsed.length === 1 ? `the ${parsed[0]} plugin` : `the ${parsed.slice(0, -1).join(", ")} and ${parsed[parsed.length - 1]} plugins`;
+      return `raw/parsed/ has output of ${which}, which this workspace does not use: the code tools are off. ` +
+        `To use ${parsed.length === 1 ? "it" : "them"}, ${pluginSettingHint(config, parsed)}.`;
+    }
   }
   const unknown = unknownPlugins(config);
   if (unknown.length > 0) {

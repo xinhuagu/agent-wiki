@@ -78,10 +78,11 @@ plugins: [cobol, jcl]             # or one string: "cobol, jcl"
 ```
 
 `AGENT_WIKI_PLUGINS=cobol,jcl` in the server's environment overrides the file;
-`AGENT_WIKI_PLUGINS=` (empty) turns them all off. A workspace that sets neither and has
-`raw/parsed/<plugin>/` from a version before this setting keeps those plugins;
-`agent-wiki status` says so, and adding `plugins:` either way ends it. A name this version
-does not have is reported by `status` and otherwise left out. What a plugin adds is shown
+`AGENT_WIKI_PLUGINS=` (empty) turns them all off. Only this setting turns a plugin on. A
+workspace that sets neither uses none, also when `raw/parsed/<plugin>/` has output from an
+earlier version, which turned plugins on by itself: `agent-wiki status` (and the server, when
+it starts) then names those plugins and the line to add. A name this version does not have
+is reported by `status` and otherwise left out. What a plugin adds is shown
 in the [COBOL case study](case-studies/cobol-batch.md); how to write one, in
 [Code analysis plugins](code-analysis-plugins.md).
 

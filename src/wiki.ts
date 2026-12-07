@@ -29,7 +29,6 @@ import matter from "gray-matter";
 import { moveToNativeKeys, withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags, isOkfActor, okfTrust, parseOkfTimestamp, readVerified, sameContent, type OkfTrust } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
-import { BUNDLED_PLUGIN_IDS } from "./plugins.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
 import { extractText, extractDocument, guessMime } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
@@ -413,10 +412,9 @@ export interface WikiConfig {
   /**
    * Language plugins this workspace uses (src/plugins.ts), and where that came from:
    * AGENT_WIKI_PLUGINS (`env`), `plugins` in .agent-wiki.yaml (`config`), or neither
-   * (`default`: none). A workspace that sets neither and has raw/parsed/<id>/ from
-   * before the setting existed keeps those plugins (`parsed`).
+   * (`default`: none). Only the setting turns a plugin on; what is in raw/parsed/ does not.
    */
-  plugins: { enabled: string[]; from: "env" | "config" | "parsed" | "default" };
+  plugins: { enabled: string[]; from: "env" | "config" | "default" };
   /** Auto-linking configuration. */
   autoLink: {
     /** When false, wiki_write skips auto-link injection. Default: true. */
@@ -474,11 +472,10 @@ function pluginNames(value: unknown): string[] {
 }
 
 /** The plugins a workspace uses: see WikiConfig.plugins. */
-function resolvePlugins(env: string | undefined, raw: Record<string, unknown>, rawDir: string): WikiConfig["plugins"] {
+function resolvePlugins(env: string | undefined, raw: Record<string, unknown>): WikiConfig["plugins"] {
   if (env !== undefined) return { enabled: pluginNames(env), from: "env" };
   if ("plugins" in raw) return { enabled: pluginNames(raw.plugins), from: "config" };
-  const parsed = BUNDLED_PLUGIN_IDS.filter((id) => existsSync(join(rawDir, "parsed", id)));
-  return parsed.length > 0 ? { enabled: parsed, from: "parsed" } : { enabled: [], from: "default" };
+  return { enabled: [], from: "default" };
 }
 
 /**
@@ -886,7 +883,7 @@ _Chronological view of all knowledge in this wiki._
         enabled: (autoLinkData.enabled as boolean) ?? true,
       },
       tools: String(process.env.AGENT_WIKI_TOOLS ?? raw.tools ?? "all").trim().toLowerCase() === "core" ? "core" : "all",
-      plugins: resolvePlugins(process.env.AGENT_WIKI_PLUGINS, raw, rawDir),
+      plugins: resolvePlugins(process.env.AGENT_WIKI_PLUGINS, raw),
       evidence: {
         // Default: false. Phase 2a (warn + stamp) is the safe shipping
         // posture; flip this only after the maintainer reviews telemetry

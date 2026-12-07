@@ -178,4 +178,28 @@ describe("wiki_admin dispute", () => {
       rmSync(back, { recursive: true, force: true });
     }
   });
+
+  it("stays open through an OKF export and import when an excerpt holds a wikilink", async () => {
+    wiki.write("postgres.md", "---\ntitle: PostgreSQL\ntype: concept\ntags: [db]\nsources: [raw/pg.md]\n---\nA database.");
+    wiki.write("tool-t.md", "---\ntitle: Tool T\ntype: concept\ntags: [tool-t]\nsources: [raw/notes.md]\n---\nZebrafish notes. Tool T keeps its index in [[postgres]].");
+    await dispute({ excerpt_a: "Tool T keeps its index in [[postgres]]." });
+    const out = join(root, "bundle");
+    expect((await admin({ action: "export", out })).ok).toBe(true);
+    const exported = readdirSync(out).find((f) => f.startsWith("dispute-"))!;
+    const sides = matter(readFileSync(join(out, exported), "utf-8")).data["x-agent-wiki-disputes"] as Array<{ page: string; excerpt: string }>;
+    const side = sides.find((x) => x.page === "tool-t.md")!;
+    // The excerpt is written the way its page is: the wikilink is a Markdown link in both.
+    expect(side.excerpt).toBe("Tool T keeps its index in [PostgreSQL](postgres.md).");
+    expect(readFileSync(join(out, "tool-t.md"), "utf-8")).toContain(side.excerpt);
+
+    const back = mkdtempSync(join(tmpdir(), "disputes-import-"));
+    try {
+      Wiki.init(back);
+      const imported = new Wiki(back);
+      expect(JSON.parse((await handleTool(imported, "wiki_admin", { action: "import", path: out })) as string).ok).toBe(true);
+      expect(imported.contradictionState().active).toEqual([expect.objectContaining({ kind: "recorded", claim: "recorded dispute" })]);
+    } finally {
+      rmSync(back, { recursive: true, force: true });
+    }
+  });
 });

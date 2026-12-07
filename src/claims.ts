@@ -397,8 +397,13 @@ function legacyNumberLabel(text: string, start: number, end: number): string {
 /** Two measurements agree when they are equal at the precision the less precise one is
  *  written in: "about 91%" and "91.2%", or "1.5 s" and "1500 ms". */
 export function sameMeasure(a: Pick<NumberClaim, "value" | "half">, b: Pick<NumberClaim, "value" | "half">): boolean {
+  if (a.value === b.value) return true;
   const tolerance = Math.max(a.half, b.half);
-  return Math.abs(a.value - b.value) < tolerance - 1e-12 * Math.max(Math.abs(a.value), Math.abs(b.value), 1);
+  // A difference of exactly the tolerance disagrees ("2 s" and "2500 ms"). Converting units
+  // can leave rounding error of a few units in the last place of the values; take that off
+  // the tolerance, but never so much that nothing within it agrees.
+  const rounding = Math.min(16 * Number.EPSILON * Math.max(Math.abs(a.value), Math.abs(b.value), 1), tolerance / 2);
+  return Math.abs(a.value - b.value) < tolerance - rounding;
 }
 
 // ── Dates ────────────────────────────────────────────────────────

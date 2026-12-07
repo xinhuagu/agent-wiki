@@ -3989,3 +3989,125 @@ Extra content.` } },
     expect(existsSync(marker)).toBe(true);
   });
 });
+
+// A rebuild run inside a batch is deferred and merged; what search reports afterwards
+// must not depend on whether it was.
+describe("batch: a rebuild leaves the same evidence as a standalone rebuild", () => {
+  beforeEach(cleanUp);
+  afterEach(cleanUp);
+
+  type Op = { tool: string; args?: Record<string, unknown> };
+  const page = (title: string, tags: string, source: string, body: string) =>
+    `---\ntitle: ${title}\ntype: concept\ntags: [${tags}]\nsources: [${source}]\n---\n${body}`;
+  // Two pages that disagree on a year; "zebrafish" is on one of them only.
+  const CONTRADICTING: Op[] = [
+    { tool: "wiki_write", args: { page: "yolo-origin.md", content: page("YOLO Origin", "yolo", "raw/redmon.pdf", "Zebrafish notes. YOLO was released in 2015.") } },
+    { tool: "wiki_write", args: { page: "yolo-history.md", content: page("YOLO History", "yolo", "raw/blog.md", "A timeline. YOLO was released in 2018.") } },
+    ...Array.from({ length: 6 }, (_, i): Op => ({
+      tool: "wiki_write",
+      args: { page: `filler-${i}.md`, content: page(`Filler ${i}`, "misc", "raw/x.md", `Unrelated text number ${i} about gardening.`) },
+    })),
+  ];
+  const REBUILD: Op = { tool: "wiki_admin", args: { action: "rebuild" } };
+  const SEARCH: Op = { tool: "wiki_search", args: { query: "zebrafish" } };
+
+  const call = async (wiki: Wiki, op: Op) => JSON.parse(await handleTool(wiki, op.tool, op.args ?? {}) as string);
+  const one = async (ops: Op[], before?: (wiki: Wiki) => void) => {
+    cleanUp();
+    const wiki = freshWiki();
+    before?.(wiki);
+    const results = [];
+    for (const op of ops) results.push(await call(wiki, op));
+    return { wiki, results };
+  };
+  const batched = async (ops: Op[], before?: (wiki: Wiki) => void) => {
+    cleanUp();
+    const wiki = freshWiki();
+    before?.(wiki);
+    const r = JSON.parse(await handleTool(wiki, "batch", { operations: ops }) as string);
+    return { wiki, results: r.results.map((e: { result: unknown }) => e.result) };
+  };
+  const indexFile = (name: string) => JSON.parse(readFileSync(join(TEST_ROOT, name), "utf-8")).pages;
+  // The BM25 scores in the rationale also count wiki/log.md, which gets one line per
+  // write's index rebuild when run one by one; everything else must match exactly.
+  type Evidence = { confidence: string; abstain: boolean; rationale: string };
+  const evidence = (r: { evidence: Evidence }): Evidence =>
+    ({ ...r.evidence, rationale: r.evidence.rationale.replace(/\([\d.]+ vs [\d.]+\)/, "(scores)") });
+
+  it("contradicting pages written and rebuilt in a batch: search afterwards is weak and names the dispute", async () => {
+    const alone = await one([...CONTRADICTING, REBUILD]);
+    const expected = evidence(await call(alone.wiki, SEARCH));
+    expect(expected).toMatchObject({ confidence: "weak", abstain: false });
+    expect(expected.rationale).toMatch(/wiki\/yolo-origin\.md conflicts with wiki\/yolo-history\.md/);
+    const index = indexFile(".contradiction-index.json");
+
+    const inBatch = await batched([...CONTRADICTING, REBUILD]);
+    expect(evidence(await call(inBatch.wiki, SEARCH))).toEqual(expected);
+    expect(indexFile(".contradiction-index.json")).toEqual(index);
+  });
+
+  it("a search after the rebuild inside the same batch already sees the rebuild", async () => {
+    const alone = await one([...CONTRADICTING, REBUILD, SEARCH]);
+    const expected = evidence(alone.results.at(-1));
+    expect(expected.confidence).toBe("weak");
+
+    const inBatch = await batched([...CONTRADICTING, REBUILD, SEARCH]);
+    expect(evidence(inBatch.results.at(-1))).toEqual(expected);
+    // The rebuild op still reports one result, and nothing runs twice at the end.
+    expect(inBatch.results.at(-2)).toMatchObject({ ok: true });
+  });
+
+  it("a changed raw source: a rebuild in a batch drops search to weak, as a standalone one does", async () => {
+    const seed = (wiki: Wiki) => {
+      wiki.rawAdd("report.md", { content: "Q3 revenue: 10" });
+      wiki.write("quarterly-numbers.md", page("Quarterly Numbers", "finance", "raw/report.md", "Zebrafish revenue summary."));
+      for (let i = 0; i < 6; i++) wiki.write(`filler-${i}.md`, page(`Filler ${i}`, "misc", "raw/report.md", `Unrelated text number ${i} about gardening.`));
+      // Raw files are immutable through the API; a changed source is replaced on disk.
+      rmSync(join(wiki.config.rawDir, "report.md"));
+      rmSync(join(wiki.config.rawDir, "report.md.meta.yaml"));
+      wiki.rawAdd("report.md", { content: "Q3 revenue: 12 (restated)" });
+    };
+    const alone = await one([REBUILD, SEARCH], seed);
+    const expected = evidence(alone.results.at(-1));
+    expect(expected.confidence).toBe("weak");
+    expect(expected.rationale).toContain("wiki/quarterly-numbers.md: raw/report.md has changed");
+    const index = indexFile(".source-drift-index.json");
+
+    const inBatch = await batched([REBUILD], seed);
+    expect(evidence(await call(inBatch.wiki, SEARCH))).toEqual(expected);
+    expect(indexFile(".source-drift-index.json")).toEqual(index);
+    const inBatchSearch = await batched([REBUILD, SEARCH], seed);
+    expect(evidence(inBatchSearch.results.at(-1))).toEqual(expected);
+  });
+
+  it("rebuild ops are merged: once when only writes come between them, again after an op that reads", async () => {
+    const refresh = vi.spyOn(Wiki.prototype, "refreshSourceDriftIndex");
+    try {
+      const merged = await batched([REBUILD, CONTRADICTING[0]!, REBUILD, CONTRADICTING[1]!, REBUILD]);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      // Every merged op reports the one rebuild that covered it.
+      for (const i of [0, 2, 4]) expect(merged.results[i]).toMatchObject({ ok: true, message: expect.stringMatching(/^Index and timeline rebuilt/) });
+
+      refresh.mockClear();
+      await batched([REBUILD, SEARCH, REBUILD]);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+
+  it("a rebuild that fails is reported on its op, and the ops after it still run", async () => {
+    const refresh = vi.spyOn(Wiki.prototype, "refreshSourceDriftIndex").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+    try {
+      const r = JSON.parse(await handleTool(freshWiki(), "batch", { operations: [CONTRADICTING[0]!, REBUILD, SEARCH] }) as string);
+      expect(r.count).toBe(3);
+      expect(r.results[0].result.ok).toBe(true);
+      expect(r.results[1]).toEqual({ tool: "wiki_admin", error: "disk full" });
+      expect(r.results[2].result.results[0].path).toBe("yolo-origin.md");
+    } finally {
+      refresh.mockRestore();
+    }
+  });
+});

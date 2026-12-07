@@ -62,7 +62,7 @@ Link resolution follows `graph-viewer`: an exact path first, then a unique basen
 | Tool | Description |
 |------|-------------|
 | `knowledge_ingest` | Unified knowledge ingestion tool. Select `mode`: `batch` (scan/chunk/source-pack ingest) or `digest_write` (materialize digest items into wiki pages). |
-| `batch` | Execute multiple tool calls in one round trip. Supports deferred rebuild semantics so write-heavy flows only rebuild indexes/graphs once at the end. |
+| `batch` | Execute multiple tool calls in one round trip. Writes and parses defer their index and graph rebuilds to the end. Rebuild ops (`wiki_admin action:rebuild`) are merged and run once, before the next op that reads the wiki or at the end, and do the same full rebuild a standalone call does, so search after it reports the same evidence. |
 
 The code analysis system is plugin-based with a language-agnostic `NormalizedCodeModel`. See [`code-analysis-plugins.md`](code-analysis-plugins.md) for the full pipeline diagram and the `CodeAnalysisPlugin` interface used to add new languages.
 
@@ -236,6 +236,7 @@ derived_from: [concept-yolo.md, concept-ssd.md, concept-rcnn.md]
 | **CJK tokenization** | `Intl.Segmenter` word segmentation + 2/3-gram fallback for Chinese, Japanese, Korean text |
 | **Exact phrase boost** | Full query phrase in title (+8), slug (+6), or body (+3) |
 | **Postings union** | Only scores documents containing at least one query term — skips the rest of the corpus |
+| **Pages written, not generated** | `index.md`, `log.md`, `timeline.md`, `evidence-report.md` and folder `index.md` files are not searched: they repeat or log what the pages say, and as hits they would crowd out the page that holds the answer. Read them with `wiki_read`. |
 
 ### Ranking by currency
 

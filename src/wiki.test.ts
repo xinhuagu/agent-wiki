@@ -1480,16 +1480,18 @@ describe("wiki.search", () => {
     expect(results[0]!.snippet.toLowerCase()).toContain("fox");
   });
 
-  it("rebuild invalidates search cache so new pages are found", () => {
+  it("leaves the generated pages out: index, log and timeline are never hits", () => {
     const wiki = freshWiki();
     wiki.write("concept-a.md", "---\ntitle: Alpha Concept\ntype: concept\n---\nAlpha.");
-    // Warm the search cache
-    wiki.search("Alpha");
-    // Rebuild writes index.md which should invalidate the cache
+    wiki.search("Alpha"); // warm the cache
     wiki.rebuildIndex();
-    // Now search for content in the rebuilt index
-    const results = wiki.search("Knowledge Base Index");
-    expect(results.some((r) => r.path === "index.md")).toBe(true);
+    wiki.rebuildTimeline();
+    // All three name the page; only the page itself is a hit.
+    for (const generated of ["index.md", "log.md", "timeline.md"]) {
+      expect(readFileSync(join(wiki.config.wikiDir, generated), "utf-8")).toMatch(/concept-a|Alpha Concept/);
+    }
+    expect(wiki.search("Alpha Concept").map((r) => r.path)).toEqual(["concept-a.md"]);
+    expect(wiki.search("Knowledge Base Index")).toEqual([]);
   });
 
   it("write invalidates search cache", () => {

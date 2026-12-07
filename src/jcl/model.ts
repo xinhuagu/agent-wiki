@@ -633,7 +633,8 @@ function pathUse(pathopts: string | undefined): DatasetUse {
   if (opts.includes("OAPPEND")) return "extends";
   if (opts.includes("OCREAT")) return "creates";
   if (opts.includes("ORDONLY")) return "reads";
-  if (opts.includes("OWRONLY") || opts.includes("ORDWR")) return "exclusive";
+  if (opts.includes("OWRONLY")) return "writes";
+  if (opts.includes("ORDWR")) return "updates";
   return "unknown";
 }
 

@@ -82,27 +82,34 @@ function runsWhen(step: JclStep): string {
   return parts.length ? parts.join("; ") : "always";
 }
 
-/** Which way a DD moves data: from DISP, and for OLD from how the program opens the file. */
+/** Which way a DD moves data: from DISP or PATHOPTS, and where they leave it open (DISP=OLD,
+ *  PATHOPTS=ORDWR) from how the program opens the file. */
 export function ddDirection(dd: JclDD, step: JclStep, programs: Map<string, CobolProgramInfo>): { writes: boolean; reads: boolean } {
+  const opened = (): { writes: boolean; reads: boolean } | null => {
+    const modes = new Set<string>();
+    for (const { program } of stepPrograms(step)) {
+      for (const file of programs.get(program)?.files ?? []) {
+        if (file.ddname === dd.name) file.openModes.forEach((m) => modes.add(m));
+      }
+    }
+    if (modes.size === 0) return null;
+    return {
+      writes: modes.has("OUTPUT") || modes.has("EXTEND") || modes.has("I-O"),
+      reads: modes.has("INPUT") || modes.has("I-O"),
+    };
+  };
   switch (dd.use) {
     case "reads":
       return { writes: false, reads: true };
     case "creates":
     case "extends":
+    case "writes":
       return { writes: true, reads: false };
-    case "exclusive": {
-      const modes = new Set<string>();
-      for (const { program } of stepPrograms(step)) {
-        for (const file of programs.get(program)?.files ?? []) {
-          if (file.ddname === dd.name) file.openModes.forEach((m) => modes.add(m));
-        }
-      }
-      if (modes.size === 0) return { writes: false, reads: false };
-      return {
-        writes: modes.has("OUTPUT") || modes.has("EXTEND") || modes.has("I-O"),
-        reads: modes.has("INPUT") || modes.has("I-O"),
-      };
-    }
+    case "updates":
+      // Opened for reading and writing: the program says which it does, else both.
+      return opened() ?? { writes: true, reads: true };
+    case "exclusive":
+      return opened() ?? { writes: false, reads: false };
     default:
       return { writes: false, reads: false };
   }
@@ -474,7 +481,7 @@ export function generateBatchFlowPage(
 
   lines.push("## Datasets passed between jobs");
   lines.push("");
-  lines.push("A dataset one job writes (DISP NEW or MOD, or OLD opened for output) and another job reads (DISP SHR, or OLD opened for input). The order the jobs run in is set by the scheduler, not by the JCL.");
+  lines.push("A dataset one job writes (DISP NEW or MOD, or OLD opened for output) and another job reads (DISP SHR, or OLD opened for input); for a UNIX file, as PATHOPTS opens it. The order the jobs run in is set by the scheduler, not by the JCL.");
   lines.push("");
   if (handoffs.length === 0) {
     lines.push("None found.");

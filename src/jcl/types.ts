@@ -58,8 +58,10 @@ export interface JclAst {
 // Model
 // ---------------------------------------------------------------------------
 
-/** How a step uses a dataset, from DISP (or its absence). */
-export type DatasetUse = "reads" | "creates" | "extends" | "exclusive" | "unknown";
+/** How a step uses a dataset, from DISP (or its absence), or for a UNIX file from PATHOPTS:
+ *  `exclusive` is DISP=OLD, which does not say which way; `writes` (OWRONLY) and `updates`
+ *  (ORDWR) say it. */
+export type DatasetUse = "reads" | "creates" | "extends" | "exclusive" | "writes" | "updates" | "unknown";
 
 export interface JclDisp {
   /** NEW, OLD, SHR or MOD; NEW when DISP is left out */

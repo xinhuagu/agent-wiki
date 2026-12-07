@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseJcl } from "../parser.js";
 import { buildFileModel, buildLibrary, interpretJobs, interpretProc, parseDataset, parseDisp, dispUse, substituteSymbols } from "../model.js";
 import type { JclDiagnostic, JclJob } from "../types.js";
-import { generateJobPage, generateProcPage } from "../wiki-gen.js";
+import { ddDirection, generateBatchFlowPage, generateJobPage, generateProcPage } from "../wiki-gen.js";
 
 function jobsOf(files: Record<string, string>, jobFile: string): { jobs: JclJob[]; diagnostics: JclDiagnostic[] } {
   const asts = Object.entries(files).map(([name, text]) => parseJcl(text, name));
@@ -324,6 +324,24 @@ describe("PROCs", () => {
     }
     expect(dd("REAL").dummy).toBeUndefined();
     expect(dd("REAL").dataset).toMatchObject({ dsn: "PROD.NULLFILE" });
+  });
+
+  it("takes a UNIX file's direction from PATHOPTS, and passes it between jobs", () => {
+    const files = {
+      "W.jcl": lines("//W JOB", "//S EXEC PGM=BPXBATCH", "//OUT DD PATH='/u/app/data',PATHOPTS=OWRONLY", "//RW DD PATH='/u/app/both',PATHOPTS=ORDWR"),
+      "R.jcl": lines("//R JOB", "//S EXEC PGM=BPXBATCH", "//IN DD PATH='/u/app/data',PATHOPTS=ORDONLY"),
+    };
+    const writer = jobsOf(files, "W.jcl").jobs[0]!;
+    const reader = jobsOf(files, "R.jcl").jobs[0]!;
+    const dd = (job: JclJob, name: string) => job.steps[0]!.dds.find((d) => d.name === name)!;
+    expect(dd(writer, "OUT").use).toBe("writes");
+    expect(dd(writer, "RW").use).toBe("updates");
+    expect(dd(reader, "IN").use).toBe("reads");
+    // No COBOL program says how it opens these: PATHOPTS does.
+    expect(ddDirection(dd(writer, "OUT"), writer.steps[0]!, new Map())).toEqual({ writes: true, reads: false });
+    expect(ddDirection(dd(writer, "RW"), writer.steps[0]!, new Map())).toEqual({ writes: true, reads: true });
+    const flow = generateBatchFlowPage([writer, reader], [], new Map(), 0).content;
+    expect(flow).toMatch(/\| `\/u\/app\/data` \|[^\n]*W\.S[^\n]*R\.S/);
   });
 
   it("puts the job's in-stream data in place of a PROC's dataset, path or SYSOUT", () => {

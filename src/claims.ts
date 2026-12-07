@@ -17,6 +17,7 @@ import {
   resolveReferent,
   sentenceEnd,
   sentenceStart,
+  statementTokens,
   SUBJECT_DEMONSTRATIVES,
   SUBJECT_LEADING_WORDS,
   SUBJECT_POSSESSIVES,
@@ -151,7 +152,7 @@ export function pageSentences(text: string): Sentence[] {
     while (text[k] === " " || text[k] === "\t") k++;
     if (text[k] !== "#" && text[k] !== "|") {
       const sentence = text.slice(i, end);
-      const tokens = claimTokens(sentence);
+      const tokens = statementTokens(sentence);
       out.push({ at: i, text: sentence, mark: text[end] ?? "", last: tokens[tokens.length - 1] ?? "" });
     }
     i = end + 1;
@@ -214,7 +215,7 @@ export function statementSubject(text: string, sentenceAt: number, verbAt: numbe
   const raw = text.slice(sentenceAt, verbAt);
   const plain = raw.replace(/\[\[[^\]]*\]\]/g, "x").replace(/\([^)]*\)/g, " ");
   if (/[,;:—–!?"“”]/.test(plain)) return null;
-  const tokens = claimTokens(raw);
+  const tokens = statementTokens(raw);
   while (tokens.length > 0 && SUBJECT_LEADING_WORDS.has(tokens[0]!)) tokens.shift();
   if (tokens.length === 0) return { subject: page, named: false };
   if (tokens.length > MAX_SUBJECT_TOKENS) return null;
@@ -380,11 +381,14 @@ export function numberClaims(text: string, table: UnitTable): NumberClaim[] {
   const claims: NumberClaim[] = [];
   for (const h of hits.sort((a, b) => a.start - b.start)) {
     const s0 = Math.max(sentenceStart(text, h.start), h.start - 200);
-    const s1 = Math.min(sentenceEnd(text, h.end), h.end + 200);
+    const end = sentenceEnd(text, h.end);
+    // "Is the timeout 30 s?" asks; it does not say.
+    if (text[end] === "?" || text[end] === "？") continue;
+    const s1 = Math.min(end, h.end + 200);
     const before = text.slice(s0, h.start);
     const after = text.slice(h.end, s1);
     const dimLabel = DIM_LABEL[h.dim] ?? h.dim;
-    const keyTokens = [...claimTokens(before), "N", ...(dimLabel ? [dimLabel] : []), ...claimTokens(after)];
+    const keyTokens = [...statementTokens(before), "N", ...(dimLabel ? [dimLabel] : []), ...statementTokens(after)];
     const key = keyTokens.join(" ");
     const claim: NumberClaim = {
       key,
@@ -392,7 +396,7 @@ export function numberClaims(text: string, table: UnitTable): NumberClaim[] {
       value: h.value,
       half: h.half,
       excerpt: text.slice(s0, s1).replace(/\s+/g, " ").trim(),
-      sentence: claimTokens(text.slice(s0, s1)).join(" "),
+      sentence: statementTokens(text.slice(s0, s1)).join(" "),
       name: nameBefore(text.slice(s0, s1), h.start - s0),
       heading: headingAt(headings, h.start),
     };
@@ -460,6 +464,8 @@ export function versionClaims(text: string, page: string, list: Sentence[] = pag
   const out: VersionClaim[] = [];
   if (!/\b(?:requires?|needs?|depends? on)\s/.test(text)) return out;
   for (const s of list) {
+    // "Service Z requires Java 17?" asks; it states no requirement.
+    if (s.mark === "?" || s.mark === "？") continue;
     for (const m of s.text.matchAll(REQUIREMENT)) {
       // "does not require Java 17" states no requirement; two such never disagree.
       if (DENIED.test(s.text.slice(0, m.index!))) continue;
@@ -473,7 +479,7 @@ export function versionClaims(text: string, page: string, list: Sentence[] = pag
       if (!subject) continue;
       const verb = VERB_FORM[m[1]!.toLowerCase()]!;
       const name = claimTokens(m[3]!).join(" ");
-      const rest = claimTokens(tail).join(" ");
+      const rest = statementTokens(tail).join(" ");
       out.push({
         key: [subject.subject, verb, atLeast, name, orLater, rest].join("\u0000"),
         label: `${verb}${atLeast} ${name} ?${orLater}${rest ? ` ${rest}` : ""}`,
@@ -568,7 +574,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
     if (cls === "do" || cls === "did") {
       // "does not support batch mode": the verb, then the rest.
       const verb = lower[restAt]!;
-      const rest = claimTokens(s.text.slice(ws[restAt]!.at + ws[restAt]!.word.length)).join(" ");
+      const rest = statementTokens(s.text.slice(ws[restAt]!.at + ws[restAt]!.word.length)).join(" ");
       if (!rest) continue;
       const claim: PolarClaim = {
         key: [subject.subject, cls, verb, rest].join("\u0000"),
@@ -583,7 +589,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
       continue;
     }
 
-    const rest = claimTokens(s.text.slice(ws[restAt]!.at));
+    const rest = statementTokens(s.text.slice(ws[restAt]!.at));
     // The word that says what the subject is: right after "is"/"was", after "be"/"been"
     // ("will be", "has been"), or after an adverb there ("is currently").
     const copula = cls === "is" || cls === "was";
@@ -659,7 +665,7 @@ export function affirmedClaims(text: string, page: string, negated: NegatedIndex
       const lower = ws[i]!.word.toLowerCase();
       // An auxiliary ends the subject; "has" may be the verb itself ("does not have").
       if (AUX_CLASS[lower] !== undefined && lower !== "has" && lower !== "have") break;
-      const rest = claimTokens(s.text.slice(ws[i]!.at + ws[i]!.word.length)).join(" ");
+      const rest = statementTokens(s.text.slice(ws[i]!.at + ws[i]!.word.length)).join(" ");
       if (!negated.rests.has(rest)) continue;
       const subject = statementSubject(text, s.at, s.at + ws[i]!.at, page);
       if (!subject) continue;

@@ -35,8 +35,8 @@ import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-
 import { claimTokens, dateClaimSubject, mentionsName, resolveReferent, sentenceEnd, sentenceStart } from "./claim-text.js";
 export { claimTokens, dateClaimSubject, resolveReferent } from "./claim-text.js";
 import {
-  affirmedClaims, frontmatterValues, headingsDiffer, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
-  polarClaims, claimProseOf, sameDate, sameMeasure, sameThing, sameVersion, unitTable, versionClaims,
+  affirmedClaims, frontmatterValues, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
+  polarClaims, claimProseOf, sameDate, sameMeasure, sameThing, sameVersion, scopesDiffer, unitTable, versionClaims,
   type ConfiguredUnit, type NumberClaim, type PageClaims, type PolarClaim, type Sentence, type UnitTable, type VersionClaim,
 } from "./claims.js";
 import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
@@ -2687,7 +2687,7 @@ _Chronological view of all knowledge in this wiki._
     // achieves 55% mAP" on a comparison page is about the YOLOv3 page.
     numbers: for (const entries of truncated ? [] : numericClaims.values()) {
       for (const [a, b] of pairs(entries)) {
-        if (sameMeasure(a, b) || headingsDiffer(a.heading, b.heading)) continue;
+        if (sameMeasure(a, b) || scopesDiffer(a, b)) continue;
         const titleA = subjects.get(a.page)!;
         const titleB = subjects.get(b.page)!;
         const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
@@ -2702,14 +2702,14 @@ _Chronological view of all knowledge in this wiki._
 
     versions: for (const entries of truncated ? [] : versionGroups.values()) {
       for (const [a, b] of pairs(entries)) {
-        if (sameVersion(a.version, b.version) || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+        if (sameVersion(a.version, b.version) || scopesDiffer(a, b) || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
         if (!add(pair("version", a.label, a.subject, a, b, "warning"))) break versions;
       }
     }
 
     negations: for (const entries of truncated ? [] : polarGroups.values()) {
       for (const [a, b] of pairs(entries)) {
-        if (a.positive === b.positive || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+        if (a.positive === b.positive || scopesDiffer(a, b) || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
         if (!add(pair("negation", a.label, a.subject, a, b, "warning"))) break negations;
       }
     }

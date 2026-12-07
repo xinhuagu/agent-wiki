@@ -160,18 +160,48 @@ export function pageSentences(text: string): Sentence[] {
   return out;
 }
 
-/** The headings of a page with their positions, for the heading a number stands under. */
-export function headingsOf(text: string): Array<{ at: number; tokens: string[] }> {
-  return [...text.matchAll(/^#{1,6}\s+(.+)$/gm)].map((m) => ({ at: m.index ?? 0, tokens: claimTokens(m[1]!) }));
+export interface Heading {
+  at: number;
+  level: number;
+  tokens: string[];
 }
 
-function headingAt(headings: Array<{ at: number; tokens: string[] }>, idx: number): string[] {
-  let found: string[] = [];
+/** The headings of a page with their positions and levels, for the headings a claim stands under. */
+export function headingsOf(text: string): Heading[] {
+  return [...text.matchAll(/^(#{1,6})\s+(.+)$/gm)].map((m) => ({ at: m.index ?? 0, level: m[1]!.length, tokens: claimTokens(m[2]!) }));
+}
+
+/** Where a claim stands on its page, by the headings over it. */
+export interface Scope {
+  /** The heading right above the claim, in claim tokens. */
+  heading: string[];
+  /** The headings over the claim that state a condition ("On Linux", "With a warm cache"),
+   *  outermost first, joined; "" when there are none. */
+  conditions: string;
+}
+
+/** Words a heading that states a condition starts with: "On Linux", "For admins". */
+const CONDITION_HEADING = new Set(["on", "in", "for", "with", "without", "under", "using", "via", "when", "if", "unless", "during", "within", "inside", "outside"]);
+
+/** The scope of the point `idx`: the headings that are open there, each closing at the next
+ *  heading of its level or higher. */
+export function scopeAt(headings: readonly Heading[], idx: number): Scope {
+  const open: Heading[] = [];
   for (const h of headings) {
     if (h.at > idx) break;
-    found = h.tokens;
+    while (open.length > 0 && open[open.length - 1]!.level >= h.level) open.pop();
+    open.push(h);
   }
-  return found;
+  return {
+    heading: open[open.length - 1]?.tokens ?? [],
+    conditions: open.filter((h) => CONDITION_HEADING.has(h.tokens[0] ?? "")).map((h) => h.tokens.join(" ")).join(" / "),
+  };
+}
+
+/** Two claims made under different conditions, as their headings tell: different condition
+ *  headings over them, or nearest headings that differ as conditions do (headingsDiffer). */
+export function scopesDiffer(a: Scope, b: Scope): boolean {
+  return a.conditions !== b.conditions || headingsDiffer(a.heading, b.heading);
 }
 
 const HEADING_FILLER = new Set(["with", "without", "from", "into", "over", "under", "about", "after", "before", "this", "that", "these", "those", "when", "where", "which", "their", "there", "and", "the", "for", "are", "was", "were", "has", "have"]);
@@ -348,6 +378,8 @@ export interface NumberClaim {
   name: string | null;
   /** The heading the number stands under, in claim tokens. */
   heading: string[];
+  /** The condition headings over it (see Scope). */
+  conditions: string;
 }
 
 /** Every number with a known unit in `text` (which proseOf has been applied to). */
@@ -398,7 +430,7 @@ export function numberClaims(text: string, table: UnitTable): NumberClaim[] {
       excerpt: text.slice(s0, s1).replace(/\s+/g, " ").trim(),
       sentence: statementTokens(text.slice(s0, s1)).join(" "),
       name: nameBefore(text.slice(s0, s1), h.start - s0),
-      heading: headingAt(headings, h.start),
+      ...scopeAt(headings, h.start),
     };
     if (h.unit && LEGACY_UNITS.has(h.unit)) claim.legacyLabel = legacyNumberLabel(text, h.start, h.end);
     claims.push(claim);
@@ -444,7 +476,7 @@ export function sameDate(a: string, b: string): boolean {
 
 // ── Required versions ────────────────────────────────────────────
 
-export interface VersionClaim {
+export interface VersionClaim extends Scope {
   key: string;
   label: string;
   subject: string;
@@ -463,6 +495,7 @@ const VERB_FORM: Record<string, string> = { requires: "requires", require: "requ
 export function versionClaims(text: string, page: string, list: Sentence[] = pageSentences(text)): VersionClaim[] {
   const out: VersionClaim[] = [];
   if (!/\b(?:requires?|needs?|depends? on)\s/.test(text)) return out;
+  const headings = headingsOf(text);
   for (const s of list) {
     // "Service Z requires Java 17?" asks; it states no requirement.
     if (s.mark === "?" || s.mark === "？") continue;
@@ -487,6 +520,7 @@ export function versionClaims(text: string, page: string, list: Sentence[] = pag
         named: subject.named,
         version: m[4]!,
         excerpt: s.text.trim(),
+        ...scopeAt(headings, s.at),
       });
     }
   }
@@ -504,7 +538,7 @@ export function sameVersion(a: string, b: string): boolean {
 
 // ── Statements and their negation ────────────────────────────────
 
-export interface PolarClaim {
+export interface PolarClaim extends Scope {
   key: string;
   label: string;
   subject: string;
@@ -553,6 +587,7 @@ const MAX_AUX_INDEX = MAX_SUBJECT_TOKENS + 1;
 export function polarClaims(text: string, page: string, list: Sentence[] = pageSentences(text)): { claims: PolarClaim[]; doNegatives: PolarClaim[] } {
   const claims: PolarClaim[] = [];
   const doNegatives: PolarClaim[] = [];
+  const headings = headingsOf(text);
   for (const s of list) {
     if (s.mark === "?" || s.mark === "？") continue;
     const ws = words(s.text);
@@ -583,6 +618,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
         named: subject.named,
         positive,
         excerpt: s.text.trim(),
+        ...scopeAt(headings, s.at),
       };
       if (!positive) doNegatives.push(claim);
       claims.push(claim);
@@ -609,6 +645,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
       named: subject.named,
       positive,
       excerpt: s.text.trim(),
+      ...scopeAt(headings, s.at),
     });
   }
   return { claims, doNegatives };
@@ -658,6 +695,7 @@ export function negatedIndex(negated: Iterable<PolarClaim>): NegatedIndex {
 export function affirmedClaims(text: string, page: string, negated: NegatedIndex, list: Sentence[] = pageSentences(text)): PolarClaim[] {
   if (negated.byKey.size === 0) return [];
   const out: PolarClaim[] = [];
+  let headings: Heading[] | undefined;
   for (const s of list) {
     if (s.mark === "?" || s.mark === "？" || !negated.lastWords.has(s.last)) continue;
     const ws = words(s.text);
@@ -673,7 +711,8 @@ export function affirmedClaims(text: string, page: string, negated: NegatedIndex
         .map((f) => negated.byKey.get([subject.subject, f.tense, f.base, rest].join("\u0000")))
         .find((c) => c !== undefined);
       if (hit) {
-        out.push({ ...hit, named: subject.named, positive: true, excerpt: s.text.trim() });
+        headings ??= headingsOf(text);
+        out.push({ ...hit, named: subject.named, positive: true, excerpt: s.text.trim(), ...scopeAt(headings, s.at) });
         break;
       }
     }

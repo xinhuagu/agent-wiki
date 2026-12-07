@@ -1678,11 +1678,13 @@ _Chronological view of all knowledge in this wiki._
    * Parsed pages by file, reused while the file is unchanged. Parsing the frontmatter is
    * most of what reading a page costs, and a write reads every page again (index rebuild,
    * conflict check), so an unchanged page is parsed once per process. A file counts as
-   * unchanged when its modification time, change time, size and inode are; one modified
-   * in the last two seconds is parsed again regardless, so that a file system with coarse
-   * timestamps cannot hide a same-size edit. Callers must not modify the pages they get.
+   * unchanged when its modification time, change time, size and inode are. On a file
+   * system with coarse timestamps a same-size edit within the tick of the last change
+   * keeps all four, so a page read within two seconds of its file's last change is never
+   * reused: it is parsed again until a read comes after that window, and only that read is
+   * kept for reuse (git's "racily clean" entries). Callers must not modify the pages they get.
    */
-  private parsedPages = new Map<string, { stamp: string; page: WikiPage }>();
+  private parsedPages = new Map<string, { stamp: string; page: WikiPage; settled: boolean }>();
   private static readonly PARSED_PAGES_MAX = 50_000;
   private static readonly RACY_MS = 2_000;
 
@@ -1690,14 +1692,17 @@ _Chronological view of all knowledge in this wiki._
     const st = statSync(file);
     const stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
     const hit = this.parsedPages.get(file);
-    if (hit && hit.stamp === stamp && Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > Wiki.RACY_MS) {
+    if (hit && hit.settled && hit.stamp === stamp) {
       return hit.page.path === pagePath ? hit.page : { ...hit.page, path: pagePath };
     }
+    // Whether the file had been unchanged for the whole window when it was looked at: an
+    // edit after this read then moves the stamp to a later tick.
+    const settled = Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > Wiki.RACY_MS;
     const page = this.parsePage(pagePath, readFileSync(file, "utf-8"));
     if (!hit && this.parsedPages.size >= Wiki.PARSED_PAGES_MAX) {
       this.parsedPages.delete(this.parsedPages.keys().next().value!);
     }
-    this.parsedPages.set(file, { stamp, page });
+    this.parsedPages.set(file, { stamp, page, settled });
     return page;
   }
 

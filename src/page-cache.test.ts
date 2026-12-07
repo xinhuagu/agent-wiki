@@ -4,11 +4,24 @@
  * is always seen.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Wiki } from "./wiki.js";
+
+/** Files whose stamp stays put, as on a file system whose timestamps do not move within
+ *  one tick: what a coarse clock cannot tell apart. */
+const { frozen } = vi.hoisted(() => ({ frozen: new Map<string, { mtimeMs: number; ctimeMs: number; size: number; ino: number }>() }));
+vi.mock("node:fs", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((...args: Parameters<typeof real.statSync>) => {
+    const st = real.statSync(...args);
+    const stamp = frozen.get(String(args[0]));
+    return stamp && st ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, stamp) : st;
+  }) as typeof real.statSync;
+  return { ...real, statSync };
+});
 
 let root: string;
 let wiki: Wiki;
@@ -26,7 +39,11 @@ beforeEach(() => {
   wiki = new Wiki(root);
   wiki.write("cached.md", text("alpha"));
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  vi.useRealTimers();
+  frozen.clear();
+  rmSync(root, { recursive: true, force: true });
+});
 
 describe("parsed page cache", () => {
   it("returns the same parsed page for an unchanged file, once it is out of the racy window", async () => {
@@ -59,6 +76,20 @@ describe("parsed page cache", () => {
     expect(wiki.read("cached.md")!.content).toMatch(/alpha/);
     writeFileSync(file(), text("gamma"));
     expect(wiki.read("cached.md")!.content).toMatch(/gamma/);
+  });
+
+  it("does not keep a page read in the racy window, though its stamp stays and it grows old", () => {
+    const st = statSync(file());
+    frozen.set(file(), { mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, ino: st.ino });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Math.max(st.mtimeMs, st.ctimeMs) + 500);
+    expect(wiki.read("cached.md")!.content).toMatch(/alpha/); // read within the tick it was written in
+    writeFileSync(file(), text("gamma")); // same size, same tick: the stamp does not change
+    vi.setSystemTime(Math.max(st.mtimeMs, st.ctimeMs) + 5_000);
+    expect(wiki.read("cached.md")!.content).toMatch(/gamma/);
+    // Read outside the window, the page is kept from then on.
+    const settled = wiki.read("cached.md");
+    expect(wiki.read("cached.md")).toBe(settled);
   });
 
   it("sees its own writes and deletes", () => {

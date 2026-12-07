@@ -333,4 +333,62 @@ describe("COBOL extractors", () => {
       expect(model.linkageItems).toEqual([]);
     });
   });
+
+  describe("numbered paragraphs and inline PERFORMs", () => {
+    const source = [
+      "       IDENTIFICATION DIVISION.",
+      "       PROGRAM-ID. ORDERS.",
+      "       DATA DIVISION.",
+      "       WORKING-STORAGE SECTION.",
+      "       COPY ORDREC.",
+      "       01 WS-I PIC 9(2).",
+      "       PROCEDURE DIVISION.",
+      "       000-MAIN.",
+      "           PERFORM 100-READ-ORDER.",
+      "           PERFORM 200-TOTAL THRU 299-TOTAL-EXIT.",
+      "           PERFORM 300-SHIP 3 TIMES.",
+      "           PERFORM TEST AFTER VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 12",
+      "              DISPLAY WS-I",
+      "           END-PERFORM.",
+      "           PERFORM WITH TEST BEFORE UNTIL WS-I > 3",
+      "              ADD 1 TO WS-I",
+      "           END-PERFORM.",
+      "           PERFORM VARYING WS-I FROM 1 BY 1 UNTIL WS-I > 3",
+      "              DISPLAY WS-I",
+      "           END-PERFORM.",
+      "           PERFORM UNTIL WS-I > 9",
+      "              ADD 1 TO WS-I",
+      "           END-PERFORM.",
+      "           PERFORM WS-I TIMES",
+      "              DISPLAY WS-I",
+      "           END-PERFORM.",
+      "           STOP RUN.",
+      "       100-READ-ORDER.",
+      "           DISPLAY 'READ'.",
+      "       200-TOTAL.",
+      "           DISPLAY 'TOTAL'.",
+      "       299-TOTAL-EXIT.",
+      "           EXIT.",
+      "       300-SHIP.",
+      "           DISPLAY 'SHIP'.",
+    ].join("\n");
+    const model = extractModel(parse(source, "ORDERS.cbl"));
+
+    it("keeps the digits of a paragraph name", () => {
+      expect(model.paragraphs.map((p) => p.name)).toEqual(["000-MAIN", "100-READ-ORDER", "200-TOTAL", "299-TOTAL-EXIT", "300-SHIP"]);
+    });
+
+    it("lists no paragraph for the COPY statements of the DATA DIVISION", () => {
+      expect(model.paragraphs.some((p) => p.name.includes("COPY"))).toBe(false);
+      expect(model.copies.map((c) => c.copybook)).toEqual(["ORDREC"]);
+    });
+
+    it("records a PERFORM of a paragraph, and none for an inline PERFORM", () => {
+      expect(model.performs.map((p) => ({ from: p.fromParagraph, target: p.target, thru: p.thru }))).toEqual([
+        { from: "000-MAIN", target: "100-READ-ORDER", thru: undefined },
+        { from: "000-MAIN", target: "200-TOTAL", thru: "299-TOTAL-EXIT" },
+        { from: "000-MAIN", target: "300-SHIP", thru: undefined },
+      ]);
+    });
+  });
 });

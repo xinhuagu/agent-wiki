@@ -158,9 +158,10 @@ export function extractModel(ast: CobolAST): CobolCodeModel {
         }
       }
 
-      // Paragraphs and statements
+      // Paragraphs and statements. Only the PROCEDURE DIVISION has paragraphs: the COPY
+      // statements of a DATA DIVISION section come wrapped in one, which is not listed.
       for (const para of sec.paragraphs) {
-        model.paragraphs.push({ name: para.name, section: sec.name, loc: para.loc });
+        if (div.name === "PROCEDURE") model.paragraphs.push({ name: para.name, section: sec.name, loc: para.loc });
 
         for (const stmt of para.statements) {
           extractStatementRelations(stmt, para.name, model);
@@ -171,6 +172,9 @@ export function extractModel(ast: CobolAST): CobolCodeModel {
 
   return model;
 }
+
+/** Words that open an inline PERFORM, where a paragraph name would stand in one that is not. */
+const INLINE_PERFORM_START = new Set(["WITH", "TEST", "UNTIL", "VARYING", "FOREVER"]);
 
 function normalizeOperand(value: string): string {
   return value.replace(/['"]/g, "").toUpperCase();
@@ -548,8 +552,15 @@ function extractStatementRelations(
   }
 
   if (verb === "PERFORM") {
-    // PERFORM paragraph-name [THRU paragraph-name]
-    const target = stmt.operands[0];
+    // PERFORM paragraph-name [THRU paragraph-name] [n TIMES | UNTIL ... | VARYING ...]. An inline
+    // PERFORM starts with what would follow the name (WITH TEST, TEST, UNTIL, VARYING, n TIMES)
+    // and performs no paragraph: PERFORM TEST AFTER VARYING ... is not a PERFORM of TEST.
+    const first = stmt.tokens[1];
+    const inline = !first
+      || first.type === "TIMES"
+      || INLINE_PERFORM_START.has(first.value)
+      || stmt.tokens[2]?.type === "TIMES";
+    const target = inline || (first.type !== "IDENTIFIER" && first.type !== "NUMERIC") ? undefined : first.value;
     if (target) {
       let thru: string | undefined;
       const thruIdx = stmt.rawText.toUpperCase().indexOf(" THRU ");

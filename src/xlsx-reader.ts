@@ -13,7 +13,8 @@
  * program) shows as its formula text, `=SUM(A1:A3)`.
  *
  * Numbers are written the way their number format shows them for the common formats:
- * decimals, thousands separators, percent, currency and other literal text, scientific.
+ * decimals, thousands separators, percent, currency and other literal text, text between
+ * digits (ZIP codes, phone numbers), scientific. They are rounded as Excel rounds them.
  * Dates and times are written as ISO 8601 (2024-03-15, 2024-03-15 14:30, 14:30:05) rather
  * than in the file's display format, so that 03/04/24 cannot be read two ways.
  *
@@ -182,6 +183,22 @@ function decodeCellText(text: string): string {
 }
 
 // ── Package parts ────────────────────────────────────────────────
+
+/**
+ * The text of an XML part. Parts may be UTF-8 or UTF-16 (Open Packaging Conventions): a byte
+ * order mark says which, and so does "<?" written two bytes a character. Excel writes UTF-8.
+ */
+function xmlText(bytes: Buffer): string {
+  const [a, b, c, d] = bytes;
+  if ((a === 0xff && b === 0xfe) || (a === 0x3c && b === 0x00 && c === 0x3f && d === 0x00)) {
+    return new TextDecoder("utf-16le").decode(bytes);
+  }
+  if ((a === 0xfe && b === 0xff) || (a === 0x00 && b === 0x3c && c === 0x00 && d === 0x3f)) {
+    return new TextDecoder("utf-16be").decode(bytes);
+  }
+  return new TextDecoder("utf-8").decode(bytes); // a UTF-8 byte order mark is dropped
+}
+
 
 interface Relationship {
   type: string;
@@ -395,6 +412,42 @@ function excelExponential(magnitude: number, decimals: number): { mantissa: stri
   return { mantissa: decimals > 0 ? `${rounded[0]}.${rounded.slice(1)}` : rounded, exp: e };
 }
 
+/**
+ * Digits put in their slots, with the text between the slots shown as written: 123456789 in
+ * 00000-0000 is 12345-6789. Integer digits fill the slots from the right, and any left over
+ * go in the leftmost slot, as Excel does: 12345678901 in (000) 000-0000 is (1234) 567-8901.
+ * Decimals fill from the left. A slot with no digit shows 0 for "0", a space for "?" and
+ * nothing for "#". A comma between slots is not shown here.
+ */
+function fillSlots(slots: FormatChar[], intDigits: string, fracDigits: string): string {
+  const dot = slots.findIndex((c) => !c.literal && c.ch === ".");
+  const intSlots = dot >= 0 ? slots.slice(0, dot) : slots;
+  const fracSlots = dot >= 0 ? slots.slice(dot + 1) : [];
+  const empty = (c: FormatChar) => (c.ch === "0" ? "0" : c.ch === "?" ? " " : "");
+  const shown = (c: FormatChar) => c.literal || c.ch !== ",";
+  const leftmost = intSlots.findIndex(isDigitSlot);
+  let left = intDigits.length;
+  const intOut: string[] = [];
+  for (let k = intSlots.length - 1; k >= 0; k--) {
+    const c = intSlots[k]!;
+    if (isDigitSlot(c)) {
+      const take = left === 0 ? 0 : k === leftmost ? left : 1;
+      intOut.push(take > 0 ? intDigits.slice(left - take, left) : empty(c));
+      left -= take;
+    } else if (shown(c)) {
+      intOut.push(c.ch);
+    }
+  }
+  let fracOut = "";
+  let next = 0;
+  for (const c of fracSlots) {
+    if (isDigitSlot(c)) fracOut += next < fracDigits.length ? fracDigits[next++] : empty(c);
+    else if (shown(c)) fracOut += c.ch;
+  }
+  const intText = intOut.reverse().join("");
+  return fracOut ? `${intText}.${fracOut}` : intText;
+}
+
 /** Show `value` with the number format `format`. Formats not modelled here fall back to General. */
 export function formatCellNumber(value: number, format: string, date1904 = false): string {
   if (!Number.isFinite(value)) return String(value);
@@ -448,10 +501,16 @@ export function formatCellNumber(value: number, format: string, date1904 = false
     let [intPart = "", fracPart = ""] = excelFixed(magnitude, maxDecimals).split(".");
     // Optional decimal slots (# and ?) drop trailing zeros; required ones (0) keep them.
     while (fracPart.length > minDecimals && fracPart.endsWith("0")) fracPart = fracPart.slice(0, -1);
-    if (minInt === 0 && intPart === "0") intPart = "";
-    intPart = intPart.padStart(minInt, "0");
-    if (/[0#?],+[0#?]/.test(intCode)) intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-    body = fracPart ? `${intPart}.${fracPart}` : intPart;
+    const slots = chars.slice(first, last + 1);
+    if (slots.some((c) => !isDigitSlot(c) && (c.literal || (c.ch !== "." && c.ch !== ",")))) {
+      // Text between the digit slots, as in 00000-0000 or (000) 000-0000.
+      body = fillSlots(slots, intPart === "0" ? "" : intPart, fracPart);
+    } else {
+      if (minInt === 0 && intPart === "0") intPart = "";
+      intPart = intPart.padStart(minInt, "0");
+      if (/[0#?],+[0#?]/.test(intCode)) intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      body = fracPart ? `${intPart}.${fracPart}` : intPart;
+    }
   }
 
   const text = (from: number, to: number) => chars.slice(from, to).map((c) => c.ch).join("");
@@ -632,7 +691,7 @@ export function readXlsx(file: string | Buffer, options: XlsxReadOptions = {}): 
     if (entry.header.size > maxPartBytes) {
       throw new Error(`Not read: ${name} in this workbook inflates to ${entry.header.size} bytes, over the limit of ${maxPartBytes}.`);
     }
-    return entry.getData().toString("utf-8");
+    return xmlText(entry.getData());
   };
 
   const workbookName = firstOfType(relationships(part("_rels/.rels"), ""), "/officeDocument") ?? "xl/workbook.xml";

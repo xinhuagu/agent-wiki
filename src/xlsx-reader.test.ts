@@ -111,6 +111,14 @@ describe("formatCellNumber", () => {
     [0.9995, "0.00E+00", "1.00E+00"],
     [99950, "0.00E+00", "1.00E+05"],
     [0, "0.00E+00", "0.00E+00"],
+    // Text between the digit slots: each digit goes in its slot, from the right; digits left
+    // over go in the leftmost slot.
+    [123456789, "00000\\-0000", "12345-6789"],
+    [1234567890, "(000) 000-0000", "(123) 456-7890"],
+    [12345678901, "(000) 000-0000", "(1234) 567-8901"],
+    [42, "(000) 000-0000", "(000) 000-0042"],
+    [123456789, "000-00-0000", "123-45-6789"],
+    [3.14159, '0.00" "00', "3.14 16"],
   ])("%s with %s → %s", (value, format, expected) => {
     expect(formatCellNumber(value, format)).toBe(expected);
   });
@@ -265,6 +273,20 @@ describe("readXlsx", () => {
     const book = readXlsx(zip.toBuffer());
     expect(book.sheetNames).toEqual(["Q1 > Q2"]);
     expect(book.sheets.map((s) => s.csv)).toEqual(["7"]);
+  });
+
+  it("reads XML parts written in UTF-16", () => {
+    const zip = new AdmZip(workbook([{ name: "Wide", rows: '<row r="1"><c r="A1"><v>42</v></c><c r="B1" t="inlineStr"><is><t>Grüße</t></is></c></row>' }]));
+    const reencode = (name: string, encode: (text: string) => Buffer) => {
+      zip.updateFile(name, encode(zip.readAsText(name).replace(/^/, '<?xml version="1.0" encoding="UTF-16"?>')));
+    };
+    const le = (text: string, bom: boolean) => Buffer.concat([bom ? Buffer.from([0xff, 0xfe]) : Buffer.alloc(0), Buffer.from(text, "utf16le")]);
+    const be = (text: string) => Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, "utf16le").swap16()]);
+    reencode("xl/worksheets/sheet1.xml", (t) => le(t, true));
+    reencode("xl/workbook.xml", be);
+    reencode("xl/_rels/workbook.xml.rels", (t) => le(t, false)); // no BOM: known by "<?" in two bytes each
+    zip.updateFile("_rels/.rels", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), zip.readFile("_rels/.rels")!])); // UTF-8 with a BOM
+    expect(csv(zip.toBuffer())).toEqual(["42,Grüße"]);
   });
 
   it("reads tags and attributes as before", () => {

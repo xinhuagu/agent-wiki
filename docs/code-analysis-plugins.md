@@ -1,6 +1,8 @@
 # Code Analysis Plugins
 
-agent-wiki analyzes source code through a **plugin system**. Each language plugin parses its own source files, but every plugin emits the same shared `NormalizedCodeModel` that the wiki, query, and graph layers consume. The COBOL plugin is the first reference implementation; new languages are added by implementing the `CodeAnalysisPlugin` interface and registering it at server startup.
+agent-wiki analyzes source code through a **plugin system**. Each language plugin parses its own source files, but every plugin emits the same shared `NormalizedCodeModel` that the wiki, query, and graph layers consume. The COBOL plugin is the first reference implementation; new languages are added by implementing the `CodeAnalysisPlugin` interface.
+
+Plugins are optional. The core never imports one: a workspace names the plugins it uses (`plugins: [cobol, jcl]` in `.agent-wiki.yaml`, or `AGENT_WIKI_PLUGINS`), and only those are loaded, the first time a tool runs (`src/plugins.ts`). `code_parse` and `code_query` are listed only in a workspace that uses one. A workspace that names none and already has `raw/parsed/<id>/` from an earlier version keeps those plugins, and `agent-wiki status` says so. See [Configuration](configuration.md#language-plugins) and the [COBOL case study](case-studies/cobol-batch.md).
 
 This page walks through how a single source file becomes wiki pages, JSON artifacts, and a cross-file knowledge graph — using the COBOL plugin as the worked example.
 
@@ -23,7 +25,7 @@ Triggered by the MCP tool `code_parse({ path })` (see `src/server.ts` and `src/c
 | Step | Module | Responsibility |
 |------|--------|----------------|
 | `code_parse` | `server.ts` | MCP entry — receives the raw path |
-| `getPluginForFile` | `code-analysis.ts` | Dispatches by file extension to the matching plugin |
+| `PluginSet.forFile` | `code-analysis.ts` | Dispatches by file extension to the matching plugin of the workspace |
 | `wiki.rawRead(path)` | `wiki.ts` | Reads the immutable source from `raw/` |
 | `plugin.parse(source, filename)` | plugin | Lex + parse into a language-specific AST |
 | `plugin.normalize(ast)` | plugin | Map the AST into the shared `NormalizedCodeModel`, including dataflow and call-parameter edges |
@@ -106,8 +108,19 @@ interface CodeAnalysisPlugin {
   buildDerivedArtifacts?(parsedDir): {
     artifacts; wikiPages; staleArtifacts?; staleWikiPages?;
   } | null;
+  artifactStem?(filePath): string;            // name of the parsed artifacts (default: path without extension)
+  queries?: Record<string, CodeQuery>;        // code_query types of its own (COBOL: field_lineage)
+}
+
+interface CodeQuery {
+  description: string;                        // one line in code_query's description
+  parameters?: Record<string, { type; description; enum? }>;  // added to code_query's schema
+  readsCompiledArtifacts?: boolean;           // a batch rebuilds pending graphs before it runs
+  run(args, context: { pluginId; readRaw(path): Promise<string | null> }): unknown;
 }
 ```
+
+The core answers `trace_variable`, `impact`, `procedure_flow` and `dataflow_edges` for every plugin, from the normalized model and the graph. A query type that only makes sense for one language belongs to its plugin: COBOL's `field_lineage` (`src/cobol/lineage-query.ts`) reads `raw/parsed/cobol/field-lineage.json` through `readRaw` and returns its own JSON. code_query lists a plugin's query types and parameters only in a workspace that uses the plugin; with `language`, the named plugin answers.
 
 ### `NormalizedCodeModel`
 
@@ -125,18 +138,23 @@ The model intentionally drops language-specific structure (COBOL `PIC` clauses, 
 
 ## Adding a new language plugin
 
-1. Create `src/<lang>/plugin.ts` that exports a `CodeAnalysisPlugin` matching the interface above.
-2. Implement at minimum `parse`, `normalize`, and `generateWikiPages`. Add `extractLanguageModel` and the aggregate hooks as the language warrants.
-3. Register the plugin at server startup in `src/server.ts`:
+1. Create `src/<lang>/plugin.ts` that exports a `CodeAnalysisPlugin` matching the interface above. Import from the core (`code-analysis.ts`, `code-graph.ts`, `evidence.ts`), never the other way round: a test (`src/plugins.test.ts`) checks that nothing the server, the CLI or the package entry imports reaches a plugin.
+2. Implement at minimum `parse`, `normalize`, and `generateWikiPages`. Add `extractLanguageModel`, the aggregate hooks and `queries` as the language warrants.
+3. Add it to `BUNDLED_PLUGINS` in `src/plugins.ts`, with the languages and extensions it reads and a `load` that imports it:
 
    ```ts
-   import { registerPlugin } from "./code-analysis.js";
-   import { javaPlugin } from "./java/plugin.js";
-
-   registerPlugin(javaPlugin);
+   {
+     id: "java",
+     languages: ["Java"],
+     extensions: [".java"],
+     load: async () => (await import("./java/plugin.js")).javaPlugin,
+   },
    ```
 
-4. The MCP surface (`code_parse`, `code_query`) picks up the new extensions automatically — no changes required in `server.ts`'s tool dispatch beyond plugin registration.
+   The catalog's languages and extensions are what a workspace without the plugin is told about; a test checks they match the plugin's own.
+4. A workspace turns it on with `plugins: [java]`. The MCP surface (`code_parse`, `code_query`) picks up its extensions and query types; nothing in `server.ts` changes.
+
+A program that embeds agent-wiki can instead call `registerPlugin(plugin)` (exported from the package) before the first tool call: a registered plugin is in every workspace, whatever its `plugins` setting.
 
 ## Reference example — COBOL plugin layout
 
@@ -147,7 +165,8 @@ src/cobol/
 ├── parser.ts                AST builder → CobolAST
 ├── extractors.ts            CobolAST → CobolCodeModel (calls + usingArgs, linkageItems, db2/cics/file refs)
 ├── variable-tracer.ts       dataflow + call-param edges, traceVariable, extractUsingArgs helper
-├── graph.ts                 KnowledgeGraphBuilder, populateGraphFromCobol, serializeGraph
+├── graph.ts                 populateGraphFromCobol (the graph itself is src/code-graph.ts, shared by every plugin)
+├── lineage-query.ts         code_query field_lineage (the plugin's own query type)
 ├── field-lineage.ts         buildFieldLineage (cross-copybook field index) + combineFieldLineage
 ├── call-boundary-lineage.ts buildCallBoundLineage (caller USING ↔ callee LINKAGE positional matching)
 ├── db2-table-lineage.ts     buildDb2TableLineage (writer/reader pairs across shared DB2 tables)

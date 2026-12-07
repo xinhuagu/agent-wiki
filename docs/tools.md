@@ -1,6 +1,6 @@
 # MCP Tools Reference
 
-agent-wiki exposes 15 public tools through the Model Context Protocol. Five of them cover most work; the reference for all of them follows.
+agent-wiki exposes 15 public tools through the Model Context Protocol. Five of them cover most work; the reference for all of them follows. Two, `code_parse` and `code_query`, are listed only in a workspace that uses a language plugin (`plugins` in `.agent-wiki.yaml`, see [Configuration](configuration.md#plugins)).
 
 ## The five tools you need
 
@@ -56,10 +56,12 @@ Link resolution follows `graph-viewer`: an exact path first, then a unique basen
 
 ## Code Analysis — Language Plugins
 
+Listed only when the workspace uses a language plugin (`plugins: [cobol, jcl]`); without one, a call says which plugin reads the file and how to turn it on. The descriptions below are for the two plugins this version ships. See the [COBOL case study](case-studies/cobol-batch.md) for a walkthrough.
+
 | Tool | Description |
 |------|-------------|
 | `code_parse` | Parse a source file from raw/ into structured code knowledge (AST, normalized model, summary). Generates wiki pages automatically. COBOL (.cbl, .cob, .cpy) — extracts CALL/PERFORM/COPY structure, data items including LINKAGE SECTION, FILE-CONTROL `SELECT ... ASSIGN`, EXEC SQL/CICS references, file access modes, and CALL USING positional arguments; each parse refreshes three cross-file lineage families (shared-copybook fields, CALL boundary flow, DB2 table flow) and the cross-file knowledge graph. JCL (.jcl, .proc, .prc) — jobs, steps, DD statements and datasets, with symbols substituted and PROCs and INCLUDE members expanded across the parsed files; each parse rebuilds the JCL graph and the job, PROC and batch-flow pages, and a COBOL parse rebuilds them too, since they link to the programs. Optionally traces a variable. |
-| `code_query` | Unified code query tool. Select `query_type`: `trace_variable`, `impact`, `procedure_flow`, or `field_lineage`. This is the main query surface over parsed and compiled code artifacts. |
+| `code_query` | Unified code query tool. Select `query_type`: `trace_variable`, `impact`, `procedure_flow` or `dataflow_edges` for any plugin, and the query types a plugin adds (`field_lineage` with `cobol`). This is the main query surface over parsed and compiled code artifacts. |
 
 ### `code_query` query types
 
@@ -68,7 +70,7 @@ Link resolution follows `graph-viewer`: an exact path first, then a unique basen
 | `trace_variable` | Trace all references to a variable across one parsed source file, grouped by section/paragraph. |
 | `impact` | Query the compiled knowledge graph for downstream impact. Returns affected nodes grouped by dependency depth, with evidence and unresolved/lower-confidence markers. Without `language`, the COBOL and JCL graphs are read together: a copybook reaches the programs that copy it, the steps that run them (`step:JOB.STEP`) and their jobs (`job:JOB`); a dataset (`dataset:PROD.PAYROLL.MASTER`; a temporary one is `dataset:&&NAME@JOB`) reaches the steps whose DD names it, their jobs, and the programs whose `SELECT ... ASSIGN TO` matches that DD. `language: cobol` or `jcl` reads one graph. |
 | `procedure_flow` | Query PERFORM flow inside one parsed source file. Returns section-level and paragraph-level flow, plus optional focused traversal from one procedure. |
-| `field_lineage` | Query compiled field-lineage artifacts. Returns matches across **every lineage family** the artifact carries: deterministic shared-copybook reuse, inferred cross-copybook candidates (high-confidence / ambiguous / semantic-inferred), CALL boundary field flow (caller USING ↔ callee LINKAGE), and DB2 cross-program data flow (writer/reader pairs with host variables, plus column-level `writerHostVar → column → readerHostVar` pairings). The response surfaces per-family arrays + counters + a `familyAvailability` map distinguishing "no artifact for family" from "family available but no match". The top-level `evidence` envelope is computed across all families — a CALL boundary or DB2 deterministic match alone is enough to ship `strong`/`deterministic`. DB2 `qualified_name` matching falls back to comparing the leaf segment against `dataItem.name`; the response includes a `notes` entry calling out the limitation. |
+| `field_lineage` | (`cobol` plugin) Query compiled field-lineage artifacts. Returns matches across **every lineage family** the artifact carries: deterministic shared-copybook reuse, inferred cross-copybook candidates (high-confidence / ambiguous / semantic-inferred), CALL boundary field flow (caller USING ↔ callee LINKAGE), and DB2 cross-program data flow (writer/reader pairs with host variables, plus column-level `writerHostVar → column → readerHostVar` pairings). The response surfaces per-family arrays + counters + a `familyAvailability` map distinguishing "no artifact for family" from "family available but no match". The top-level `evidence` envelope is computed across all families — a CALL boundary or DB2 deterministic match alone is enough to ship `strong`/`deterministic`. DB2 `qualified_name` matching falls back to comparing the leaf segment against `dataItem.name`; the response includes a `notes` entry calling out the limitation. |
 | `dataflow_edges` | Query field-level dataflow edges from a parsed source file: `MOVE`/`COMPUTE`/`ADD` assignment, `EXEC SQL` host-variable, and `CALL USING` parameter edges. Filter with `from`/`to`, or set `field` + `transitive: true` to follow chains across the full graph (bounded by `max_depth`, default 10; `direction`: `downstream` / `upstream` / `both`). |
 
 ## Orchestration

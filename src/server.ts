@@ -31,7 +31,7 @@ import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from 
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, type ToolSet, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
+import { Wiki, type ToolSet, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
@@ -2382,7 +2382,7 @@ const MAX_WRITE_CONFLICTS = 20;
  * Errors (far apart) first.
  */
 function possibleConflicts(pagePath: string, found: Contradiction[]): Record<string, unknown> {
-  const self = pagePath.replace(/\\/g, "/");
+  const self = pageKey(pagePath);
   const rank = (c: Contradiction) => (c.severity === "error" ? 0 : 1);
   const listed = [...found].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_WRITE_CONFLICTS).map((c) => {
     const mine = c.pageA === self;
@@ -2422,7 +2422,7 @@ export interface HandleToolOpts {
 function pagesAfterChange(wiki: Wiki, changed: string, shared?: { current: Map<string, WikiPage> | null }): Map<string, WikiPage> {
   if (!shared) return wiki.buildPageCache();
   if (!shared.current) return (shared.current = wiki.buildPageCache());
-  const key = changed.replace(/\\/g, "/");
+  const key = pageKey(changed);
   const page = key.endsWith(".md") && !isSystemPage(key) ? wiki.read(key) : null;
   if (page) shared.current.set(key, page);
   else shared.current.delete(key);

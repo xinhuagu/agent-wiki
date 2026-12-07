@@ -430,6 +430,53 @@ export function tableAsText(csv: string): string {
   return out.join("\n\n");
 }
 
+/** Tags that end a block of text: what is on either side of them is no one sentence. */
+const BLOCK_TAGS = new Set([
+  "address", "article", "aside", "blockquote", "body", "br", "caption", "dd", "details", "div", "dl", "dt",
+  "fieldset", "figcaption", "figure", "footer", "form", "head", "header", "hr", "html", "li", "main", "nav",
+  "ol", "p", "pre", "section", "summary", "table", "tbody", "td", "tfoot", "th", "thead", "title", "tr", "ul",
+]);
+/** Tags inside a sentence: they come out and leave the words as they were. */
+const INLINE_TAGS = new Set([
+  "a", "abbr", "b", "bdi", "bdo", "cite", "data", "del", "dfn", "em", "font", "i", "ins", "kbd", "mark", "q",
+  "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr",
+]);
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…" };
+
+/**
+ * The text of an HTML source (a fetched page, a Confluence page) as prose for the check:
+ * a paragraph, a list item or a table cell a sentence of its own, a heading a Markdown
+ * heading so that what a section says is scoped to it, inline markup taken out without
+ * cutting the sentence it is in, code in backticks as on a page, entities read.
+ */
+export function htmlProse(html: string): string {
+  const text = html
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<(script|style|template|noscript)\b[\s\S]*?<\/\1\s*>/gi, "")
+    .replace(/<(\/?)([a-zA-Z][\w:-]*)\b[^>]*>/g, (_, close: string, tag: string) => {
+      const name = tag.toLowerCase();
+      const heading = /^h([1-6])$/.exec(name);
+      if (heading) return close ? "\n\n" : `\n\n${"#".repeat(Number(heading[1]))} `;
+      if (name === "code" || name === "tt") return "`";
+      if (BLOCK_TAGS.has(name)) return "\n\n";
+      if (INLINE_TAGS.has(name)) return "";
+      return " "; // anything else (a Confluence macro): no word runs into the next
+    })
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, name: string) => {
+      if (name[0] === "#") {
+        const code = name[1] === "x" || name[1] === "X" ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      }
+      return ENTITIES[name.toLowerCase()] ?? whole;
+    });
+  return text
+    .split("\n")
+    .map((line) => line.replace(/[ \t\u00a0]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 // ── Helpers ──────────────────────────────────────────────────────
 
 /** The sentence of `claims` that holds the point `idx`, as written. */

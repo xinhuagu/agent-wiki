@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Wiki, SOURCE_CHECK_INDEX_FILE, SOURCE_TEXT_CACHE_DIR } from "./wiki.js";
 import { handleTool } from "./server.js";
-import { tableAsText } from "./source-check.js";
+import { htmlProse, tableAsText } from "./source-check.js";
 
 const BASE = mkdtempSync(join(tmpdir(), "source-check-test-"));
 let n = 0;
@@ -239,6 +239,28 @@ describe("source check in the wiki", () => {
     expect(tableAsText(csv)).toBe([
       "# Aero 4", "Model", "Charging", "Aero 4, black", 'Charging to full takes 55 minutes, says "QA"', "# Notes", "two\nlines", "x",
     ].join("\n\n"));
+  });
+
+  it("reads an HTML source as prose: blocks as sentences, headings as headings, inline markup out", () => {
+    expect(htmlProse([
+      "<html><head><title>Backups</title><style>p { color: red }</style></head><body>",
+      "<h2>On&nbsp;weekdays</h2><p>Snapshots are kept for <b>30</b> days.</p><!-- old: 14 -->",
+      "<ul><li>Runs at <code>02:00</code></li><li>Fish &amp; chips</li></ul>",
+      '<ac:structured-macro ac:name="info"><ac:rich-text-body>Retries&#160;wait 5 minutes.</ac:rich-text-body></ac:structured-macro>',
+      "<script>var kept = 7;</script></body></html>",
+    ].join(""))).toBe([
+      "Backups", "## On weekdays", "Snapshots are kept for 30 days.", "Runs at `02:00`", "Fish & chips", "Retries wait 5 minutes.",
+    ].join("\n\n"));
+  });
+
+  it("compares a page with what an HTML source says, not with its markup", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("backups.html", { content: "<h1>Backups</h1><p>Snapshots are kept for <strong>30 days</strong>.</p>" });
+    const r = await write(wiki, "backups.md", page("Backups", "Snapshots are kept for 14 days.", "sources: [raw/backups.html]\n"));
+    expect(r.source_mismatches).toMatchObject([{ page_says: "Snapshots are kept for 14 days", source_says: "Snapshots are kept for 30 days" }]);
+    const right = await write(wiki, "backups.md", page("Backups", "Snapshots are kept for 30 days.", "sources: [raw/backups.html]\n"));
+    expect(right).not.toHaveProperty("source_mismatches");
+    expect(right).not.toHaveProperty("not_in_sources");
   });
 
   it("a new workspace ignores the index and the kept text", () => {

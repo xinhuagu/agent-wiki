@@ -41,7 +41,7 @@ import {
 import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
 import { DEFAULT_FETCH_POLICY, guardedFetch, writeBodyCapped, type FetchPolicy } from "./fetch-guard.js";
 import { EmbeddingUnavailableError } from "./embeddings.js";
-import { checkAgainstSources, tableAsText, type NotInSources, type SourceMismatch, type SourceText } from "./source-check.js";
+import { checkAgainstSources, tableAsText, htmlProse, type NotInSources, type SourceMismatch, type SourceText } from "./source-check.js";
 
 // ── Types ─────────────────────────────────────────────────────────
 
@@ -3306,6 +3306,8 @@ _Chronological view of all knowledge in this wiki._
     }
     // A row of a table is no sentence: read each cell as one.
     if (/\.(?:xlsx|csv)$/i.test(rawPath)) read.text = tableAsText(read.text);
+    // Markup is no part of what a page says.
+    else if (/\.html?$/i.test(rawPath) || this.rawMime(rawPath, full) === "text/html") read.text = htmlProse(read.text);
     return read;
   }
 

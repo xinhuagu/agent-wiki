@@ -344,7 +344,9 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
     const candidates = byBasename.get(slug);
     return candidates && candidates.length === 1 ? candidates[0]! : null;
   };
-  const convertLinks = (body: string, fromRel: string): string =>
+  /** `count`: false for text that is not a page body (a dispute excerpt), which the
+   *  report's link counts leave out. */
+  const convertLinks = (body: string, fromRel: string, count = true): string =>
     replaceWikilinks(body, (rawTarget, alias) => {
       const hash = rawTarget.indexOf("#");
       const target = hash === -1 ? rawTarget : rawTarget.slice(0, hash);
@@ -352,10 +354,10 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
       const anchor = hash === -1 ? "" : `#${linkDestination(rawTarget.slice(hash + 1).trim())}`;
       const dest = resolveWikilink(target);
       if (dest === null) {
-        report.links_unresolved.push({ page: fromRel, link: rawTarget });
+        if (count) report.links_unresolved.push({ page: fromRel, link: rawTarget });
         return alias ?? rawTarget; // a link to nothing would be a broken link in the bundle
       }
-      report.links_converted++;
+      if (count) report.links_converted++;
       const rel = posix.relative(posix.dirname(fromRel), dest) || posix.basename(dest);
       return `[${linkText(alias ?? titles.get(dest) ?? target)}](${linkDestination(rel)}${anchor})`;
     });
@@ -465,6 +467,14 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
         }
       } else if (key === "sources_sha" || key === "updated") {
         // merged into `sources` entries and `generated.at`
+      } else if (key === "disputes" && Array.isArray(value)) {
+        // Each excerpt is quoted from its page, whose wikilinks become Markdown links below;
+        // converted the same way, it still occurs in the page, so the dispute stays open.
+        outFm[EXTENSION_KEYS[key]!] = value.map((side) => {
+          const s = side as Record<string, unknown> | null;
+          if (!s || typeof s !== "object" || typeof s.page !== "string" || typeof s.excerpt !== "string") return side;
+          return { ...s, excerpt: convertLinks(s.excerpt, s.page.replace(/\\/g, "/"), false) };
+        });
       } else if (EXTENSION_KEYS[key]) {
         outFm[EXTENSION_KEYS[key]!] = value;
       } else {

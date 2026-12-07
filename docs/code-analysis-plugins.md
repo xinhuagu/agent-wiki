@@ -39,7 +39,7 @@ In the COBOL plugin (`src/cobol/`):
 
 ## Stage 2 · Persistence
 
-For every parsed source file, agent-wiki writes a fixed set of artifacts under `raw/parsed/<lang>/<stem>.*` and one wiki page:
+For every parsed source file, agent-wiki writes a fixed set of artifacts under `raw/parsed/<lang>/<stem>.*` and one wiki page. `<stem>` is the source path without its extension, unless the plugin sets `artifactStem(filePath)`: the JCL plugin keeps the extension, so a job `PAY.jcl` and a PROC `PAY.proc` do not overwrite each other.
 
 | Artifact | Source | Purpose |
 |----------|--------|---------|
@@ -58,10 +58,21 @@ After every successful `code_parse`, the plugin scans `raw/parsed/<lang>/*.model
 | Hook | Output | Purpose |
 |------|--------|---------|
 | `rebuildAggregatePages(parsedDir)` | `wiki/<lang>/call-graph.md` | Global call/perform graph across all parsed files |
-| `buildKnowledgeGraph(parsedDir)` | `raw/parsed/<lang>/knowledge-graph.json` + `wiki/<lang>/system-map.md` | Cross-file knowledge graph (Programs, Copybooks, Datasets, Jobs, Steps) with edge confidence; consumed by `code_query` `impact` |
+| `buildKnowledgeGraph(parsedDir, inputs)` | `raw/parsed/<lang>/knowledge-graph.json` + pages (`wiki/cobol/system-map.md`; `wiki/jcl/jobs/*.md`, `wiki/jcl/procs/*.md`, `wiki/jcl/batch-flow.md`) | Cross-file knowledge graph (Programs, Copybooks, Datasets, Jobs, Steps) with edge confidence; consumed by `code_query` `impact`. `inputs.graphs` holds the graphs of the plugins named in `graphInputs` |
 | `buildDerivedArtifacts(parsedDir)` | `raw/parsed/<lang>/field-lineage.json` + `wiki/<lang>/field-lineage.md` | Field-level lineage covering three families: (1) deterministic + inferred cross-copybook field reuse, (2) cross-program field flow at static `CALL ... USING` boundaries, (3) cross-program data flow via shared DB2 tables. The aggregated artifact carries optional `callBoundLineage` and `db2Lineage` sections; the wiki page renders each family in its own block, with empty families omitted. Loaded `.model.json` files are normalized via `migrateLoadedModel` so artifacts produced by older releases keep working without re-parsing. |
 
 Aggregation runs synchronously inside `code_parse` by default. The `batch` MCP tool defers it (`skipGraphRebuild`) so that bulk ingest only rebuilds aggregates once at the end.
+
+### Links between languages
+
+A plugin whose graph links to another language's names it in `graphInputs`: the `jcl` plugin has `graphInputs: ["cobol"]`. The server then
+
+- builds the input graphs first (`pluginsInGraphOrder`) and passes them to `buildKnowledgeGraph(parsedDir, { graphs: { cobol } })`;
+- rebuilds the reading plugin's graph after every parse that rebuilt an input (`pluginsReadingGraph`), writing only the pages that came out different.
+
+The reading plugin uses the other graph, never its parsed models. From the COBOL graph the JCL plugin takes which programs were parsed, their page (`metadata.wikiPage`) and their files (`metadata.files`: FD name, `ASSIGN TO` target, DD name, OPEN modes). With those it marks the programs its steps run as parsed, links them on its pages, and adds Program →`READS_WRITES`→ Dataset where a step binds the DD a program's file is assigned to.
+
+`code_query` `impact` without `language` merges every plugin's graph (`mergeGraphs`): nodes with the same id become one, and edges and diagnostics found twice are kept once.
 
 ## Optional · Variable tracing
 
@@ -90,7 +101,8 @@ interface CodeAnalysisPlugin {
   traceVariable?(ast, variable): VariableReference[];
   extractLanguageModel?(ast): unknown;        // richer than NormalizedCodeModel
   rebuildAggregatePages?(parsedDir): Array<{ path; content }>;
-  buildKnowledgeGraph?(parsedDir): { serialized; wikiPages } | null;
+  graphInputs?: string[];                     // ids of plugins whose graph this one reads
+  buildKnowledgeGraph?(parsedDir, inputs?: { graphs }): { serialized; wikiPages } | null;
   buildDerivedArtifacts?(parsedDir): {
     artifacts; wikiPages; staleArtifacts?; staleWikiPages?;
   } | null;

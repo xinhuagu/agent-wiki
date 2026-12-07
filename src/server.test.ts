@@ -3348,7 +3348,7 @@ describe("consolidated tool: code_query", () => {
     const wiki = freshWiki();
     await expect(
       handleTool(wiki, "code_query", { query_type: "impact", node_id: "program:MISSING" })
-    ).rejects.toThrow(/No code graph for COBOL yet/);
+    ).rejects.toThrow(/No code graph yet: no source file has been parsed/);
   });
 
   it("throws on unknown query_type", async () => {
@@ -3687,7 +3687,7 @@ Content for backward compatibility test.`);
     const wiki = freshWiki();
     await expect(
       handleTool(wiki, "code_impact", { node_id: "program:MISSING" })
-    ).rejects.toThrow(/No code graph for COBOL yet/);
+    ).rejects.toThrow(/No code graph yet: no source file has been parsed/);
   });
 });
 

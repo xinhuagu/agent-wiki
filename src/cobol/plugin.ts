@@ -88,6 +88,8 @@ export function migrateLoadedModel(raw: unknown): CobolCodeModel {
   if (!Array.isArray(m.dataItems)) m.dataItems = [];
   if (!Array.isArray(m.linkageItems)) m.linkageItems = [];
   if (!Array.isArray(m.fileDefinitions)) m.fileDefinitions = [];
+  // FILE-CONTROL was not read before JCL support; older artifacts have none.
+  if (!Array.isArray(m.fileControl)) m.fileControl = [];
   if (!Array.isArray(m.db2References)) m.db2References = [];
   if (!Array.isArray(m.cicsReferences)) m.cicsReferences = [];
   if (!Array.isArray(m.fileAccesses)) m.fileAccesses = [];

@@ -26,6 +26,19 @@ export interface CobolAST {
   programId: string;
   divisions: DivisionNode[];
   sourceFile: string;
+  /** FILE-CONTROL entries: SELECT file ASSIGN TO name (absent in ASTs saved before they were read) */
+  fileControl?: FileControlEntry[];
+}
+
+/** `SELECT [OPTIONAL] file ASSIGN [TO] target` in the ENVIRONMENT DIVISION. */
+export interface FileControlEntry {
+  /** The file name the program uses (the FD name) */
+  file: string;
+  /** The ASSIGN target as written: a name (`EMPFILE`, `UT-S-EMPFILE`) or a literal's text */
+  assign: string;
+  /** The DD name the file is bound to at run time, when the target names one */
+  ddname?: string;
+  loc: SourceLocation;
 }
 
 // ---------------------------------------------------------------------------

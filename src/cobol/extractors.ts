@@ -44,6 +44,8 @@ export interface CobolCodeModel {
   dataItems: DataItemNode[];
   linkageItems: DataItemNode[];
   fileDefinitions: { fd: string; recordName?: string; loc: SourceLocation }[];
+  /** FILE-CONTROL: SELECT file ASSIGN TO target, with the DD name when the target names one */
+  fileControl: { file: string; assign: string; ddname?: string; loc: SourceLocation }[];
   db2References: { operation?: string; tables: string[]; rawText: string; loc: SourceLocation }[];
   cicsReferences: {
     command: string;
@@ -130,6 +132,7 @@ export function extractModel(ast: CobolAST): CobolCodeModel {
     dataItems: [],
     linkageItems: [],
     fileDefinitions: [],
+    fileControl: (ast.fileControl ?? []).map((entry) => ({ ...entry })),
     db2References: [],
     cicsReferences: [],
     fileAccesses: [],

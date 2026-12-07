@@ -32,6 +32,19 @@ describe("number claims", () => {
     expect(sameMeasure(measure("holds 1,500 MB."), measure("holds 1.5 GB."))).toBe(true);
   });
 
+  it("keeps a condition in parentheses in what is compared", () => {
+    const table = unitTable();
+    const [linux] = numberClaims("The timeout is 30 s (on Linux).", table);
+    const [windows] = numberClaims("The timeout is 60 s (on Windows).", table);
+    expect(linux!.key).not.toBe(windows!.key);
+    expect(linux!.key).toBe(numberClaims("The timeout is 60 s (on Linux).", table)[0]!.key);
+  });
+
+  it("does not read a question as a measurement", () => {
+    expect(numberClaims("Is the timeout 30 s?", unitTable())).toEqual([]);
+    expect(numberClaims("The timeout is 30 s?", unitTable())).toEqual([]);
+  });
+
   it("finds a large, precisely written measurement equal to itself and to its neighbours in range", () => {
     const big = measure("Holds 1,000,000,000,000 bytes.");
     expect(big).toMatchObject({ value: 1e12, half: 0.5 });
@@ -129,6 +142,18 @@ describe("dates and versions", () => {
     expect(versionClaims("Service Z doesn't need Java 21.", "service z")).toEqual([]);
     expect(versionClaims("Service Z no longer depends on Java 11.", "service z")).toEqual([]);
   });
+
+  it("does not read a question as a requirement", () => {
+    expect(versionClaims("Service Z requires Java 17?", "service z")).toEqual([]);
+    expect(versionClaims("Service Z requires Java 17？", "service z")).toEqual([]);
+  });
+
+  it("keeps a condition in parentheses in the requirement", () => {
+    const linux = versionClaims("Service Z requires Java 17 (on Linux).", "service z")[0]!;
+    const windows = versionClaims("Service Z requires Java 21 (on Windows).", "service z")[0]!;
+    expect(linux.key).not.toBe(windows.key);
+    expect(linux.key).toBe(versionClaims("Service Z requires Java 21 (on Linux).", "service z")[0]!.key);
+  });
 });
 
 describe("statements and their negation", () => {
@@ -156,6 +181,16 @@ describe("statements and their negation", () => {
     const negated = negatedIndex(polarClaims("Tool T does not support batch mode.", "tool t").doNegatives);
     expect(affirmedClaims("Tool T supports batch mode.", "tool t", negated)).toHaveLength(1);
     expect(affirmedClaims("Tool T supports batch mode?", "tool t", negated)).toEqual([]);
+  });
+
+  it("keeps a condition in parentheses in what is compared", () => {
+    // "(on Linux)" and "(on Windows)" say where each holds: both can be true.
+    expect(keyOf("Tool T can run offline (on Linux).")!.key).not.toBe(keyOf("Tool T cannot run offline (on Windows).")!.key);
+    expect(keyOf("Tool T (on Linux) can run offline.")!.key).not.toBe(keyOf("Tool T (on Windows) cannot run offline.")!.key);
+    expect(keyOf("Tool T can run offline (on Linux).")!.key).toBe(keyOf("Tool T cannot run offline (on Linux).")!.key);
+    const negated = negatedIndex(polarClaims("Tool T does not support batch mode (on Windows).", "tool t").doNegatives);
+    expect(affirmedClaims("Tool T supports batch mode (on Linux).", "tool t", negated)).toEqual([]);
+    expect(affirmedClaims("Tool T supports batch mode (on Windows).", "tool t", negated)).toHaveLength(1);
   });
 
   it("reads an antonym as a negation only where it says what the subject is", () => {

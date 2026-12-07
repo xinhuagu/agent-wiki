@@ -23,11 +23,21 @@ export const SUBJECT_POSSESSIVES = new Set(["its", "their", "his", "her"]);
 /** Lower-cased word tokens of Markdown text. Link targets become their visible text and
  *  parenthesised asides are dropped, so "[[k8s|Kubernetes]] (K8s)" reads as "kubernetes". */
 export function claimTokens(text: string): string[] {
-  const plain = text
+  return wordTokens(text, true);
+}
+
+/** The tokens of what a statement says: as claimTokens, but a parenthesised aside is kept,
+ *  since it may be a condition ("can run offline (on Linux)") that two statements differ by. */
+export function statementTokens(text: string): string[] {
+  return wordTokens(text, false);
+}
+
+function wordTokens(text: string, dropAsides: boolean): string[] {
+  let plain = text
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target: string, label?: string) =>
       label ?? (target.split("/").pop() ?? target).replace(/[-_]/g, " "))
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\([^)]*\)/g, " ");
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  if (dropAsides) plain = plain.replace(/\([^)]*\)/g, " ");
   return (plain.match(/[\p{L}\p{N}]+(?:[.'’+-][\p{L}\p{N}]+)*\+*/gu) ?? []).map((t) => t.toLowerCase());
 }
 

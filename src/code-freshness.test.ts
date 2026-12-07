@@ -215,7 +215,6 @@ describe("code_query: results read off the graph", () => {
       wiki.rawAdd("NIGHTLY.jcl", { content: "//NIGHTLY JOB\n//PREP EXEC LOOP\n//RUN EXEC PGM=ORDERS\n" });
       for (const path of ["ORDERS.cbl", "LOOP.proc", "NIGHTLY.jcl"]) await handleTool(wiki, "code_parse", { path });
 
-      // The interpreter's error names the PROC, not a node: it is tied to the job by its file.
       const impact = await ask(wiki, { query_type: "impact", node_id: "ORDERS" }) as Answer & {
         diagnostics: Array<{ severity: string; message: string; sourceFile?: string; nodes?: string[] }>;
       };
@@ -228,6 +227,28 @@ describe("code_query: results read off the graph", () => {
       expect(impact.diagnostics.find((d) => d.severity === "error")?.message).toContain("calls itself");
       expect(impact.evidence.confidence).toBe("weak");
       expect(impact.evidence.rationale).toContain("1 error(s) were reported on them");
+    }, "cobol,jcl");
+  });
+
+  it("keep every job a shared PROC could not be expanded in when the graphs are merged", async () => {
+    await withPlugins(async () => {
+      const wiki = fresh();
+      wiki.rawAdd("ORDERS.cbl", { content: ORDERS });
+      wiki.rawAdd("SHIPPING.cbl", { content: program("SHIPPING", ["ADD 1 TO WS-COUNT."]) });
+      wiki.rawAdd("LOOP.proc", { content: "//LOOP PROC\n//L EXEC LOOP\n" });
+      wiki.rawAdd("NIGHTLY.jcl", { content: "//NIGHTLY JOB\n//PREP EXEC LOOP\n//RUN EXEC PGM=ORDERS\n" });
+      wiki.rawAdd("WEEKLY.jcl", { content: "//WEEKLY JOB\n//PREP EXEC LOOP\n//SHIP EXEC PGM=SHIPPING\n" });
+      for (const path of ["ORDERS.cbl", "SHIPPING.cbl", "LOOP.proc", "NIGHTLY.jcl", "WEEKLY.jcl"]) {
+        await handleTool(wiki, "code_parse", { path });
+      }
+
+      // Both jobs report the same error at the same line of LOOP.proc: merged, it is one error about both.
+      const impact = await ask(wiki, { query_type: "impact", node_id: "SHIPPING" }) as Answer & {
+        diagnostics: Array<{ severity: string; nodes?: string[] }>;
+      };
+      expect(impact.summary).toMatchObject({ affectedNodes: 2, errorDiagnostics: 1 });
+      expect(impact.diagnostics.find((d) => d.severity === "error")?.nodes).toEqual(["job:NIGHTLY", "job:WEEKLY"]);
+      expect(impact.evidence.confidence).toBe("weak");
     }, "cobol,jcl");
   });
 });

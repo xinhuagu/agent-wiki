@@ -74,7 +74,7 @@ A plugin whose graph links to another language's names it in `graphInputs`: the 
 
 The reading plugin uses the other graph, never its parsed models. From the COBOL graph the JCL plugin takes which programs were parsed, their page (`metadata.wikiPage`) and their files (`metadata.files`: FD name, `ASSIGN TO` target, DD name, OPEN modes). With those it marks the programs its steps run as parsed, links them on its pages, and adds Program →`READS_WRITES`→ Dataset where a step binds the DD a program's file is assigned to.
 
-`code_query` `impact` without `language` merges every plugin's graph (`mergeGraphs`): nodes with the same id become one, and edges and diagnostics found twice are kept once.
+`code_query` `impact` without `language` merges every plugin's graph (`mergeGraphs`): nodes with the same id become one, and edges and diagnostics found twice are kept once (a diagnostic found twice keeps the `nodes` of both).
 
 A graph diagnostic is about the nodes its message names (`program:ORDERS`, `job:NIGHTLY`) and the ones it lists in `nodes`. `impact` reports the diagnostics about the nodes it reaches, and an error among them makes the result `weak`. Give `nodes` when the message cannot name them: the JCL plugin lists the job a PROC or INCLUDE could not be expanded in, since the error is in the PROC's file and the job is short of the steps it would have added.
 

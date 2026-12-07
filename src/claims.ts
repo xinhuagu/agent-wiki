@@ -632,7 +632,9 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
     const predicateAt = copula && !/ly$|^(?:now|still|also|always)$/.test(rest[0] ?? "") ? 0
       : rest[0] === "be" || rest[0] === "been" || copula ? 1
       : -1;
-    const plain = predicateAt >= 0 ? ANTONYMS[rest[predicateAt] ?? ""] : undefined;
+    // Under "can" the antonym is another possibility, not a denial: "can be disabled" says
+    // nothing against "can be enabled".
+    const plain = predicateAt >= 0 && cls !== "can" ? ANTONYMS[rest[predicateAt] ?? ""] : undefined;
     if (plain) {
       rest[predicateAt] = plain;
       positive = !positive;

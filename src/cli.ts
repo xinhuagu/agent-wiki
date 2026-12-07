@@ -621,16 +621,18 @@ program
   .command("web")
   .description("Open the realtime 3D knowledge graph viewer")
   .option("-w, --wiki-path <path>", "Path to the wiki directory", ".")
+  .option("--workspace <path>", "Where the workspace's indexes are, for page trust (default: the wiki directory's parent)")
   .option("-p, --port <n>", "HTTP port", "4711")
   .option("--host <host>", "Bind host", "127.0.0.1")
   .option("--open", "Open the browser on startup")
-  .action((opts: { wikiPath: string; port: string; host: string; open?: boolean }) => {
+  .action((opts: { wikiPath: string; workspace?: string; port: string; host: string; open?: boolean }) => {
     const cliPath = fileURLToPath(new URL("../graph-viewer/dist/cli.js", import.meta.url));
     if (!existsSync(cliPath)) {
       console.error("Graph viewer not built. Run: npm run build:graph");
       process.exit(1);
     }
     const args = ["--wiki-path", opts.wikiPath, "--port", opts.port, "--host", opts.host];
+    if (opts.workspace) args.push("--workspace", opts.workspace);
     if (opts.open) args.push("--open");
     const child = spawn(process.execPath, [cliPath, ...args], { stdio: "inherit" });
     child.on("exit", (code) => process.exit(code ?? 0));

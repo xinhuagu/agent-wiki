@@ -1,7 +1,9 @@
 # @agent-wiki/graph-viewer
 
 Standalone realtime 3D knowledge graph viewer for an agent-wiki workspace.
-Edit a `.md` file — the graph updates live.
+Edit a `.md` file — the graph updates live. By default each page is colored by
+how far it can be trusted: red where another page or a cited source says
+otherwise, amber where it needs a check, blue where it rests on its sources.
 
 ## Zero coupling with core
 
@@ -10,7 +12,9 @@ This package is **physically and functionally independent** from
 
 - Core `agent-wiki` does not import, require, or depend on this package.
 - This package reads a wiki directory as plain Markdown (frontmatter +
-  `[[wikilinks]]`).
+  `[[wikilinks]]`), and, for the trust colors, the JSON indexes agent-wiki
+  writes into its workspace. It reads them as files: a missing index only means
+  fewer signals.
 - Removing the `graph-viewer/` directory leaves core MCP / CLI / search / lint
   / raw behavior unchanged.
 - Heavy rendering libraries (`3d-force-graph`, `three.js`) are loaded in the
@@ -48,16 +52,43 @@ directory pushes an incremental graph update over SSE.
 | flag | alias | default | description |
 | --- | --- | --- | --- |
 | `--wiki-path <dir>` | `-w` | — (required) | path to the wiki directory |
+| `--workspace <dir>` | | the wiki directory's parent | where agent-wiki keeps its indexes, for the trust colors |
 | `--port <n>` | `-p` | `4711` | HTTP port |
 | `--host <host>` | | `127.0.0.1` | bind host |
 | `--open` | | off | open the browser on startup |
 | `--help` | `-h` | | show help |
 
+## Trust colors
+
+The default `color by` mode. Each page gets the first level that applies:
+
+| color | level | when |
+| --- | --- | --- |
+| red | attention | another page says otherwise; a cited source changed, is gone or has a newer version; the page says otherwise than a source it cites |
+| amber | check | the page states a value none of its sources contains; it is a draft or not `stable`; it is past its `stale_after` |
+| dark grey | retired | `status: deprecated` |
+| green | reviewed | a person verified it since its last change |
+| blue | grounded | it cites sources and nothing above applies |
+| light grey | ungrounded | it cites no source and is not a synthesis |
+| grey | system | index, log and timeline pages, which the wiki keeps itself |
+
+The levels come from the page's frontmatter and from the indexes agent-wiki
+keeps in its workspace — `.contradiction-index.json`,
+`.source-drift-index.json` and `.source-check-index.json` — which lint, rebuild
+and every write update. The viewer computes nothing of its own beyond putting
+the two together, so a node's color says what `agent-wiki worklist` and search
+say about the same page. When an index changes, the graph updates over SSE like
+it does for a page edit.
+
+A legend in the bottom left lists the levels present, with how many pages each
+holds. Hovering a node shows its first reason; the side panel lists them all.
+
 ## Visual language
 
 - **Nodes** are small pastel dots — one per `.md` page. Size grows gently with
-  degree. Color is deterministic from topic (first-level directory), primary
-  tag, or frontmatter `type`, selectable in the top bar.
+  degree. Color shows trust (above), or is deterministic from topic
+  (first-level directory), primary tag, or frontmatter `type`, selectable in
+  the top bar.
 - **Index hubs** (`index.md` at root or any `topic/index.md`) render about 2×
   the size of regular pages with a brighter topic-tinted shade so each topic
   cluster has a visible anchor. The root index uses a warm-white tone.
@@ -85,13 +116,14 @@ directory pushes an incremental graph update over SSE.
 | toolbar `−` / `+` / `-` / `=` key | zoom out / in |
 | toolbar `home` / `f` or `h` key | clear selection and `zoomToFit` the graph |
 | search box | filter nodes by title or slug |
-| `color by` select | recolor palette by topic / tag / type |
+| `color by` select | recolor by trust / topic / tag / type |
 | hide orphans / hide broken | filter toggles |
 
 ## Side panel
 
 Clicking a node opens a right-side panel with:
 
+- trust level and every reason for it
 - title, type, topic, tags, sources, degree
 - outgoing and incoming link lists (each item is click-to-select)
 - resolved absolute file path for the Markdown file, for easy copy/paste
@@ -122,12 +154,15 @@ wiki dir (*.md)
       │                 slug / basename link resolution
       │                 orphan + broken flags, self-loop drop
       │
+      ├─ trust.ts       frontmatter + workspace indexes → trust level per page
+      │
       ├─ server.ts      node:http
       │                 GET  /api/graph    current graph JSON
       │                 GET  /api/events   SSE (graph + error channels)
       │                 POST /api/open     resolve page path
       │                 static /*          public/ assets
       │                 fs.watch(recursive) + debounce → rebuild + broadcast
+      │                 fs.watch(workspace) for the index files, same path
       │
       └─ public/app.js  ES module, imports 3d-force-graph & three from esm.sh
                         force-directed layout + custom pull-to-origin force
@@ -140,7 +175,7 @@ wiki dir (*.md)
 cd graph-viewer
 npm install
 npm run build     # tsc → dist/
-npm test          # vitest: parse + graph + http/SSE smoke (19 tests)
+npm test          # vitest: parse + graph + trust + http/SSE smoke
 npm run dev       # tsc --watch
 ```
 

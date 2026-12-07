@@ -1,14 +1,18 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { watch } from "node:fs";
-import { extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGraph } from "./graph.js";
 import { readWikiPages } from "./parse.js";
+import { pageTrust, readTrustIndexes, TRUST_INDEX_FILES } from "./trust.js";
 import type { Graph } from "./types.js";
 
 export interface ServeOptions {
   wikiDir: string;
+  /** Where agent-wiki keeps its indexes (contradictions, source drift, source check), which
+   *  give each page its trust. Defaults to the wiki directory's parent. */
+  workspace?: string;
   port?: number;
   host?: string;
   /** Directory with static frontend assets. Defaults to ../public next to dist/. */
@@ -45,13 +49,19 @@ export async function startServer(opts: ServeOptions): Promise<RunningServer> {
   const host = opts.host ?? "127.0.0.1";
   const publicDir = resolve(opts.publicDir ?? defaultPublicDir());
   const debounceMs = opts.debounceMs ?? 150;
+  const workspace = resolve(opts.workspace ?? dirname(wikiDir));
 
-  let current: Graph = buildGraph(readWikiPages(wikiDir), wikiDir);
+  const build = (): Graph => {
+    const idx = readTrustIndexes(workspace);
+    const now = Date.now();
+    return buildGraph(readWikiPages(wikiDir), wikiDir, (p) => pageTrust(p, idx, now));
+  };
+  let current: Graph = build();
   const sseClients = new Set<ServerResponse>();
 
   const rebuild = () => {
     try {
-      current = buildGraph(readWikiPages(wikiDir), wikiDir);
+      current = build();
       broadcast("graph", current);
     } catch (err) {
       broadcast("error", { message: (err as Error).message });
@@ -72,13 +82,26 @@ export async function startServer(opts: ServeOptions): Promise<RunningServer> {
   // File watcher: fs.watch with { recursive: true } is supported on macOS/Windows.
   // On Linux it also works for most cases; if not, user can still manually refresh.
   let debounceTimer: NodeJS.Timeout | null = null;
+  const later = () => {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(rebuild, debounceMs);
+  };
   const watcher = watch(wikiDir, { recursive: true }, (_event, filename) => {
     if (!filename) return;
     const name = String(filename);
     if (!name.endsWith(".md")) return;
-    if (debounceTimer) clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(rebuild, debounceMs);
+    later();
   });
+  // What lint, rebuild and writes find about pages changes their trust, not their text.
+  const indexes = new Set<string>(TRUST_INDEX_FILES);
+  let indexWatcher: ReturnType<typeof watch> | null = null;
+  try {
+    indexWatcher = watch(workspace, (_event, filename) => {
+      if (filename && indexes.has(String(filename))) later();
+    });
+  } catch {
+    // no workspace directory to watch: trust comes from the frontmatter only
+  }
 
   const server = createServer(async (req, res) => {
     try {
@@ -180,6 +203,7 @@ export async function startServer(opts: ServeOptions): Promise<RunningServer> {
     close: () =>
       new Promise<void>((resolve2, reject) => {
         watcher.close();
+        indexWatcher?.close();
         for (const res of sseClients) res.end();
         sseClients.clear();
         if (debounceTimer) clearTimeout(debounceTimer);

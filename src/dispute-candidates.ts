@@ -417,13 +417,20 @@ export function disputeCandidates(wiki: Wiki, args: Record<string, unknown>): Re
     const by = typeof args.by === "string" ? args.by.trim() : "";
     if (!by) fail('"by" is required with no_conflict: who judged the pairs, as an OKF actor (human:<id>, process:<id> or <producer>/<version>)');
     if (!isOkfActor(by)) fail(`"by" must say who judged the pairs: human:<id> for a person, process:<id> for an automated check, or <producer>/<version> for an agent; got "${by}"`);
-    const { all, passages } = findCandidates(wiki);
-    const byId = new Map(all.map((c) => [c.id, c]));
+    // The ids come from a call with or without a page, and one page's search reads further
+    // than the search over all pages: look in the one this call names first, then in the other.
     const ids = [...new Set((given as string[]).map((id) => id.trim()))];
+    const first = findCandidates(wiki, { focus });
+    const byId = new Map(first.all.map((c) => [c.id, c]));
+    const passages = first.passages;
+    if (focus !== undefined && ids.some((id) => !byId.has(id))) {
+      for (const c of findCandidates(wiki).all) if (!byId.has(c.id)) byId.set(c.id, c);
+    }
     const unknown = ids.filter((id) => !byId.has(id));
     if (unknown.length > 0) {
       fail(`${unknown.join(", ")} ${unknown.length === 1 ? "is" : "are"} not among the current candidates: a passage has changed since, ` +
-        "the pair was judged already, or the id is mistyped. Nothing was recorded; call dispute-candidates again for the current ids.");
+        "the pair was judged already, or the id is mistyped (ids a call with page returned are judged with the same page). " +
+        "Nothing was recorded; call dispute-candidates again for the current ids.");
     }
     const note = typeof args.note === "string" && args.note.trim() ? args.note.trim() : undefined;
     const verdicts = readVerdicts(wiki);

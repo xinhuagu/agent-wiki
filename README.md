@@ -169,6 +169,7 @@ agent-wiki install claude-code
 ```bash
 agent-wiki search "upload size limit"   # search, and how far to trust the answer
 agent-wiki raw-add notes/runbook.md     # add a source file, or its next version
+agent-wiki raw-refresh                  # fetch URL, Confluence and Jira sources again
 agent-wiki worklist                     # what is due, and why
 agent-wiki status                       # the workspace on one screen
 agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSON arguments
@@ -176,7 +177,7 @@ agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSO
 
 ### Option D: 3D Graph Viewer
 
-See your wiki as a realtime 3D knowledge graph: pages as nodes, `[[wikilinks]]` as edges, edits pushed live via SSE. Included in the main package, no separate install needed.
+See your wiki as a realtime 3D knowledge graph: pages as nodes, `[[wikilinks]]` as edges, edits pushed live via SSE. Each page is colored by how far it can be trusted — red where another page or a cited source says otherwise, amber where it needs a check, blue where it rests on its sources — from the same indexes the worklist reads. Included in the main package, no separate install needed.
 
 <p align="center">
   <img src="docs/graph-1.gif" alt="agent-wiki realtime 3D knowledge graph viewer — live-updating force-directed graph of Markdown pages and [[wikilinks]]" width="900" />
@@ -225,12 +226,13 @@ Instead of retrieving raw fragments every query, your agent compiles, refines, a
 | **Coverage Report** | `raw_coverage` tells the agent which raw sources have not yet been compiled into any wiki page — drives active knowledge completion |
 | **Atlassian Import** | One-command Confluence pages and Jira issues with full hierarchy. Supports both Atlassian Cloud (`*.atlassian.net`) and self-hosted Server / Data Center, with auto-routed API endpoints and Bearer / Basic auth handling. |
 | **File Versioning** | Auto-version same-name files, query latest, list all versions |
+| **Refresh from upstream** | `agent-wiki raw-refresh` fetches URL, Confluence and Jira sources again. What changed becomes the next version of the file, and the pages written from the earlier one are due for a rewrite; what did not change adds nothing. |
 | **Optional language plugins** | Off unless the workspace turns them on. Deterministic parsers that compile source code into pages with provenance, and a graph for impact queries. This version ships COBOL and JCL. See [Optional language plugins](#optional-language-plugins). |
 | **Skill Install** | One-command install as native skill for Claude Code and compatible clients |
 | **Git-Native** | Plain Markdown — diffable, blameable, revertable |
 | **Package profile** | A portable workspace contract: `agent-wiki.yaml` manifest, immutable `raw/`, mutable `wiki/`, schemas, rebuildable indexes, evidence artifacts, and conformance checks (`format-check`). |
 | **OKF v0.3 (in progress)** | Reads upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) pages in place and imports and exports whole bundles (`agent-wiki import`, `agent-wiki export`), and records OKF trust: who generated a page and who reviewed it (`agent-wiki verify`). See the [compatibility plan](docs/okf-compat-plan.md). |
-| **3D Graph Viewer** | Built-in — realtime 3D graph of pages and `[[wikilinks]]`, edits push live over SSE. Run `agent-wiki web`. |
+| **3D Graph Viewer** | Built-in — realtime 3D graph of pages and `[[wikilinks]]`, colored by trust (contradictions, source drift, source check, reviews), edits push live over SSE. Run `agent-wiki web`. |
 
 ## Architecture
 

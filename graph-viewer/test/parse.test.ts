@@ -46,6 +46,17 @@ describe("parsePage", () => {
     expect(p.links).toEqual(["foo", "bar/baz"]);
   });
 
+  it("reads one source or tag as a list of one, and a source object as its resource, as agent-wiki does", () => {
+    const one = parsePage("a.md", "---\ntitle: A\ntags: backup\nsources: raw/report.md\n---\nBody");
+    expect(one.tags).toEqual(["backup"]);
+    expect(one.sources).toEqual(["raw/report.md"]);
+    const resource = parsePage("b.md", "---\ntitle: B\nsources: { resource: https://example.com/report }\n---\nBody");
+    expect(resource.sources).toEqual(["https://example.com/report"]);
+    const list = parsePage("c.md", "---\ntitle: C\nsources:\n  - resource: raw/a.md\n  - raw/b.md\n  - ''\n---\nBody");
+    expect(list.sources).toEqual(["raw/a.md", "raw/b.md"]);
+    expect(parsePage("d.md", "---\ntitle: D\nx-agent-wiki-synthesis: true\n---\nBody").synthesis).toBe(true);
+  });
+
   it("falls back to basename for missing title", () => {
     expect(parsePage("no-fm.md", "just body").title).toBe("no-fm");
   });

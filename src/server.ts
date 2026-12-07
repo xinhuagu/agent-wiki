@@ -80,7 +80,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
     // Public tools retained from the original surface (write classification unchanged)
     "wiki_write", "wiki_delete",
     // Legacy aliases (not in public surface but remain functional for backward compatibility)
-    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira",
+    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira", "raw_refresh",
     "wiki_init", "wiki_rebuild",
     "wiki_lint", // writes .lint-cache.json + log.md
     "code_parse", // writes parsed artifacts under raw/parsed/
@@ -200,14 +200,15 @@ export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefin
           "- `add`: Add a local file or content string (immutable, SHA-256 verified). Supports directory imports. Single images (<10MB) returned inline — you MUST immediately call wiki_write to describe them.\n" +
           "- `fetch`: Download a file from a URL into raw/ (arXiv abstract URLs auto-converted to PDF). Single images returned inline — you MUST immediately call wiki_write to describe them.\n" +
           "- `import_confluence`: Recursively import Confluence pages with attachments and hierarchy. Supports both Cloud (`*.atlassian.net/wiki/...`) and Server / Data Center (`{host}/spaces/...`). Defaults to reading the CONFLUENCE_API_TOKEN env var; pass `auth_env` to point at any other variable. Token format accepted: `email:api-token` (Cloud Basic), `Bearer <pat>` (explicit), or a bare PAT (Bearer prefix added automatically).\n" +
-          "- `import_jira`: Import a Jira issue with comments, attachments, and linked issues. Supports both Cloud and Server / Data Center; auto-falls-back to REST API v2 on older Server / DC. Defaults to reading the JIRA_API_TOKEN env var; pass `auth_env` to point at any other variable. Token format accepted: `email:api-token` (Cloud Basic), `Bearer <pat>` (explicit), or a bare PAT (Bearer prefix added automatically).",
+          "- `import_jira`: Import a Jira issue with comments, attachments, and linked issues. Supports both Cloud and Server / Data Center; auto-falls-back to REST API v2 on older Server / DC. Defaults to reading the JIRA_API_TOKEN env var; pass `auth_env` to point at any other variable. Token format accepted: `email:api-token` (Cloud Basic), `Bearer <pat>` (explicit), or a bare PAT (Bearer prefix added automatically).\n" +
+          "- `refresh`: Fetch raw files again from where they came from (a URL, a Confluence page, a Jira issue): all of them, or those in `paths`. What changed upstream is added as the next version of the file, and the pages written from the earlier version are listed as due for a rewrite; what did not change adds nothing. Importing a page or issue again does the same.",
         inputSchema: {
           type: "object" as const,
           properties: {
             mode: {
               type: "string",
-              enum: ["add", "fetch", "import_confluence", "import_jira"],
-              description: "Ingestion mode: add (local file/content), fetch (URL download), import_confluence (Confluence pages), import_jira (Jira issues)",
+              enum: ["add", "fetch", "import_confluence", "import_jira", "refresh"],
+              description: "Ingestion mode: add (local file/content), fetch (URL download), import_confluence (Confluence pages), import_jira (Jira issues), refresh (fetch raw files again)",
             },
             filename: {
               type: "string",
@@ -273,6 +274,11 @@ export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefin
             link_depth: {
               type: "number",
               description: "[import_jira] Levels of linked issues to follow (default: 1)",
+            },
+            paths: {
+              type: "array",
+              items: { type: "string" },
+              description: "[refresh] Raw files to fetch again, e.g. ['raw/pricing.html'] (any version of each). Default: every file fetched from a URL, Confluence or Jira.",
             },
           },
           required: ["mode"],
@@ -1719,6 +1725,37 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
  * puts their OKF trust tier and lifecycle on the result, where the page states any.
  */
 /** Pages whose sealed source is an earlier version of the raw file just added. */
+/** For an import that wrote new versions of files it had imported before: which, and the
+ *  pages written from the earlier ones. */
+function newVersionsReport(wiki: Wiki, added: ReadonlyArray<{ path: string; previous: string }>): Record<string, unknown> {
+  if (added.length === 0) return {};
+  const affected = pagesCitingEarlierVersions(wiki, added.map((a) => a.path));
+  return {
+    new_versions: added.map((a) => ({ path: `raw/${a.path}`, supersedes: `raw/${a.previous}` })),
+    ...(affected.length > 0
+      ? {
+          affected_pages: affected,
+          next: `${affected.length} page(s) were written from a version that changed upstream. Check them against the new version and rewrite; wiki_admin action:worklist lists everything that is due.`,
+        }
+      : {}),
+  };
+}
+
+/** The pages that cite an earlier version of any of `rawPaths`, new versions just added. */
+function pagesCitingEarlierVersions(wiki: Wiki, rawPaths: readonly string[]): string[] {
+  if (rawPaths.length === 0) return [];
+  const added = new Set(rawPaths);
+  try {
+    const drift = wiki.refreshSourceDriftIndex().pages;
+    return Object.entries(drift)
+      .filter(([, entries]) => entries.some((e) => added.has(e.newerVersion?.replace(/^raw\//, "") ?? "")))
+      .map(([page]) => page)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+
 function pagesCitingEarlierVersion(wiki: Wiki, rawPath: string): string[] {
   if (!/_v\d+(\.[^./]+)?$/.test(rawPath)) return []; // not a versioned name: nothing it could supersede
   try {
@@ -2571,7 +2608,32 @@ export async function handleTool(
         pages: result.pages,
         files: result.files,
         tree: result.tree,
+        ...newVersionsReport(wiki, result.newVersions),
       }, null, 2);
+    }
+
+    case "raw_refresh": {
+      const paths = Array.isArray(args.paths) ? (args.paths as unknown[]).filter((p): p is string => typeof p === "string") : undefined;
+      const result = await wiki.rawRefresh(paths);
+      const affected = pagesCitingEarlierVersions(wiki, result.updated.map((u) => u.path));
+      const out: Record<string, unknown> = {
+        ok: true,
+        checked: result.checked.length,
+        updated: result.updated.map((u) => ({ path: `raw/${u.path}`, supersedes: `raw/${u.previous}` })),
+        unchanged: result.unchanged.length,
+      };
+      if (result.failed.length > 0) out.failed = result.failed.map((f) => ({ path: `raw/${f.path}`, error: f.error }));
+      if (affected.length > 0) out.affected_pages = affected;
+      out.next = result.checked.length === 0 && result.failed.length === 0
+        ? "No raw file was fetched from a URL, Confluence or Jira: there is nothing to fetch again."
+        : affected.length > 0
+          ? `${affected.length} page(s) were written from a version that changed upstream. Check them against the new version and rewrite; wiki_admin action:worklist lists everything that is due.`
+          : result.updated.length > 0
+            ? "No page cites the files that changed."
+            : result.failed.length > 0
+              ? "Nothing that could be fetched changed. See failed for the rest."
+              : "Nothing changed upstream.";
+      return JSON.stringify(out, null, 2);
     }
 
     case "raw_import_jira": {
@@ -2589,6 +2651,7 @@ export async function handleTool(
         files: result.files,
         linkedIssues: result.linkedIssues,
         importedCount: result.importedCount,
+        ...newVersionsReport(wiki, result.newVersions),
       }, null, 2);
     }
 
@@ -3939,7 +4002,8 @@ export async function handleTool(
         case "fetch": return handleTool(wiki, "raw_fetch", args, opts);
         case "import_confluence": return handleTool(wiki, "raw_import_confluence", args, opts);
         case "import_jira": return handleTool(wiki, "raw_import_jira", args, opts);
-        default: throw new Error(`Unknown raw_ingest mode: "${mode}". Expected: add | fetch | import_confluence | import_jira`);
+        case "refresh": return handleTool(wiki, "raw_refresh", args, opts);
+        default: throw new Error(`Unknown raw_ingest mode: "${mode}". Expected: add | fetch | import_confluence | import_jira | refresh`);
       }
     }
 

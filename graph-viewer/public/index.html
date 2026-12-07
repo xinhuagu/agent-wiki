@@ -13,6 +13,7 @@
         <label>
           color by
           <select id="colorMode">
+            <option value="trust">trust</option>
             <option value="topic">topic (dir)</option>
             <option value="tag">primary tag</option>
             <option value="type">type</option>
@@ -34,6 +35,7 @@
       </div>
     </header>
     <main id="graph"></main>
+    <ul id="legend" class="hidden" aria-label="trust legend"></ul>
     <aside id="side" class="hidden">
       <button id="closeSide" aria-label="close">×</button>
       <h2 id="sidePath"></h2>

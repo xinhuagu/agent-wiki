@@ -14,7 +14,7 @@ Ingest raw source documents. Select `mode` to control the ingestion method.
 
 ```json
 {
-  "mode": "(required) string — add | fetch | import_confluence | import_jira",
+  "mode": "(required) string — add | fetch | import_confluence | import_jira | refresh",
 
   "filename":   "[add] string — Filename in raw/ (e.g. 'paper.pdf'). For directory imports, becomes subdirectory prefix.",
   "content":    "[add] string — File content as string. Either content or source_path is required.",
@@ -32,7 +32,8 @@ Ingest raw source documents. Select `mode` to control the ingestion method.
   "include_comments":    "[import_jira] boolean — Include comments (default: true)",
   "include_attachments": "[import_jira] boolean — Download attachments (default: true)",
   "include_links":       "[import_jira] boolean — Import linked issues (default: true)",
-  "link_depth":          "[import_jira] number — Levels of linked issues to follow (default: 1)"
+  "link_depth":          "[import_jira] number — Levels of linked issues to follow (default: 1)",
+  "paths":               "[refresh] string[] — Raw files to fetch again, any version of each (default: every file fetched from a URL, Confluence or Jira)"
 }
 ```
 
@@ -44,10 +45,13 @@ Single image files (<10MB) returned inline — you MUST call wiki_write to descr
 Returns: `{ ok, document }`. Single images (<10MB) returned inline.
 
 **mode: import_confluence** — `url` required. Requires `CONFLUENCE_API_TOKEN='email:api-token'`.
-Returns: `{ ok, pages, files, tree }`
+Returns: `{ ok, pages, files, tree }`, and `new_versions` (`[{ path, supersedes }]`) with `affected_pages` when a page imported before was edited since.
 
 **mode: import_jira** — `url` required. Requires `JIRA_API_TOKEN='email:api-token'`.
-Returns: `{ ok, issueKey, summary, files, linkedIssues, importedCount }`
+Returns: `{ ok, issueKey, summary, files, linkedIssues, importedCount }`, and `new_versions` with `affected_pages` when an issue imported before changed since.
+
+**mode: refresh** — fetch raw files again from their URL, Confluence page or Jira issue. What changed upstream becomes the next version of the file; what did not adds nothing.
+Returns: `{ ok, checked, updated: [{ path, supersedes }], unchanged, failed?, affected_pages?, next }`. Rewrite the `affected_pages` against the new versions.
 
 ### raw_list
 

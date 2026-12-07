@@ -20,7 +20,7 @@ To see these on real content first, run `agent-wiki init demo --demo` and follow
 
 | Tool | Description |
 |------|-------------|
-| `raw_ingest` | Unified raw ingestion tool. Select `mode`: `add` (content/local file/directory), `fetch` (download from URL; private addresses, size and time are limited, see [Configuration](configuration.md#security)), `import_confluence`, or `import_jira`. Preserves immutable raw semantics with `.meta.yaml` sidecars. |
+| `raw_ingest` | Unified raw ingestion tool. Select `mode`: `add` (content/local file/directory), `fetch` (download from URL; private addresses, size and time are limited, see [Configuration](configuration.md#security)), `import_confluence`, `import_jira`, or `refresh` (fetch those again, see [Source drift](#source-drift)). Preserves immutable raw semantics with `.meta.yaml` sidecars. |
 | `raw_list` | List all raw documents with metadata (path, source URL, hash, size) |
 | `raw_coverage` | Report which raw files have not yet been referenced by any wiki page. Answers "what should I compile next?" Returns coverage ratio + an uncovered list (sortable by `newest`/`oldest`/`largest`, filterable by tag). Matches frontmatter `sources` and inline `raw/...` body references; excludes `raw/parsed/` artifacts. |
 | `raw_read` | Read a raw document — text/SVG return content; PDF/DOCX/XLSX/PPTX extracted automatically; images returned inline (<10MB); other binary return metadata only. Supports pagination to bypass the 10K char default truncation: `pages` for PDF/PPTX ranges, `sheet` for a specific XLSX sheet, `offset`+`limit` for line-based reading of DOCX and text files. Paginated responses include metadata (`total_pages`, `sheet_names`, `total_lines`, etc.) for follow-up reads. |
@@ -422,6 +422,26 @@ The page's frontmatter is **not** rewritten. Drift is a relationship between a p
 **Search downgrade.** When one of the top 3 results of `wiki_search` / `wiki_search_read` is in the index, a `strong` envelope becomes `weak` with the rationale "cited raw source has changed since this page was written", naming the page and the source. Search reads the index only (one `stat` per query).
 
 **Clearing it.** Check the page against the current source and write it again. The next `lint` or `rebuild` drops it from the index.
+
+**Upstream changes.** A file fetched from a URL, a Confluence page or a Jira issue changes where it came from, not in `raw/`. `raw_ingest` with `mode: "refresh"` (CLI: `agent-wiki raw-refresh [paths...]`) fetches each again, all of them or those in `paths`, and compares with the latest version of the file:
+
+- what changed is added as the next version (`pricing_v2.html`, `confluence/ENG/release-checklist_v2.html`, `jira/SHOP-7/SHOP-7_v2.md`), so the pages written from the earlier one are `superseded` and land on the worklist;
+- what did not change adds nothing. An HTML page whose text is the same, scripts and markup aside, is unchanged; so is a Jira issue whose fields are the same, when someone last looked at it aside;
+- a Confluence page renamed or moved to another space upstream goes on in its own chain, found by its page id, not in a file named after its new title. A different page whose title takes a name already in use is written as `<title>-<page id>.html`;
+- a Jira issue is fetched once for its Markdown and JSON files: asking for one reports the other's new version too, with the pages written from it. It is fetched with the options its latest Markdown was written with.
+
+```json
+{
+  "ok": true,
+  "checked": 3,
+  "updated": [{ "path": "raw/pricing_v2.html", "supersedes": "raw/pricing.html" }],
+  "unchanged": 2,
+  "affected_pages": ["pricing.md"],
+  "next": "1 page(s) were written from a version that changed upstream. Check them against the new version and rewrite; wiki_admin action:worklist lists everything that is due."
+}
+```
+
+A file that could not be fetched is listed under `failed` with the reason, and the others are still fetched. Confluence and Jira are fetched with the token variable and the options of the first import, recorded in the sidecar (`importOptions`, the name of the variable, never the token). Linked issues are refreshed as files of their own, not followed; attachments are kept as first downloaded. Importing a page or issue again with `import_confluence` or `import_jira` works the same way: an edited page becomes a new version (`new_versions` in the result), an unchanged one is left as it is.
 
 **Pages written before sealing existed** have no `sources_sha`. Their baseline is unknown, so they are never downgraded; they are counted as "not sealed yet" and sealed on their next write. There is no batch re-seal: sealing every old page at once would assert that each one still matches its sources, which nobody has checked.
 

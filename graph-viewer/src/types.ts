@@ -1,3 +1,5 @@
+import type { Trust } from "./trust.js";
+
 export interface ParsedPage {
   /** Relative path from wiki root, e.g. "concept-gil.md" or "topic/foo.md" */
   path: string;
@@ -13,6 +15,16 @@ export interface ParsedPage {
   topic: string;
   /** Raw link targets as written in the markdown (slug part only, before "|") */
   links: string[];
+  /** `status` as written: "deprecated", "draft", ...; absent means stable. */
+  status?: string;
+  /** `superseded_by` of a deprecated page. */
+  supersededBy?: string;
+  /** `stale_after` as written. */
+  staleAfter?: string;
+  /** The person who last verified the page since its last change ("human:kim"). */
+  reviewedBy?: string;
+  /** A synthesis draws its own conclusions; it need cite no source. */
+  synthesis?: boolean;
 }
 
 export interface GraphNode {
@@ -31,6 +43,8 @@ export interface GraphNode {
   orphan: boolean;
   /** True when this node represents a link target that has no .md file. */
   broken: boolean;
+  /** How far the page can be trusted, and why (trust.ts); absent on broken targets. */
+  trust?: Trust;
 }
 
 export interface GraphEdge {

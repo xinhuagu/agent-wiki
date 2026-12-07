@@ -1,6 +1,6 @@
 {
   "name": "agent-wiki",
-  "description": "Agent-driven knowledge base with immutable raw sources, mutable wiki pages, BM25 search, code analysis, and self-checking lint. Use when managing knowledge bases, importing documents, writing wiki pages, or parsing source code.",
+  "description": "The LLM wiki that checks itself: a Markdown wiki compiled from raw sources, with each page checked against its sources, changed sources and contradictions flagged, and search that says how far to trust an answer. Use when managing knowledge bases, importing documents, writing wiki pages, or parsing source code.",
   "author": {
     "name": "Xinhua Chen"
   }

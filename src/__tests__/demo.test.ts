@@ -188,7 +188,10 @@ describe("README", () => {
 
   it("opens with the demo: init, an answer, a page its source contradicts, the loop, then the disputed and the missing search", () => {
     const readme = readFileSync(join(import.meta.dirname, "..", "..", "README.md"), "utf-8");
-    expect(readme.indexOf("agent-wiki init kestrel --demo")).toBeLessThan(readme.indexOf("## What is different"));
+    const demoAt = readme.indexOf("agent-wiki init kestrel --demo");
+    expect(demoAt).toBeGreaterThan(-1);
+    // Only the pitch comes before it; setup and reference come after.
+    expect(demoAt).toBeLessThan(readme.indexOf("## Connect your agent"));
     expect(examples().map((e) => e.command)).toEqual([
       `agent-wiki search "${DEMO_QUERIES.changing}" -n 2`,
       `agent-wiki search "${DEMO_QUERIES.wrong}" -n 2`,

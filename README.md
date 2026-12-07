@@ -1,14 +1,28 @@
 # agent-wiki
 
-**Search that tells agents not just what it found, but whether it's safe to rely on.**
-
-A Git-native knowledge base for agents that shows what changed, what you can trust, and what needs review.
+**The LLM wiki that checks itself.** Your agent writes the pages. agent-wiki checks each page against the sources it cites, and when an answer is not safe to rely on, search tells the agent why.
 
 [![npm](https://img.shields.io/npm/v/@agent-wiki/mcp?label=%40agent-wiki%2Fmcp)](https://www.npmjs.com/package/@agent-wiki/mcp)
 [![CI](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml)
-[![Node](https://img.shields.io/badge/node-%3E%3D22.13-brightgreen)](https://nodejs.org)
 [![MCP](https://img.shields.io/badge/protocol-MCP-blue)](https://modelcontextprotocol.io)
-[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+
+An MCP server and CLI for Andrej Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) pattern. Your agent reads the sources and keeps a wiki of plain Markdown pages, in Git. agent-wiki has no LLM of its own and needs no API key. It keeps track of what each page rests on. It works with Claude Code, Cursor, VS Code, Codex, Windsurf and any other MCP client, and from the shell.
+
+<p align="center">
+  <img src="docs/graph-1.gif" alt="agent-wiki 3D graph viewer: a force-directed graph of Markdown pages and their wikilinks, colored by topic" width="800" />
+  <br/><sub>A wiki as a live 3D graph, colored by topic: <code>agent-wiki web</code>. It can also color pages by how far they can be trusted.</sub>
+</p>
+
+## Why
+
+A wiki that an agent writes goes wrong quietly:
+
+- **A page says something its source does not.** The page says snapshots are kept for 14 days; the runbook it was written from says 30.
+- **A source changes.** A new schedule moves the job to 00:30, but the page still says 01:00.
+- **Two pages disagree.** One says the upload limit came in 2019, the other says 2021.
+
+A plain wiki or a RAG index answers from the page all the same. agent-wiki notices all three, deterministically. Search marks the answer `weak` and says why, and `agent-wiki worklist` lists what to fix, most urgent first. The demo below shows each case.
 
 ## Try it in two minutes
 
@@ -130,41 +144,75 @@ No matches.
 No pages found for "dark mode". Use wiki_write to create "note-dark-mode.md".
 ```
 
-## What is different
-
-Your agent reads the sources and writes the pages; agent-wiki has no LLM of its own and keeps track of what the pages rest on. Every page is read against the source files it cites: a figure, date or version the page states otherwise than its source puts it on the worklist, and one that no source contains is listed for review. Every page is also sealed against those files, so a changed or newer source puts it back on the worklist, and a person's review counts only until the page is rewritten. When two pages disagree, search says so instead of answering with confidence, until someone records which one is right.
-
-Works with Claude Code, Cursor, Windsurf, and any MCP client, or from the shell as above. Also installable as a native skill for Claude Code.
-
-agent-wiki is adding support for the **[Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format)**, the open specification for packaging knowledge as Markdown bundles that agents can read. The goal is to read and write OKF v0.3 bundles, and to carry what agent-wiki has beyond the spec (sealed source hashes, source drift, contradictions) as OKF extension keys. Reading OKF pages, importing bundles and exporting a workspace as a bundle work today. See the [compatibility plan](docs/okf-compat-plan.md).
-
 ## Connect your agent
 
-### Option A: MCP Server (Cursor, Windsurf, Claude Desktop, any MCP client)
+Create a knowledge base, then point your MCP client at it.
 
-Add to your MCP client config:
+```bash
+npm install -g @agent-wiki/mcp
+agent-wiki init ~/knowledge
+```
+
+**Claude Code:**
+
+```bash
+claude mcp add agent-wiki -- npx -y @agent-wiki/mcp serve --wiki-path ~/knowledge
+```
+
+Or install it as a skill as well: `agent-wiki install claude-code`.
+
+<details>
+<summary><b>Claude Desktop, Cursor, Windsurf</b> and other clients that read <code>mcpServers</code></summary>
+
+Add this to `claude_desktop_config.json`, `~/.cursor/mcp.json` or `~/.codeium/windsurf/mcp_config.json`:
 
 ```json
 {
   "mcpServers": {
     "agent-wiki": {
       "command": "npx",
-      "args": ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", "/path/to/knowledge"]
+      "args": ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
     }
   }
 }
 ```
 
-### Option B: Native Skill (Claude Code)
+</details>
 
-```bash
-npm install -g @agent-wiki/mcp
+<details>
+<summary><b>VS Code</b></summary>
 
-# Install as Claude Code plugin
-agent-wiki install claude-code
+Add this to `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "agent-wiki": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
+    }
+  }
+}
 ```
 
-### Option C: CLI only
+</details>
+
+<details>
+<summary><b>Codex</b></summary>
+
+Add this to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.agent-wiki]
+command = "npx"
+args = ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
+```
+
+</details>
+
+<details>
+<summary><b>The shell</b>, for an agent that runs commands, or for you</summary>
 
 ```bash
 agent-wiki search "upload size limit"   # search, and how far to trust the answer
@@ -175,186 +223,145 @@ agent-wiki status                       # the workspace on one screen
 agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSON arguments
 ```
 
-### Option D: 3D Graph Viewer
+</details>
 
-See your wiki as a realtime 3D knowledge graph: pages as nodes, `[[wikilinks]]` as edges, edits pushed live via SSE. Each page is colored by how far it can be trusted — red where another page or a cited source says otherwise, amber where it needs a check, blue where it rests on its sources — from the same indexes the worklist reads. Included in the main package, no separate install needed.
+Start with the [five tools an agent needs most](docs/tools.md#the-five-tools-you-need). With `tools: core` in `.agent-wiki.yaml`, the server lists only those and a few more, so the agent has fewer to choose from.
 
-<p align="center">
-  <img src="docs/graph-1.gif" alt="agent-wiki realtime 3D knowledge graph viewer — live-updating force-directed graph of Markdown pages and [[wikilinks]]" width="900" />
-</p>
+## How it works
+
+```mermaid
+flowchart LR
+  S["Sources<br/>files, URLs, PDFs,<br/>Confluence, Jira"] -->|raw-add| R["raw/<br/>write-once, hashed"]
+  R -->|reads| A(("Your agent"))
+  A -->|"writes pages,<br/>cites sources"| W["wiki/<br/>Markdown in Git"]
+  R --> C{"agent-wiki<br/>checks"}
+  W --> C
+  C -->|"strong or weak,<br/>and why"| Q["search"]
+  C -->|"what to fix"| L["worklist"]
+  Q --> A
+  L --> A
+```
+
+1. **Sources go into `raw/` and are never changed.** Each file is hashed. A newer copy becomes the file's next version. PDF, Word, Excel and PowerPoint files are read page by page, sheet by sheet and slide by slide. Confluence pages, Jira issues and URLs can be fetched again with `raw-refresh`.
+2. **Your agent writes the pages** and lists the sources each one comes from. agent-wiki seals the page against those files.
+3. **agent-wiki checks the pages**, with rules and no LLM:
+   - a figure, date or version that a page states otherwise than its source, or a statement the source denies;
+   - a figure, date or version that none of the page's sources contains;
+   - two pages that state the same thing differently;
+   - a source that changed, or got a newer version, after the page was written;
+   - a person's review made before the page last changed.
+4. **Search says how far to trust each answer.** It is `strong` or `weak`, with the reason. `worklist` lists what to fix, most urgent first. Within each kind of item, a page that other pages rest on comes first.
+
+## How it compares
+
+| | RAG over your documents | An LLM wiki kept by prompts or a skill | agent-wiki |
+|---|---|---|---|
+| What the agent reads | Chunks retrieved for each question | Pages the agent wrote | Pages the agent wrote, each citing its sources |
+| A page states a value its source does not | No pages to check | Found if a review pass catches it | Flagged: figures, dates, versions, denials |
+| A source changed after the page was written | Found once you re-index | Found if a review pass re-reads the source | Search marks the page weak; it goes on the worklist |
+| Two documents disagree | Both may be retrieved; nothing says so | Found if a review pass catches it | Search says "Disputed" until someone records which is right |
+| How sure the answer is | A similarity score | Not said | `strong` or `weak`, with the reason |
+| What it needs | An embedding model and a vector store | Your agent | Your agent, and Node.js 22 |
+
+The checks are rules, not judgement. They miss a claim made in other words, and they leave whatever is not a figure, date, version or denial to the agent and to people. See [Status and limits](#status-and-limits).
+
+## What's in the box
+
+- **Trust signals.** Source check, source drift, contradictions and recorded disputes. Reviews follow the OKF trust tiers, `unverified`, `machine-confirmed` and `human-reviewed`, and a review lapses when the page changes. Search results carry a confidence. ([Evidence-first surface](docs/tools.md#evidence-first-surface))
+- **Sources.** Write-once `raw/` with SHA-256 hashes and versions. Text is extracted from PDF, DOCX, XLSX and PPTX. URL fetch is held to limits and refuses private addresses by default. Confluence and Jira import works with Cloud, Server and Data Center.
+- **Search.** BM25 with field weights, synonyms, fuzzy matching and CJK tokenization. Optional hybrid search adds a local embedding model, with no external API ([setup](docs/tools.md#hybrid-bm25vector-search)). Pages that are retired, stale or drifted rank lower, and search says why.
+- **Upkeep.** The worklist, lint, an index in every folder, automatic `[[wikilinks]]` between pages, a link graph, and a report of the raw files that no page cites yet.
+- **Open formats.** Plain Markdown that you can diff, blame and revert. Import and export of [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) v0.3 bundles, with agent-wiki's extra keys as `x-agent-wiki-*` ([compatibility plan](docs/okf-compat-plan.md)).
+- **Code, optionally.** Language plugins compile source code into pages that cite it, and into a graph for impact queries. They are off unless a workspace turns them on. This version ships COBOL and JCL, [measured on IBM's Z Open Editor sample](docs/code-accuracy.md). See the [case study](docs/case-studies/cobol-batch.md), or [write a plugin](docs/code-analysis-plugins.md).
+
+## See your wiki in 3D
+
+`agent-wiki web` serves your wiki as a live 3D graph. Pages are nodes and `[[wikilinks]]` are edges, and edits arrive as you make them. Pages can be colored by topic, or by how far they can be trusted: red where a source or another page says otherwise, amber where a check is due, blue where the page rests on its sources. The picture at the top is this viewer.
 
 ```bash
-npm install -g @agent-wiki/mcp
 agent-wiki web --wiki-path ./wiki --open
 ```
 
-Heavy browser libs (3d-force-graph, three.js) load from a CDN at runtime. See
-[graph-viewer/README.md](graph-viewer/README.md) for the full feature list and
-interaction guide.
+The 3D libraries load from a CDN in the browser. See the [viewer's README](graph-viewer/README.md).
 
-That's it. Your agent now has a persistent, structured knowledge base. The [five tools it needs most](docs/tools.md#the-five-tools-you-need) are a good place to start.
+## Use cases
 
-## Why Not RAG?
+- **Runbooks and operations docs** that an agent writes from tickets, incident notes and configs, as in the demo.
+- **Team knowledge from Confluence and Jira** that keeps up with the originals: `raw-refresh` fetches them again, and the pages written from an older version come due.
+- **Research notes** from papers and reports, where a figure must match the PDF it came from.
+- **Legacy code.** Pages and impact queries for COBOL batch jobs and their JCL, compiled without an LLM.
 
-Instead of retrieving raw fragments every query, your agent compiles, refines, and interlinks knowledge — like a team wiki that writes itself.
+## FAQ
 
-| | RAG | agent-wiki |
-|---|---|---|
-| **Approach** | Retrieve fragments at query time | Build and maintain compiled knowledge |
-| **Memory** | Stateless — forgets after each query | Persistent — knowledge accumulates |
-| **Quality** | Raw chunks, often noisy | Curated, structured, interlinked |
-| **Cost** | Embedding + retrieval every query | One-time compilation, free reads |
-| **Contradictions** | Invisible — buried in source docs | Flagged automatically by lint |
-| **Source tracking** | Lost after retrieval | Full provenance chain (raw -> wiki) |
+<details>
+<summary><b>Does it need an API key or a model?</b></summary>
 
-## Features
+No. Your agent is the model. agent-wiki checks pages with rules. Hybrid search is optional: it downloads a small embedding model once and runs it locally.
 
-| Feature | Description |
-|---------|-------------|
-| **Batch Mode** | Generic `batch` tool + semantic pipelines — collapse multi-step workflows into single requests |
-| **Knowledge Pipelines** | Unified `knowledge_ingest` modes — end-to-end ingest/digest/write-back loop without expanding the public tool surface |
-| **Structured Extraction** | PDF (per-page), DOCX, XLSX (per-sheet), PPTX (per-slide) — segments with source provenance |
-| **Immutable Sources** | SHA-256 verified `raw/` layer — write-once, tamper-proof, full provenance |
-| **Knowledge Compilation** | Agent builds structured wiki pages from raw sources — not retrieve-and-forget |
-| **BM25 Search** | Field-weighted scoring, synonym expansion, fuzzy matching, CJK tokenization — zero LLM |
-| **Hybrid Search** | Optional BM25+vector re-ranking via `@huggingface/transformers` (installed separately) — no external API |
-| **Auto-Classification** | Zero-LLM heuristic assigns entity types and tags across 10 categories |
-| **Multi-Level Indexes** | Auto-generated `index.md` at every directory level — nested topic hierarchies with sub-topic navigation |
-| **Self-Checking Lint** | Catches contradictions, broken links, orphan pages, stale content |
-| **Worklist** | `agent-wiki worklist` lists what is due, most urgent first: pages whose source changed or says otherwise, contradictions, lapsed reviews, unread raw files. |
-| **Currency-aware ranking** | Retired, stale and drifted pages rank lower for stated reasons; equal matches put the newer content first. Not an age decay. |
-| **Coverage Report** | `raw_coverage` tells the agent which raw sources have not yet been compiled into any wiki page — drives active knowledge completion |
-| **Atlassian Import** | One-command Confluence pages and Jira issues with full hierarchy. Supports both Atlassian Cloud (`*.atlassian.net`) and self-hosted Server / Data Center, with auto-routed API endpoints and Bearer / Basic auth handling. |
-| **File Versioning** | Auto-version same-name files, query latest, list all versions |
-| **Refresh from upstream** | `agent-wiki raw-refresh` fetches URL, Confluence and Jira sources again. What changed becomes the next version of the file, and the pages written from the earlier one are due for a rewrite; what did not change adds nothing. |
-| **Optional language plugins** | Off unless the workspace turns them on. Deterministic parsers that compile source code into pages with provenance, and a graph for impact queries. This version ships COBOL and JCL. See [Optional language plugins](#optional-language-plugins). |
-| **Skill Install** | One-command install as native skill for Claude Code and compatible clients |
-| **Git-Native** | Plain Markdown — diffable, blameable, revertable |
-| **Package profile** | A portable workspace contract: `agent-wiki.yaml` manifest, immutable `raw/`, mutable `wiki/`, schemas, rebuildable indexes, evidence artifacts, and conformance checks (`format-check`). |
-| **OKF v0.3 (in progress)** | Reads upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) pages in place and imports and exports whole bundles (`agent-wiki import`, `agent-wiki export`), and records OKF trust: who generated a page and who reviewed it (`agent-wiki verify`). See the [compatibility plan](docs/okf-compat-plan.md). |
-| **3D Graph Viewer** | Built-in — realtime 3D graph of pages and `[[wikilinks]]`, colored by trust (contradictions, source drift, source check, reviews), edits push live over SSE. Run `agent-wiki web`. |
+</details>
 
-## Architecture
+<details>
+<summary><b>Where is my data?</b></summary>
 
-Three immutability layers, inspired by how compilers work:
+In `raw/` and `wiki/` under the path you gave, as plain files. Commit them to Git: every change is then a diff that you can review and revert.
 
-| Layer | Mutability | Role |
-|-------|-----------|------|
-| **raw/** | Immutable | Source documents — write-once, SHA-256 verified |
-| **wiki/** | Mutable | Compiled knowledge — structured pages that improve over time |
-| **schemas/** | Reference | Entity templates — consistent structure across knowledge types |
+</details>
 
-<p align="center">
-  <img src="architecture.svg" alt="agent-wiki architecture" width="700" />
-</p>
+<details>
+<summary><b>How can it check a page without an LLM?</b></summary>
 
-### The agent-wiki package profile
+It reads the statements in a page that carry a figure, a date or a version, or that deny something. Then it looks for the same statement in the sources the page cites, and in the other pages. "Kept for 14 days" against "kept for 30 days" is a mismatch. "1.5 s" against "1500 ms" is not. The rules are in [Source check](docs/source-check.md) and [Contradictions](docs/tools.md#contradictions).
 
-The same layers are formalized as the agent-wiki package profile: a portable knowledge package that another agent or tool can inspect without a hosted service.
+</details>
 
-```text
-agent-wiki-package/
-  agent-wiki.yaml   # portable package manifest
-  raw/              # immutable source evidence
-  wiki/             # mutable compiled knowledge
-  schemas/          # page/entity contracts
-  indexes/          # rebuildable search/graph artifacts
-  evidence/         # provenance, confidence, coverage, page classes
-  logs/             # optional operational telemetry
-```
+<details>
+<summary><b>Does it replace RAG?</b></summary>
 
-Important distinction: `.agent-wiki.yaml` remains runtime/operator config; `agent-wiki.yaml` is the portable package manifest. Profile v0.1 has an executable path: `schemas/agent-wiki-okf.schema.json`, `wiki_admin action: "format-check"`, and optional persisted package reports at `evidence/okf-report.json` via `wiki_admin action: "rebuild"` with `okf_report: true`.
+It answers from pages your agent compiled, not from chunks. You can keep a RAG index next to it. What agent-wiki adds is knowing which pages still hold.
 
-**About the name.** Earlier versions of this README called the profile "OKF v0.1", and the file names above still carry `okf`. It is agent-wiki's own format. It is not the Open Knowledge Format specification that Google Cloud published in June 2026, which describes a bundle of Markdown concepts rather than a whole workspace. The two are meant to fit together: a package's `wiki/` layer exported as an OKF v0.3 bundle, with the evidence layer as `x-agent-wiki-*` extension keys. See the [OKF v0.3 Compatibility Plan](docs/okf-compat-plan.md).
+</details>
 
-See [the format thesis](docs/open-knowledge-format.md) and the [earlier adoption plan](docs/okf-adoption-plan.md) for the background.
+<details>
+<summary><b>Can people review pages?</b></summary>
 
-## Design Principles
+Yes: `agent-wiki verify <page> --by human:<id>`. A page someone reviewed counts as `human-reviewed` until its content changes. The review is a signal, not access control: anyone who can call the tool can record one ([known limit](docs/tools.md#reading-okf-v03-pages)).
 
-1. **Raw is immutable** — Source documents are write-once, SHA-256 verified. Ground truth never changes.
-2. **Wiki is mutable** — Compiled knowledge improves with every interaction.
-3. **No LLM dependency** — Zero API keys, zero cost per operation. Your agent IS the intelligence.
-4. **Self-checking** — Lint catches structural issues and flags potential contradictions.
-5. **Knowledge compounds** — Every write enriches the whole wiki. Synthesis creates higher-order understanding.
-6. **Provenance matters** — Every wiki claim traces back to raw sources.
-7. **Git-native** — Plain Markdown. Every change is diffable, blameable, and revertable.
+</details>
 
-## Integration
+## Status and limits
 
-| Method | Best For | Setup |
-|--------|----------|-------|
-| **MCP Server** | Cursor, Windsurf, Claude Desktop, any MCP client | Add to `.mcp.json` |
-| **Native Skill** | Claude Code (native plugin) | `agent-wiki install claude-code` |
-| **CLI** | Any agent with shell access | `agent-wiki call <tool> '{json}'` |
-| **3D Graph Viewer** | Visual exploration of the whole wiki | `agent-wiki web -w ./wiki` |
+agent-wiki is before 1.0: tool arguments and outputs can still change between minor versions.
 
-## Optional language plugins
-
-The core does not read source code. A language plugin adds that: a deterministic parser, no LLM, that compiles source files into wiki pages that cite them, and a graph that answers "what does a change here reach?". When a source changes, the pages compiled from it show as drifted, as any other page does.
-
-Plugins are off unless a workspace turns them on, and the default commands do not load them:
-
-```yaml
-# .agent-wiki.yaml
-plugins: [cobol, jcl]
-```
-
-| Plugin | Reads | Read more |
-|--------|-------|-----------|
-| `cobol` | `.cbl`, `.cob`, `.cpy`: programs, copybooks, `CALL`, `COPY ... REPLACING`, `EXEC SQL`, `EXEC CICS`, field lineage | [Case study: a COBOL batch job](docs/case-studies/cobol-batch.md) |
-| `jcl` | `.jcl`, `.proc`, `.prc`: jobs, steps, PROCs, datasets, linked to the programs the steps run | [Case study](docs/case-studies/cobol-batch.md), [PRD Phase 2](docs/legacy-code-knowledge-compiler-prd.md) |
-
-Writing a plugin for another language: [Code analysis plugins](docs/code-analysis-plugins.md).
-
-## Hybrid Search Setup
-
-Upgrade from keyword-only to semantic search in three steps:
-
-**1.** Install an embedding package where agent-wiki is installed (it is not bundled: it is several hundred MB):
-
-```bash
-npm install @huggingface/transformers        # or with -g, if agent-wiki is installed globally
-```
-
-With npx, name both packages: `"args": ["-y", "-p", "@agent-wiki/mcp", "-p", "@huggingface/transformers", "agent-wiki", "serve", "--wiki-path", "/path/to/knowledge"]`.
-
-**2.** Add to `.agent-wiki.yaml`:
-
-```yaml
-search:
-  hybrid: true
-```
-
-**3.** Run `wiki_admin` once to rebuild and embed all pages:
-
-```bash
-agent-wiki call wiki_admin '{"action":"rebuild"}'
-```
-
-The first run downloads the `Xenova/all-MiniLM-L6-v2` model (~90 MB) from HuggingFace Hub and caches it locally. After that, every `wiki_write` automatically keeps the vector index up to date.
-
-Hybrid mode blends BM25 + cosine similarity scores. If embedding fails for any reason, search falls back to pure BM25 — queries never fail — and the server says why once on stderr. `wiki_config` shows whether an embedding package was found.
-
-Upgrading: earlier versions installed `@xenova/transformers` with agent-wiki. This one does not, so install `@huggingface/transformers` (step 1); vectors already stored stay valid.
-
-See [Search configuration](docs/tools.md#hybrid-bm25vector-search) for weight tuning.
+- **The checks find what rules can find.** They compare figures, dates, versions and denials. A claim made in other words is not compared. The source check and the contradiction detector are measured on labelled sets ([source check](docs/source-check.md#measured)). But a set written alongside the rules says little about pages written by others.
+- **A review is a signal, not a lock.** agent-wiki does not check who recorded it.
+- **OKF v0.3 support is in progress.** Reading pages, and importing and exporting bundles, work today.
+- **Code plugins cover COBOL and JCL only.**
 
 ## Documentation
 
-- [MCP Tools (15 public tools) & Entity Types](docs/tools.md)
-- [Configuration, CLI & Security](docs/configuration.md)
-- [Case study: a COBOL batch job — the optional language plugins](docs/case-studies/cobol-batch.md)
-- [Code analysis plugins — writing a language plugin](docs/code-analysis-plugins.md)
-- [How well the code tools read real COBOL and JCL — precision and recall on IBM's Z Open Editor sample](docs/code-accuracy.md)
-- [Request Optimization — Batch Digest, Pagination, Context Limits](docs/request-optimization.md)
-- [Open Knowledge Format — Git-native knowledge packages for agents](docs/open-knowledge-format.md)
-- [Package profile adoption plan (earlier, written as "OKF") — feasibility, current-state audit, and implementation plan](docs/okf-adoption-plan.md)
-- [OKF v0.3 Compatibility Plan — reading and writing upstream Open Knowledge Format bundles](docs/okf-compat-plan.md)
-- [agent-wiki extension keys for OKF v0.3 — source drift, contradictions and the other `x-agent-wiki-*` keys](docs/okf-extensions.md)
+- [MCP tools, entity types and the evidence surface](docs/tools.md)
+- [Configuration, CLI and security](docs/configuration.md)
+- [Source check: rules, measurements, limits](docs/source-check.md)
+- [Code analysis plugins](docs/code-analysis-plugins.md) and the [COBOL case study](docs/case-studies/cobol-batch.md)
+- [How well the code tools read real COBOL and JCL](docs/code-accuracy.md)
+- [Request optimization: batching, pagination, context limits](docs/request-optimization.md)
+- [OKF v0.3 compatibility](docs/okf-compat-plan.md) and [extension keys](docs/okf-extensions.md)
+- [The agent-wiki package profile](docs/open-knowledge-format.md)
+
+## Contributing
+
+Issues and pull requests are welcome. To build and test:
+
+```bash
+npm ci
+npm test
+```
+
+The most useful report is a finding that is wrong on a real wiki: a false mismatch, or a contradiction that was missed. Each one becomes a case in a labelled set in `src/__tests__/fixtures/`, and then the rule is improved.
 
 ## Acknowledgment
 
-Inspired by Andrej Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) concept — the idea that AI agents should compile and maintain knowledge, not just retrieve raw fragments. This project is an independent, full implementation of that vision.
+The idea comes from Andrej Karpathy's [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f): agents should compile knowledge and keep it up to date, not only retrieve fragments of it. agent-wiki is an independent implementation, and adds checks of each page against its sources.
 
 ## License
 

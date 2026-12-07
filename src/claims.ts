@@ -23,7 +23,7 @@ import {
   SUBJECT_POSSESSIVES,
   SUBJECT_PRONOUNS,
 } from "./claim-text.js";
-import { withoutCodeBlocks } from "./okf-compat.js";
+import { CODE_SPAN_RE, withoutCodeBlocks } from "./okf-compat.js";
 
 // ── What a page is about ─────────────────────────────────────────
 
@@ -101,7 +101,6 @@ export function nameBefore(sentence: string, end: number): string | null {
 
 // ── Text the rules read ──────────────────────────────────────────
 
-const INLINE_CODE = /`[^`\n]*`/g;
 const blank = (m: string) => m.replace(/[^\n]/g, " ");
 
 /** The page body with code blanked out (offsets kept): a statement in a code block is
@@ -109,7 +108,28 @@ const blank = (m: string) => m.replace(/[^\n]/g, " ");
  *  character at least as long, or at the end of the page) or indented four spaces or a tab
  *  after a blank line outside a list. */
 export function proseOf(content: string): string {
-  return withoutCodeBlocks(content).replace(INLINE_CODE, blank);
+  return withoutCodeBlocks(content).replace(CODE_SPAN_RE, blank);
+}
+
+/** A line that is a block of its own, which a sentence does not run into or out of: a
+ *  heading, a setext underline or thematic break, a table row (any line with a pipe), a
+ *  blockquote. A list item is one too, but its wrapped lines carry on the item. */
+const OWN_BLOCK = /^ {0,3}(?:#{1,6}(?:\s|$)|=+\s*$|(?:[-*_][ \t]*){3,}$|-+\s*$|>)|\|/;
+const LIST_ITEM = /^ {0,3}(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
+
+/** The text with the line breaks inside a paragraph read as spaces, as Markdown does, so a
+ *  sentence wrapped over lines is read whole (offsets kept). A blank line ends a paragraph;
+ *  a heading, a table row, a quote or a rule keeps its breaks, and a list item starts anew. */
+function joinWrappedLines(text: string): string {
+  const lines = text.split("\n");
+  let out = lines[0]!;
+  for (let i = 1; i < lines.length; i++) {
+    const here = lines[i - 1]!;
+    const next = lines[i]!;
+    const wrapped = here.trim() !== "" && next.trim() !== "" && !OWN_BLOCK.test(here) && !OWN_BLOCK.test(next) && !LIST_ITEM.test(next);
+    out += (wrapped ? " " : "\n") + next;
+  }
+  return out;
 }
 
 /**
@@ -119,9 +139,9 @@ export function proseOf(content: string): string {
  * one statement and its denial, and the timeouts of `alpha` and `beta` one number.
  */
 export function claimProseOf(content: string): string {
-  const fenced = withoutCodeBlocks(content);
-  const prose = fenced.replace(INLINE_CODE, blank);
-  const spans = [...fenced.matchAll(INLINE_CODE)];
+  const fenced = joinWrappedLines(withoutCodeBlocks(content));
+  const prose = fenced.replace(CODE_SPAN_RE, blank);
+  const spans = [...fenced.matchAll(CODE_SPAN_RE)];
   if (spans.length === 0) return prose;
   const chars = prose.split("");
   for (const m of spans) {

@@ -243,11 +243,13 @@ program
 // Lint
 program
   .command("lint")
-  .description("Run health checks (contradictions, orphans, broken links, integrity)")
+  .description("Run health checks (contradictions, pages against their sources, orphans, broken links, integrity)")
   .option("-w, --wiki-path <path>", "Path to config root", ".")
   .option("--workspace <path>", "Workspace directory override")
-  .action((opts: { wikiPath: string; workspace?: string }) => {
+  .action(async (opts: { wikiPath: string; workspace?: string }) => {
     const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    // The source check reads documents from the text kept for them; keep what is missing.
+    if (wiki.config.lint.checkSources) await wiki.prepareSourceTexts(wiki.buildPageCache().values());
     const report = wiki.lint();
     if (program.opts().json) {
       console.log(JSON.stringify(report, null, 2));

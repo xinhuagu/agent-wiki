@@ -13,6 +13,7 @@
 
 import {
   claimTokens,
+  dateClaimSubject,
   mentionsName,
   resolveReferent,
   sentenceEnd,
@@ -166,11 +167,16 @@ export interface Sentence {
 export function pageSentences(text: string): Sentence[] {
   const out: Sentence[] = [];
   let i = 0;
+  // The start of the line `i` is on, kept up as `i` moves: looking back for it at each
+  // sentence would read a long line once per sentence on it.
+  let lineStart = 0;
+  let scanned = 0;
   while (i < text.length) {
     while (i < text.length && /\s/.test(text[i]!)) i++;
     if (i >= text.length) break;
     const end = sentenceEnd(text, i);
-    let k = text.lastIndexOf("\n", i - 1) + 1;
+    for (; scanned < i; scanned++) if (text[scanned] === "\n") lineStart = scanned + 1;
+    let k = lineStart;
     while (text[k] === " " || text[k] === "\t") k++;
     if (text[k] !== "#" && text[k] !== "|") {
       const sentence = text.slice(i, end);
@@ -205,15 +211,22 @@ export interface Scope {
 /** Words a heading that states a condition starts with: "On Linux", "For admins". */
 const CONDITION_HEADING = new Set(["on", "in", "for", "with", "without", "under", "using", "via", "when", "if", "unless", "during", "within", "inside", "outside"]);
 
-/** The scope of the point `idx`: the headings that are open there, each closing at the next
- *  heading of its level or higher. */
-export function scopeAt(headings: readonly Heading[], idx: number): Scope {
+/** The headings open at the point `idx`, outermost first: each closes at the next heading
+ *  of its level or higher. */
+export function openHeadings(headings: readonly Heading[], idx: number): Heading[] {
   const open: Heading[] = [];
   for (const h of headings) {
     if (h.at > idx) break;
     while (open.length > 0 && open[open.length - 1]!.level >= h.level) open.pop();
     open.push(h);
   }
+  return open;
+}
+
+/** The scope of the point `idx`: the headings that are open there, each closing at the next
+ *  heading of its level or higher. */
+export function scopeAt(headings: readonly Heading[], idx: number): Scope {
+  const open = openHeadings(headings, idx);
   return {
     heading: open[open.length - 1]?.tokens ?? [],
     conditions: open.filter((h) => CONDITION_HEADING.has(h.tokens[0] ?? "")).map((h) => h.tokens.join(" ")).join(" / "),
@@ -393,6 +406,13 @@ export interface NumberClaim {
   value: number;
   /** Half the last written digit, in the base unit: "91%" is anything from 90.5 to 91.5. */
   half: number;
+  /** The number and its unit as written: "30 s", "$5k". */
+  written: string;
+  /** The dimension of the unit: "time", "percent", a currency. */
+  dim: string;
+  /** Where the number and its unit start and end in the text. */
+  at: number;
+  end: number;
   excerpt: string;
   /** The sentence in claim tokens, for whether it names a page. */
   sentence: string;
@@ -466,6 +486,10 @@ export function numberClaims(text: string, table: UnitTable): NumberClaim[] {
       label: keyTokens.map((t) => (t === "N" ? "?" : t)).join(" ").slice(0, 160),
       value: h.value,
       half: h.half,
+      written: text.slice(h.start, h.end).trim(),
+      dim: h.dim,
+      at: h.start,
+      end: h.end,
       excerpt: text.slice(s0, s1).replace(/\s+/g, " ").trim(),
       sentence: statementTokens(text.slice(s0, s1)).join(" "),
       name: nameBefore(text.slice(s0, s1), h.start - s0),
@@ -522,6 +546,8 @@ export interface VersionClaim extends Scope {
   named: boolean;
   version: string;
   excerpt: string;
+  /** Where its sentence starts in the text. */
+  at: number;
 }
 
 const REQUIREMENT = /\b(requires|require|needs|need|depends on|depend on)\s+(at least\s+)?((?:\.?[A-Z][\w.+#-]*)(?:\s+[A-Z][\w.+#-]*)?)\s+v?(\d+(?:\.\d+){0,3})(?![\w.])/g;
@@ -564,6 +590,7 @@ export function versionClaims(text: string, page: string, list: Sentence[] = pag
         named: subject.named,
         version: m[4]!,
         excerpt: s.text.trim(),
+        at: s.at,
         ...scopeAt(headings, s.at),
       });
     }
@@ -589,6 +616,8 @@ export interface PolarClaim extends Scope {
   named: boolean;
   positive: boolean;
   excerpt: string;
+  /** Where its sentence starts in the text. */
+  at: number;
 }
 
 /** Auxiliaries a statement can be negated at, and the class two of them must share to be
@@ -662,6 +691,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
         named: subject.named,
         positive,
         excerpt: s.text.trim(),
+        at: s.at,
         ...scopeAt(headings, s.at),
       };
       if (!positive) doNegatives.push(claim);
@@ -691,6 +721,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
       named: subject.named,
       positive,
       excerpt: s.text.trim(),
+      at: s.at,
       ...scopeAt(headings, s.at),
     });
   }
@@ -758,7 +789,7 @@ export function affirmedClaims(text: string, page: string, negated: NegatedIndex
         .find((c) => c !== undefined);
       if (hit) {
         headings ??= headingsOf(text);
-        out.push({ ...hit, named: subject.named, positive: true, excerpt: s.text.trim(), ...scopeAt(headings, s.at) });
+        out.push({ ...hit, named: subject.named, positive: true, excerpt: s.text.trim(), at: s.at, ...scopeAt(headings, s.at) });
         break;
       }
     }
@@ -813,19 +844,85 @@ export function frontmatterValues(fm: Record<string, unknown>): Map<string, { co
   return out;
 }
 
-// ── One page ─────────────────────────────────────────────────────
+// ── Dates ────────────────────────────────────────────────────────
 
-/** Everything the detector reads out of one page. */
-export interface PageClaims {
-  /** What the page is about, from its title (pageSubject). */
+/** "published in 2021", "released March 2021", "born 2021-03-15". */
+const DATE_CLAIM = /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi;
+
+export interface DateClaim {
+  /** The verb phrase with the date as YEAR: "introduced in YEAR". */
+  label: string;
+  /** What the date is of, in claim tokens. */
   subject: string;
-  /** The page body with code blanked out. */
+  /** The matched phrase: "introduced in 2019". */
+  excerpt: string;
+  /** Where the phrase starts in the text. */
+  at: number;
+  /** The year. */
+  value: number;
+  /** The date as written: "2019", "2021-03-15". */
+  rawValue: string;
+}
+
+/** The date claims of `content` (claimProseOf applied). A sentence that names nothing before
+ *  the verb ("It was released in 2015") is about what the sentence before is about, else
+ *  about `subject`. */
+export function dateClaims(content: string, subject: string): DateClaim[] {
+  const dates: DateClaim[] = [];
+  for (const m of content.matchAll(DATE_CLAIM)) {
+    const idx = m.index ?? 0;
+    // "Was Kestrel launched in 2017?" asks; it does not say.
+    const end = sentenceEnd(content, idx + m[0]!.length);
+    if (content[end] === "?" || content[end] === "？") continue;
+    const found = dateClaimSubject(content, idx);
+    let dateSubject: string;
+    if (found !== null && "subject" in found) {
+      dateSubject = found.subject;
+    } else {
+      // "It was released", "Released in": what the sentence before is about, else the page.
+      const referent = resolveReferent(content, sentenceStart(content, idx), subject);
+      dateSubject = found?.rest ? `${referent} ${found.rest}` : referent;
+    }
+    const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
+    dates.push({ label, subject: dateSubject, excerpt: m[0]!, at: idx, value: parseFloat(m[1]!.slice(0, 4)), rawValue: m[1]! });
+  }
+  return dates;
+}
+
+// ── One text ─────────────────────────────────────────────────────
+
+/** The statements the rules read out of one text, a page body or a source file. */
+export interface TextClaims {
+  /** The text with code blanked out (claimProseOf). */
   content: string;
   sentences: Sentence[];
-  dates: Array<{ label: string; subject: string; excerpt: string; value: number; rawValue: string }>;
+  dates: DateClaim[];
   numbers: NumberClaim[];
   versions: VersionClaim[];
   polar: { claims: PolarClaim[]; doNegatives: PolarClaim[] };
+}
+
+/** Read the statements of `text`; `subject` is what it is about when a sentence does not
+ *  say (the page's subject, for a page and for the sources it cites). */
+export function textClaims(text: string, subject: string, units: UnitTable): TextClaims {
+  const content = claimProseOf(text);
+  const sentences = pageSentences(content);
+  return {
+    content,
+    sentences,
+    dates: dateClaims(content, subject),
+    numbers: numberClaims(content, units),
+    versions: versionClaims(content, subject, sentences),
+    polar: polarClaims(content, subject, sentences),
+  };
+}
+
+// ── One page ─────────────────────────────────────────────────────
+
+/** Everything the detector reads out of one page. */
+export interface PageClaims extends TextClaims {
+  /** What the page is about, from its title (pageSubject). */
+  subject: string;
   /** "<type>\u0000<title or alias>" for each identity of a typed page. */
   identities: string[];
 }

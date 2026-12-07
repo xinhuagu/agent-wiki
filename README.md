@@ -25,15 +25,32 @@ agent-wiki search "snapshot job" -n 2
 ```
 
 ```text
-  [33.53] snapshot-job.md
+  [33.54] snapshot-job.md
        # Snapshot Job The snapshot job takes a snapshot of the photo database. It starts at 01:00 UTC ever...
-  [8.54] offsite-copy-job.md
+  [8.55] offsite-copy-job.md
        # Offsite Copy Job The offsite copy job copies the night's snapshot to storage in a second region. It start...
 
-Confidence: strong. Top match clearly dominates (33.53 vs 8.54).
+Confidence: strong. Top match clearly dominates (33.54 vs 8.55).
 ```
 
-The top page says the snapshot job starts at 01:00 UTC, and it was written from `raw/backup-schedule.md`. A newer schedule has just arrived in `inbox/`. Add it, as your agent would when a source changes:
+Search vouches for this answer: the page says what its source says, and nothing contradicts it. Not every page does. Ask how long snapshots are kept:
+
+```bash
+agent-wiki search "how long are snapshots kept" -n 2
+```
+
+```text
+  [4.53] nightly-backup.md
+       ...e [[platform-team]]. Uploads over the [[upload-size-limit]] are refused. Snapshots are kept for 14 days. Kestrel is a fictional app; this workspace is...
+  [2.1] snapshot-job.md
+       # Snapshot Job The snapshot job takes a snapshot of the photo database. It starts at 01:00 UTC every night. [[offsite-copy-job]] waits for it to fini...
+
+Confidence: weak. Top match clearly dominates (4.53 vs 2.10). Source mismatch: wiki/nightly-backup.md says "Snapshots are kept for 14 days", raw/ops-runbook.md says "Snapshots are kept for 30 days". Read the source before relying on the page.
+```
+
+The page says 14 days; the runbook it was written from says 30. agent-wiki reads every page against the sources it cites, without a model of its own: the same statement with another figure, date or version, or denied.
+
+Sources change, too. The snapshot job page says the job starts at 01:00 UTC, and it was written from `raw/backup-schedule.md`. A newer schedule has just arrived in `inbox/`. Add it, as your agent would when a source changes:
 
 ```bash
 agent-wiki raw-add inbox/backup-schedule.md
@@ -53,33 +70,36 @@ agent-wiki search "snapshot job" -n 2
 ```
 
 ```text
-  [28.5005] snapshot-job.md
+  [28.509] snapshot-job.md
        # Snapshot Job The snapshot job takes a snapshot of the photo database. It starts at 01:00 UTC ever...
-  [8.54] offsite-copy-job.md
+  [8.55] offsite-copy-job.md
        # Offsite Copy Job The offsite copy job copies the night's snapshot to storage in a second region. It start...
 
-Confidence: weak. Top match clearly dominates (28.50 vs 8.54). Source drift: cited raw source has changed since this page was written (wiki/snapshot-job.md: raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md) added after this page was written). Check the page against the current source; writing it again re-seals it.
+Confidence: weak. Top match clearly dominates (28.51 vs 8.55). Source drift: cited raw source has changed since this page was written (wiki/snapshot-job.md: raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md) added after this page was written). Check the page against the current source; writing it again re-seals it.
 ```
 
-The page is now on the worklist, next to the other things the demo has waiting:
+Both pages are now on the worklist, next to the other things the demo has waiting:
 
 ```bash
 agent-wiki worklist
 ```
 
 ```text
-4 item(s): 1 rewrite, 1 reconcile, 1 review, 1 ingest
+5 item(s): 2 rewrite, 1 reconcile, 1 review, 1 ingest
 
-  1. rewrite   snapshot-job.md  (3 page(s) rest on it)
+  1. rewrite   nightly-backup.md
+     The page says "Snapshots are kept for 14 days" where raw/ops-runbook.md says "Snapshots are kept for 30 days".
+     -> Read the source and correct the page. If the page is right and the source is out of date, cite the source its value comes from.
+  2. rewrite   snapshot-job.md  (3 page(s) rest on it)
      raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md) added after this page was written
      -> Read the current source, correct the page and write it again (wiki_write re-seals it).
-  2. reconcile upload-history.md vs upload-size-limit.md  (2 page(s) rest on it)
+  3. reconcile upload-history.md vs upload-size-limit.md  (2 page(s) rest on it)
      upload-history.md says "introduced in 2021", upload-size-limit.md says "introduced in 2019".
      -> Check both against their sources, then wiki_admin action:reconcile with the page that is right as winner.
-  3. review    backup-format.md  (2 page(s) rest on it)
+  4. review    backup-format.md  (2 page(s) rest on it)
      backup-format.md was human-reviewed before its last change and has not been reviewed since.
      -> Read the page against its sources. If it holds: record the review with wiki_admin action:verify. If not: rewrite it.
-  4. ingest    raw/incident-2026-10-14.md
+  5. ingest    raw/incident-2026-10-14.md
      raw/incident-2026-10-14.md was added 2026-12-07 and no page cites it.
      -> raw_read it, then wiki_write what it adds with the file in sources.
 ```
@@ -91,12 +111,12 @@ agent-wiki search "upload size limit" -n 2
 ```
 
 ```text
-  [44.65] upload-size-limit.md
+  [44.67] upload-size-limit.md
        # Upload Size Limit Uploads larger than 50 MB are refused. The upload size limit was introduced...
-  [16.56] upload-history.md
+  [16.58] upload-history.md
        # Upload History How uploads came to work as they do. - Photos and videos share one upload path,...
 
-Confidence: weak. Top match clearly dominates (44.65 vs 16.56). Disputed: wiki/upload-size-limit.md conflicts with wiki/upload-history.md on "introduced in year". Unreconciled — read both sides, or settle it with wiki_admin action:reconcile.
+Confidence: weak. Top match clearly dominates (44.67 vs 16.58). Disputed: wiki/upload-size-limit.md conflicts with wiki/upload-history.md on "introduced in year". Unreconciled — read both sides, or settle it with wiki_admin action:reconcile.
 ```
 
 And when the wiki does not know, it says so:
@@ -112,7 +132,7 @@ No pages found for "dark mode". Use wiki_write to create "note-dark-mode.md".
 
 ## What is different
 
-Your agent reads the sources and writes the pages; agent-wiki has no LLM of its own and keeps track of what the pages rest on. Every page is sealed against the source files it was written from, so a changed or newer source puts it back on the worklist, and a person's review counts only until the page is rewritten. When two pages disagree, search says so instead of answering with confidence, until someone records which one is right.
+Your agent reads the sources and writes the pages; agent-wiki has no LLM of its own and keeps track of what the pages rest on. Every page is read against the source files it cites: a figure, date or version the page states otherwise than its source puts it on the worklist, and one that no source contains is listed for review. Every page is also sealed against those files, so a changed or newer source puts it back on the worklist, and a person's review counts only until the page is rewritten. When two pages disagree, search says so instead of answering with confidence, until someone records which one is right.
 
 Works with Claude Code, Cursor, Windsurf, and any MCP client, or from the shell as above. Also installable as a native skill for Claude Code.
 
@@ -201,7 +221,7 @@ Instead of retrieving raw fragments every query, your agent compiles, refines, a
 | **Auto-Classification** | Zero-LLM heuristic assigns entity types and tags across 10 categories |
 | **Multi-Level Indexes** | Auto-generated `index.md` at every directory level — nested topic hierarchies with sub-topic navigation |
 | **Self-Checking Lint** | Catches contradictions, broken links, orphan pages, stale content |
-| **Worklist** | `agent-wiki worklist` lists what is due, most urgent first: pages whose source changed, contradictions, lapsed reviews, unread raw files. |
+| **Worklist** | `agent-wiki worklist` lists what is due, most urgent first: pages whose source changed or says otherwise, contradictions, lapsed reviews, unread raw files. |
 | **Currency-aware ranking** | Retired, stale and drifted pages rank lower for stated reasons; equal matches put the newer content first. Not an age decay. |
 | **Coverage Report** | `raw_coverage` tells the agent which raw sources have not yet been compiled into any wiki page — drives active knowledge completion |
 | **Atlassian Import** | One-command Confluence pages and Jira issues with full hierarchy. Supports both Atlassian Cloud (`*.atlassian.net`) and self-hosted Server / Data Center, with auto-routed API endpoints and Bearer / Basic auth handling. |

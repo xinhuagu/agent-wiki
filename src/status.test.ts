@@ -62,6 +62,6 @@ describe("wiki_admin status", () => {
     expect(text.split("\n").length).toBeLessThanOrEqual(8);
     expect(text).toMatch(/^Pages {5}8: 8 with sources, 0 synthesis, 0 without sources$/m);
     expect(text).toMatch(/^Raw {7}4 file\(s\): 3 cited by a page, 1 not$/m);
-    expect(text).toMatch(/^Due {7}3: 0 rewrite, 1 reconcile, 1 review, 1 ingest \(agent-wiki worklist\)$/m);
+    expect(text).toMatch(/^Due {7}4: 1 rewrite, 1 reconcile, 1 review, 1 ingest \(agent-wiki worklist\)$/m);
   });
 });

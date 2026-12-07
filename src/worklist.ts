@@ -1,14 +1,15 @@
 /**
  * What needs attention in a workspace, in one list.
  *
- * agent-wiki already notices four things, each in its own report: a cited source that
- * changed (lint), two pages that disagree (lint), a review that no longer counts (search),
- * a raw file nobody has read (raw_coverage). Nothing puts them side by side or says what
+ * agent-wiki already notices these things, each in its own report: a cited source that
+ * changed (lint), a page that says otherwise than its source or states what none of its
+ * sources contains (lint), two pages that disagree (lint), a review that no longer counts
+ * (search), a raw file nobody has read (raw_coverage). Nothing puts them side by side or says what
  * to do first. The worklist does: one item per thing to do, ordered by what goes wrong if
  * it is left, and within a kind by how many other pages depend on the page concerned.
  *
- * Read-only apart from refreshing the two indexes search reads, so that what the list
- * says and what search downgrades are the same state.
+ * Read-only apart from refreshing the indexes search reads, so that what the list says
+ * and what search downgrades are the same state.
  */
 
 import { lifecycleConcerns, okfLifecycle, okfTrust } from "./okf-compat.js";
@@ -44,6 +45,11 @@ export interface Worklist {
 /** Base priority per kind: wrong knowledge before unverified knowledge before missing knowledge. */
 const BASE: Record<WorklistKind, number> = { rewrite: 300, reconcile: 200, review: 100, ingest: 0 };
 const DRIFT_WEIGHT: Record<string, number> = { missing: 30, changed: 20, superseded: 10 };
+/** A page that says otherwise than its source is wrong now, as surely as one whose source
+ *  is gone; more urgent than a source that changed, where the page may still hold. */
+const MISMATCH_WEIGHT = 25;
+/** A figure in none of the sources may be right; it is to be checked, not corrected. */
+const NOT_IN_SOURCES_URGENCY = 5;
 
 export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: WorklistKind } = {}): Worklist {
   const pages = wiki.buildPageCache();
@@ -72,20 +78,48 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
   // Dependents break ties inside a kind; they never lift an item into the next kind.
   const weight = (page: string) => Math.min(restingOn(page), 9);
 
-  // ── rewrite: the page was written against a source that has since moved on ──
+  // ── rewrite: the page was written against a source that has since moved on, or it says
+  //    otherwise than a source it cites ──
   const drift = wiki.refreshSourceDriftIndex(pages).pages;
+  const checked = wiki.refreshSourceCheckIndex(pages).pages;
   const supersedingRaw = new Set<string>();
+  const rewrites = new Map<string, WorklistItem>();
   for (const [page, entries] of Object.entries(drift)) {
     const worst = Math.max(...entries.map((e) => DRIFT_WEIGHT[e.reason] ?? 0));
     for (const e of entries) if (e.newerVersion) supersedingRaw.add(e.newerVersion.replace(/^raw\//, ""));
     const n = restingOn(page);
-    items.push({
+    const item: WorklistItem = {
       kind: "rewrite",
       priority: BASE.rewrite + worst + weight(page),
       page,
       raw: entries.map((e) => (e.newerVersion ?? e.source).replace(/^raw\//, "")),
       reason: entries.map((e) => `${e.source} ${describeSourceDrift(e)}`).join("; "),
       action: "Read the current source, correct the page and write it again (wiki_write re-seals it).",
+      ...(n > 0 ? { dependents: n } : {}),
+    };
+    rewrites.set(page, item);
+    items.push(item);
+  }
+  for (const [page, entry] of Object.entries(checked)) {
+    if (entry.mismatches.length === 0) continue;
+    const said = entry.mismatches.map((m) => `the page says "${m.pageSays}" where ${m.source} says "${m.sourceSays}"`).join("; ");
+    const raw = entry.mismatches.map((m) => m.source.replace(/^raw\//, ""));
+    const priority = BASE.rewrite + MISMATCH_WEIGHT + weight(page);
+    const drifted = rewrites.get(page);
+    if (drifted) {
+      drifted.priority = Math.max(drifted.priority, priority);
+      drifted.reason = `${drifted.reason}; ${said}`;
+      drifted.raw = [...new Set([...(drifted.raw ?? []), ...raw])];
+      continue;
+    }
+    const n = restingOn(page);
+    items.push({
+      kind: "rewrite",
+      priority,
+      page,
+      raw: [...new Set(raw)],
+      reason: `${said[0]!.toUpperCase()}${said.slice(1)}.`,
+      action: "Read the source and correct the page. If the page is right and the source is out of date, cite the source its value comes from.",
       ...(n > 0 ? { dependents: n } : {}),
     });
   }
@@ -123,6 +157,14 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
     }
     const lifecycle = okfLifecycle(page.frontmatter, page.path);
     if (lifecycle.status === "deprecated") continue; // retired on purpose: nothing to review
+    // A value the sources do not contain may be right: it is for someone to check, and once
+    // a review of the page as it is now is on file, it has been.
+    const notIn = checked[page.path]?.notInSources ?? [];
+    if (notIn.length > 0 && !(trust && trust.tier !== "unverified")) {
+      reasons.push(`states ${notIn.map((v) => v.value).join(", ")}, which none of its sources contains`);
+      steps.push("record the review with wiki_admin action:verify");
+      urgency = Math.max(urgency, NOT_IN_SOURCES_URGENCY);
+    }
     if (lifecycle.staleness === "stale" || lifecycle.staleness === "malformed") {
       reasons.push(...lifecycleConcerns({ ...lifecycle, status: undefined, current: true, supersededBy: undefined }));
       // A review does not move the date: the page stays stale until stale_after is renewed.
@@ -136,7 +178,7 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
       priority: BASE.review + urgency + weight(page.path),
       page: page.path,
       reason: `${page.path} ${reasons.join(" and ")}.`,
-      action: `Read the page against its sources. If it holds: ${steps.join(", and ")}. If not: rewrite it.`,
+      action: `Read the page against its sources. If it holds: ${[...new Set(steps)].join(", and ")}. If not: rewrite it.`,
       ...(n > 0 ? { dependents: n } : {}),
     });
   }

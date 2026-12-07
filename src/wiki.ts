@@ -20,7 +20,7 @@
  *   - Knowledge compounds: every write improves the whole
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, appendFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, appendFileSync, rmSync, openSync, readSync, closeSync } from "node:fs";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
@@ -30,17 +30,18 @@ import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
 import { extractText, extractDocument, guessMime, htmlText } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
-import { claimTokens, dateClaimSubject, mentionsName, resolveReferent, sentenceEnd, sentenceStart } from "./claim-text.js";
+import { claimTokens, mentionsName } from "./claim-text.js";
 import { rawSlot, rawVersionOf } from "./raw-version.js";
 export { claimTokens, dateClaimSubject, resolveReferent } from "./claim-text.js";
 import {
-  affirmedClaims, frontmatterValues, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
-  polarClaims, claimProseOf, sameDate, sameMeasure, sameThing, sameVersion, scopesDiffer, unitTable, versionClaims,
+  affirmedClaims, frontmatterValues, negatedIndex, pageIdentities, pageSubject,
+  sameDate, sameMeasure, sameThing, sameVersion, scopesDiffer, textClaims, unitTable,
   type ConfiguredUnit, type NumberClaim, type PageClaims, type PolarClaim, type Sentence, type UnitTable, type VersionClaim,
 } from "./claims.js";
 import type { AtlassianConfig, ConfluenceImportResult, ImportOptions, JiraImportResult, NewRawVersion } from "./atlassian.js";
 import { DEFAULT_FETCH_POLICY, guardedFetch, writeBodyCapped, type FetchPolicy } from "./fetch-guard.js";
 import { EmbeddingUnavailableError } from "./embeddings.js";
+import { checkAgainstSources, tableAsText, htmlProse, type NotInSources, type SourceMismatch, type SourceText } from "./source-check.js";
 
 // ── Types ─────────────────────────────────────────────────────────
 
@@ -88,7 +89,7 @@ export interface LintIssue {
   message: string;
   suggestion?: string;
   autoFixable: boolean;
-  category?: "contradiction" | "orphan" | "broken-link" | "missing-source" | "stale" | "structure" | "integrity" | "source-drift";
+  category?: "contradiction" | "orphan" | "broken-link" | "missing-source" | "stale" | "structure" | "integrity" | "source-drift" | "source-mismatch" | "not-in-sources";
 }
 
 export interface LintReport {
@@ -177,6 +178,61 @@ export interface SourceDriftIndex {
 }
 
 export const SOURCE_DRIFT_INDEX_FILE = ".source-drift-index.json";
+
+/** What the source check found on one page (src/source-check.ts). */
+export interface SourceCheckEntry {
+  mismatches: SourceMismatch[];
+  notInSources: NotInSources[];
+  /** Cited sources the check could not read: a URL, a file that is gone, a document whose
+   *  text has not been extracted yet. */
+  unchecked: string[];
+}
+
+/**
+ * On-disk shape of .source-check-index.json: for each page that states something its
+ * sources state otherwise, or states a figure none of them contains, what. Written by
+ * lint, rebuild and every write of a page; read by search and the worklist.
+ */
+export interface SourceCheckIndex {
+  version: 1;
+  builtAt: string;
+  pages: Record<string, SourceCheckEntry>;
+}
+
+export const SOURCE_CHECK_INDEX_FILE = ".source-check-index.json";
+/** Text extracted from cited documents (PDF, DOCX, XLSX, PPTX), one file per content hash,
+ *  so that the check, which runs where nothing may wait, can read them. */
+export const SOURCE_TEXT_CACHE_DIR = ".source-text-cache";
+/** Documents whose text the check reads from SOURCE_TEXT_CACHE_DIR. */
+const EXTRACTED_SOURCE = new Set([".pdf", ".docx", ".xlsx", ".pptx"]);
+/** The most of a source the check reads; past it, absence is not concluded. */
+const MAX_SOURCE_TEXT = 512 * 1024;
+
+/**
+ * The first `max` UTF-16 units of a UTF-8 file, and whether that is all of it, reading no
+ * more of the file than that takes: a large log or CSV is not loaded whole to look at its
+ * start. A unit takes at most 3 bytes, so 3 × (max + 1) bytes hold more than `max` units
+ * whenever the file has them.
+ */
+function readTextPrefix(file: string, max: number): { text: string; complete: boolean } {
+  const fd = openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(Math.min(statSync(file).size, 3 * (max + 1)) + 1);
+    let got = 0;
+    while (got < buf.length) {
+      const n = readSync(fd, buf, got, buf.length - got, got);
+      if (n === 0) break;
+      got += n;
+    }
+    // The extra byte says whether the file goes on past what was asked for.
+    const more = got > 3 * (max + 1);
+    const text = buf.toString("utf-8", 0, Math.min(got, 3 * (max + 1)));
+    if (!more && text.length <= max) return { text, complete: true };
+    return { text: text.slice(0, max), complete: false };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 /** What happened to a cited source, as the end of a sentence that starts with its name. */
 export function describeSourceDrift(d: Pick<SourceDriftEntry, "reason" | "newerVersion">): string {
@@ -390,6 +446,8 @@ export interface WikiConfig {
     checkStaleDays: number;
     checkMissingSources: boolean;
     checkContradictions: boolean;
+    /** Compare each page with the raw files it cites (src/source-check.ts). */
+    checkSources: boolean;
     checkIntegrity: boolean;
     /** Units the number rule of contradiction detection knows besides its default set
      *  (`lint.units`): "rps", or "krps" as 1000 "rps". */
@@ -555,6 +613,17 @@ export function isSystemPage(pagePath: string): boolean {
   const normalized = pagePath.replace(/\\/g, "/");
   if (SYSTEM_PAGES.has(normalized)) return true;
   return normalized.endsWith("/index.md");
+}
+
+/** A file of this type is read as it is, as text. */
+function isTextMime(mime: string): boolean {
+  return mime.startsWith("text/")
+    || mime === "application/json"
+    || mime === "application/xml"
+    || mime === "application/sql"
+    || mime === "application/rtf"
+    || mime === "application/x-yaml"
+    || mime === "image/svg+xml"; // SVG is XML text
 }
 
 /** A page's path as the wiki keys it: forward slashes, no "./" or "x/../" ("./a.md" is "a.md"). */
@@ -789,6 +858,7 @@ _Chronological view of all knowledge in this wiki._
         check_stale_days: 30,
         check_missing_sources: true,
         check_contradictions: true,
+        check_sources: true,
         check_integrity: true,
       },
     };
@@ -798,9 +868,9 @@ _Chronological view of all knowledge in this wiki._
     writeDefaultSchemas(schemasDir);
 
     // .gitignore in workspace (if separate, also add one there)
-    writeFileSync(join(configRoot, ".gitignore"), "node_modules/\ndist/\n.env\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n");
+    writeFileSync(join(configRoot, ".gitignore"), "node_modules/\ndist/\n.env\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n.source-check-index.json\n.source-text-cache/\n");
     if (workspace && wsRoot !== configRoot) {
-      writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n");
+      writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n.source-check-index.json\n.source-text-cache/\n");
     }
 
     // The workspace just made, not one AGENT_WIKI_WORKSPACE would name instead.
@@ -897,6 +967,7 @@ _Chronological view of all knowledge in this wiki._
         checkStaleDays: (lintData.check_stale_days as number) ?? 30,
         checkMissingSources: (lintData.check_missing_sources as boolean) ?? true,
         checkContradictions: (lintData.check_contradictions as boolean) ?? true,
+        checkSources: (lintData.check_sources as boolean) ?? true,
         checkIntegrity: (lintData.check_integrity as boolean) ?? true,
         units: configuredUnits(lintData.units),
       },
@@ -1404,15 +1475,7 @@ _Chronological view of all knowledge in this wiki._
       : null;
 
     const mime = meta?.mimeType ?? guessMime(filename);
-    const isText = mime.startsWith("text/")
-      || mime === "application/json"
-      || mime === "application/xml"
-      || mime === "application/sql"
-      || mime === "application/rtf"
-      || mime === "application/x-yaml"
-      || mime === "image/svg+xml";           // SVG is XML text
-
-    if (isText) {
+    if (isTextMime(mime)) {
       const raw = readFileSync(fullPath, "utf-8");
       if (opts?.offset !== undefined || opts?.limit !== undefined) {
         const lines = raw.split("\n");
@@ -2662,6 +2725,35 @@ _Chronological view of all knowledge in this wiki._
       }
     }
 
+    // ── Source check: what a page says against what its sources say. Turned off, the
+    //    index is emptied, so that search stops reporting what it found before. ──
+    {
+      const checked = this.refreshSourceCheckIndex(pageMap);
+      for (const [pagePath, entry] of Object.entries(checked.pages)) {
+        for (const m of entry.mismatches) {
+          report.issues.push({
+            severity: "warning",
+            page: pagePath,
+            message: `Says "${m.pageSays}", but ${m.source}, which it cites, says "${m.sourceSays}" (${m.claim}).`,
+            suggestion: `Read ${m.source} and correct the page. If the page is right and the source is out of date, cite the source the page's figure comes from.`,
+            autoFixable: false,
+            category: "source-mismatch",
+          });
+        }
+        if (entry.notInSources.length > 0) {
+          const values = entry.notInSources.map((n) => `${n.value} ("${n.pageSays}")`).join("; ");
+          report.issues.push({
+            severity: "info",
+            page: pagePath,
+            message: `States what none of its sources contains: ${values}.`,
+            suggestion: "Cite the source each comes from, or correct it. A conclusion of the page's own belongs on a page marked synthesis: true.",
+            autoFixable: false,
+            category: "not-in-sources",
+          });
+        }
+      }
+    }
+
     // ── Raw file integrity (incremental — cached by mtime+size) ──
     if (this.config.lint.checkIntegrity) {
       const lintCache = this.loadLintCache() ?? { version: 1 as const, entries: {} };
@@ -2722,45 +2814,13 @@ _Chronological view of all knowledge in this wiki._
   private pageClaims(pagePath: string, page: WikiPage, units: UnitTable): PageClaims {
     const hit = this.claimCache.get(page);
     if (hit && hit.path === pagePath && hit.units === units) return hit;
-    const content = claimProseOf(page.content);
     const pageTitle = page.title || basename(pagePath, ".md").replace(/[-_]/g, " ");
     const subject = pageSubject(pageTitle);
-    const sentences = pageSentences(content);
-
-    // Date claims: "published in 2021", "released March 2021", "born 2021-03-15"
-    const dates: PageClaims["dates"] = [];
-    const datePatterns = content.matchAll(
-      /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi
-    );
-    for (const m of datePatterns) {
-      const idx = m.index ?? 0;
-      const found = dateClaimSubject(content, idx);
-      let dateSubject: string;
-      if (found !== null && "subject" in found) {
-        dateSubject = found.subject;
-      } else {
-        // "It was released", "Released in": what the sentence before is about, else the page.
-        const referent = resolveReferent(content, sentenceStart(content, idx), subject);
-        dateSubject = found?.rest ? `${referent} ${found.rest}` : referent;
-      }
-      const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
-      dates.push({ label, subject: dateSubject, excerpt: m[0]!, value: parseFloat(m[1]!.slice(0, 4)), rawValue: m[1]! });
-    }
-
     const type = page.frontmatter.type;
     const identities = typeof type === "string" && type.trim()
       ? pageIdentities(pageTitle, page.frontmatter).map((id) => `${type.trim().toLowerCase()}\u0000${id}`)
       : [];
-    const claims: PageClaims = {
-      subject,
-      content,
-      sentences,
-      dates,
-      numbers: numberClaims(content, units),
-      versions: versionClaims(content, subject, sentences),
-      polar: polarClaims(content, subject, sentences),
-      identities,
-    };
+    const claims: PageClaims = { ...textClaims(page.content, subject, units), subject, identities };
     this.claimCache.set(page, { ...claims, path: pagePath, units });
     return claims;
   }
@@ -3355,6 +3415,215 @@ _Chronological view of all knowledge in this wiki._
       if (raw?.version !== 1 || typeof raw.pages !== "object" || raw.pages === null) return null;
       this.sourceDriftIndexCache = { mtimeMs, index: raw as SourceDriftIndex };
       return this.sourceDriftIndexCache.index;
+    } catch {
+      return null;
+    }
+  }
+
+  // ── Source check: does a page say what its sources say? ───────
+
+  /**
+   * The text of a cited source as the check reads it, without extracting anything: a text
+   * file as it is, a document (PDF, DOCX, XLSX, PPTX) from the text prepareSourceTexts
+   * kept for it. Null for a URL, a file that is gone, a document with no text kept yet, or
+   * a file of another kind (an image). `complete` is false when the text was cut at
+   * MAX_SOURCE_TEXT.
+   */
+  sourceText(source: string): { text: string; complete: boolean } | null {
+    const rawPath = rawPathOfSource(source);
+    if (rawPath === null) return null;
+    let full: string;
+    try {
+      full = safePath(this.config.rawDir, rawPath);
+    } catch {
+      return null;
+    }
+    let read: { text: string; complete: boolean };
+    try {
+      if (!statSync(full).isFile()) return null;
+      if (EXTRACTED_SOURCE.has(extname(rawPath).toLowerCase())) {
+        const cached = join(this.config.workspace, SOURCE_TEXT_CACHE_DIR, `${this.contentSha(full)}.txt`);
+        if (!existsSync(cached)) return null;
+        read = readTextPrefix(cached, MAX_SOURCE_TEXT);
+        // A document with no text to extract (a scanned PDF) was not read, whatever it says.
+        if (read.text.trim() === "") return null;
+      } else if (isTextMime(this.rawMime(rawPath, full))) {
+        read = readTextPrefix(full, MAX_SOURCE_TEXT);
+      } else {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+    // A row of a table is no sentence: read each cell as one.
+    if (/\.(?:xlsx|csv)$/i.test(rawPath)) read.text = tableAsText(read.text);
+    // Markup is no part of what a page says.
+    else if (/\.html?$/i.test(rawPath) || this.rawMime(rawPath, full) === "text/html") read.text = htmlProse(read.text);
+    return read;
+  }
+
+  /** SHA-256 of a file's bytes as they are now, not as its sidecar recorded them: text kept
+   *  for a document is the text of these bytes. Remembered while size and mtime stay. */
+  private contentSha(full: string): string {
+    const st = statSync(full);
+    const known = this.contentShas.get(full);
+    if (known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.sha;
+    const sha = createHash("sha256").update(readFileSync(full)).digest("hex");
+    this.contentShas.set(full, { size: st.size, mtimeMs: st.mtimeMs, sha });
+    return sha;
+  }
+  private readonly contentShas = new Map<string, { size: number; mtimeMs: number; sha: string }>();
+
+  /** The MIME type of a raw file: by its name, else from its sidecar (a fetched page may
+   *  have no extension). */
+  private rawMime(rawPath: string, full: string): string {
+    const guessed = guessMime(rawPath);
+    if (guessed !== "application/octet-stream" || !existsSync(full + ".meta.yaml")) return guessed;
+    try {
+      const meta = yaml.load(readFileSync(full + ".meta.yaml", "utf-8")) as Record<string, unknown> | undefined;
+      return typeof meta?.mimeType === "string" ? meta.mimeType : guessed;
+    } catch {
+      return guessed;
+    }
+  }
+
+  /**
+   * Extract and keep the text of the documents `pages` cite, so that the source check can
+   * read them where it cannot wait (lint, search). Each document is extracted once per
+   * content: the text is kept under its SHA-256. With `prune`, kept texts no cited
+   * document has any more are removed. A document that cannot be extracted is left
+   * unchecked; this never throws.
+   */
+  async prepareSourceTexts(pages: Iterable<WikiPage>, opts: { prune?: boolean } = {}): Promise<void> {
+    const dir = join(this.config.workspace, SOURCE_TEXT_CACHE_DIR);
+    const wanted = new Set<string>();
+    const done = new Set<string>();
+    for (const page of pages) {
+      for (const source of page.sources) {
+        const rawPath = rawPathOfSource(source);
+        if (rawPath === null || done.has(rawPath) || !EXTRACTED_SOURCE.has(extname(rawPath).toLowerCase())) continue;
+        done.add(rawPath);
+        try {
+          const full = safePath(this.config.rawDir, rawPath);
+          if (!existsSync(full)) continue;
+          const sha = this.contentSha(full);
+          wanted.add(`${sha}.txt`);
+          const file = join(dir, `${sha}.txt`);
+          if (existsSync(file)) continue;
+          const text = await extractText(full);
+          if (!existsSync(dir)) {
+            mkdirSync(dir, { recursive: true });
+            // Derived data: it ignores itself, wherever the workspace is kept.
+            writeFileSync(join(dir, ".gitignore"), "*\n");
+          }
+          writeFileSync(file, text.length > MAX_SOURCE_TEXT ? text.slice(0, MAX_SOURCE_TEXT + 1) : text);
+        } catch { /* unreadable: the source stays unchecked */ }
+      }
+    }
+    if (opts.prune && existsSync(dir)) {
+      for (const name of readdirSync(dir)) {
+        if (name.endsWith(".txt") && !wanted.has(name)) {
+          try { unlinkSync(join(dir, name)); } catch { /* gone already */ }
+        }
+      }
+    }
+  }
+
+  /**
+   * Compare a page with the raw files it cites (src/source-check.ts). Null for a page the
+   * check does not judge: a system page, a reconciliation or dispute page (it quotes both
+   * sides), a page generated from code, or one that cites nothing. A page that cites a URL
+   * or a source with no text kept is still compared with the sources that can be read,
+   * but a figure missing from them is not reported: it may come from the one not read.
+   */
+  checkPageSources(pagePath: string, page: WikiPage): SourceCheckEntry | null {
+    if (isSystemPage(pagePath) || isReconciliationPage(page) || isDisputePage(page)) return null;
+    if (page.frontmatter.type === "code" || page.sources.length === 0) return null;
+    const texts: SourceText[] = [];
+    const unchecked: string[] = [];
+    let complete = true;
+    for (const source of page.sources) {
+      const read = this.sourceText(source);
+      if (!read) {
+        unchecked.push(source);
+        continue;
+      }
+      if (!read.complete) complete = false;
+      texts.push({ source, text: read.text });
+    }
+    if (texts.length === 0) return { mismatches: [], notInSources: [], unchecked };
+    const synthesis = page.frontmatter.synthesis === true || page.frontmatter.type === "synthesis";
+    const units = this.units();
+    const claims = this.pageClaims(pagePath, page, units);
+    const found = checkAgainstSources(
+      { subject: claims.subject, claims, absence: complete && unchecked.length === 0 && !synthesis },
+      texts,
+      units,
+    );
+    return { ...found, unchecked };
+  }
+
+  /** Check every page against its sources. Documents are read from the kept text only:
+   *  rebuild runs prepareSourceTexts first. */
+  sourceCheckState(pageMap?: Map<string, WikiPage>): Record<string, SourceCheckEntry> {
+    const pages = pageMap ?? this.buildPageCache();
+    const out: Record<string, SourceCheckEntry> = {};
+    for (const [pagePath, page] of pages) {
+      const entry = this.checkPageSources(pagePath, page);
+      if (entry && (entry.mismatches.length > 0 || entry.notInSources.length > 0)) out[pageKey(pagePath)] = entry;
+    }
+    return out;
+  }
+
+  private sourceCheckIndexCache: { mtimeMs: number; index: SourceCheckIndex } | null = null;
+
+  private saveSourceCheckIndex(pages: Record<string, SourceCheckEntry>): SourceCheckIndex {
+    const index: SourceCheckIndex = { version: 1, builtAt: new Date().toISOString(), pages };
+    const file = join(this.config.workspace, SOURCE_CHECK_INDEX_FILE);
+    writeFileSync(file, JSON.stringify(index));
+    this.sourceCheckIndexCache = { mtimeMs: statSync(file).mtimeMs, index };
+    return index;
+  }
+
+  /** Check every page against its sources and persist the result. Called by lint, rebuild
+   *  and the worklist. */
+  refreshSourceCheckIndex(pageMap?: Map<string, WikiPage>): SourceCheckIndex {
+    return this.saveSourceCheckIndex(this.config.lint.checkSources ? this.sourceCheckState(pageMap) : {});
+  }
+
+  /**
+   * Record what the check found on one page that was just written or deleted, so that
+   * search sees it at once. `entry` null (or without findings) removes the page. Without
+   * an index yet, starts one: pages not in it have no findings recorded, as before.
+   */
+  recordSourceCheck(pagePath: string, entry: SourceCheckEntry | null): void {
+    const key = pageKey(pagePath);
+    const current = this.sourceCheckIndex()?.pages ?? {};
+    const has = entry !== null && (entry.mismatches.length > 0 || entry.notInSources.length > 0);
+    if (!has && !(key in current)) return;
+    const pages = { ...current };
+    if (has) pages[key] = entry!;
+    else delete pages[key];
+    this.saveSourceCheckIndex(pages);
+  }
+
+  /** The persisted source-check index, or null when nothing has written one. One stat per
+   *  call, re-read only when the file changed. */
+  sourceCheckIndex(): SourceCheckIndex | null {
+    const file = join(this.config.workspace, SOURCE_CHECK_INDEX_FILE);
+    let mtimeMs: number;
+    try {
+      mtimeMs = statSync(file).mtimeMs;
+    } catch {
+      this.sourceCheckIndexCache = null;
+      return null;
+    }
+    if (this.sourceCheckIndexCache?.mtimeMs === mtimeMs) return this.sourceCheckIndexCache.index;
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf-8"));
+      if (raw?.version !== 1 || typeof raw.pages !== "object" || raw.pages === null) return null;
+      this.sourceCheckIndexCache = { mtimeMs, index: raw as SourceCheckIndex };
+      return this.sourceCheckIndexCache.index;
     } catch {
       return null;
     }

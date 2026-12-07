@@ -22,15 +22,20 @@ them as `agent-wiki call <tool> '<json>'`; over MCP, by name with the same argum
    only combines other pages says `synthesis: true` instead.
 4. **Read the write result.** `possible_conflicts` lists related pages that say otherwise,
    with both passages. The write went through; decide which page is right (step 7).
+   `source_mismatches` lists what the page states otherwise than a raw file it cites:
+   read that file again and correct the page. `not_in_sources` lists values none of its
+   sources contains: cite where each comes from, or correct it.
 5. **Answer questions** with `wiki_search`. Read `evidence.confidence` before you use the
    answer: `strong` can be relied on; `weak` means the pages disagree or a source moved on,
    and the rationale says which; `abstain` means nothing matched, and `knowledge_gap`
    suggests the page to write.
 6. **See what is due** with `{"action":"worklist"}` and work from the top. Each item says
    why and what to do:
-   - `rewrite`: a source the page cites changed. `raw_read` it again and rewrite the page.
+   - `rewrite`: a source the page cites changed, or the page says otherwise than it.
+     `raw_read` it again and rewrite the page.
    - `reconcile`: two pages disagree. See step 7.
-   - `review`: a page someone reviewed was rewritten since. Review it and `verify` again.
+   - `review`: a page someone reviewed was rewritten since, or it states a value none of
+     its sources contains. Review it and `verify` it if it holds.
    - `ingest`: a raw file no page cites. Read it and write what it says.
 7. **Settle a disagreement** with `{"action":"reconcile","page_a":"a.md","page_b":"b.md"}`,
    which shows both claims and the sources of each. Judge from the sources, then record it:

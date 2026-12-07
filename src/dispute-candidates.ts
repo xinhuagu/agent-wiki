@@ -39,6 +39,11 @@ export const CANDIDATE_VERDICTS_FILE = ".dispute-verdicts.json";
  *  0.25 one more true pair is proposed than at 0.3, for a fifth more candidates; lower
  *  adds candidates and no true pair. */
 export const MIN_CANDIDATE_SCORE = 0.25;
+/** A passage that the search by rare words pairs with fewer passages than this is also
+ *  searched by its FALLBACK_TERMS least common words, reading FALLBACK_READ passages of each. */
+const FALLBACK_BELOW = 3;
+const FALLBACK_TERMS = 3;
+const FALLBACK_READ = 200;
 /** Passages with fewer words than this say too little to disagree with anything. */
 const MIN_PASSAGE_TOKENS = 4;
 const DEFAULT_LIMIT = 10;
@@ -263,27 +268,64 @@ export function findCandidates(wiki: Wiki, opts: { focus?: string; keepCovered?:
   // sharing them says nothing (and would make the search quadratic).
   const commonAt = Math.max(25, Math.ceil(n * 0.02));
   const postings = new Map<string, number[]>();
+  const commonPostings = new Map<string, number[]>();
   flat.forEach((_, i) => {
     for (const t of terms[i]!.keys()) {
-      if (df.get(t)! > commonAt) continue;
-      const list = postings.get(t);
+      const into = df.get(t)! > commonAt ? commonPostings : postings;
+      const list = into.get(t);
       if (list) list.push(i);
-      else postings.set(t, [i]);
+      else into.set(t, [i]);
     }
   });
   const seen = new Set<number>();
   const pairs: Array<[number, number]> = [];
+  const partners = new Array<number>(n).fill(0);
+  const pairWith = (i: number, j: number): void => {
+    if (j === i || flat[j]!.page === flat[i]!.page) return;
+    const key = Math.min(i, j) * n + Math.max(i, j);
+    if (seen.has(key)) return;
+    seen.add(key);
+    pairs.push([i, j]);
+    partners[i]!++;
+    partners[j]!++;
+  };
+  const searched = (i: number) => opts.focus === undefined || flat[i]!.page === opts.focus;
   for (let i = 0; i < n; i++) {
-    if (opts.focus !== undefined && flat[i]!.page !== opts.focus) continue;
+    if (!searched(i)) continue;
     for (const t of terms[i]!.keys()) {
       for (const j of postings.get(t) ?? []) {
-        if (j === i || flat[j]!.page === flat[i]!.page) continue;
         if (opts.focus === undefined && j < i) continue;
-        const key = Math.min(i, j) * n + Math.max(i, j);
-        if (seen.has(key)) continue;
-        seen.add(key);
-        pairs.push([i, j]);
+        pairWith(i, j);
       }
+    }
+  }
+  // A passage of a topic with many similar passages shares only common words with them, so
+  // the search above finds it few partners or none. It is paired through its least common
+  // words as well, reading the passages nearest it in each word's list (all of them when one
+  // page's pairs are asked for), so that the search stays bounded. Partners counted before
+  // this search decide: pairs it makes do not stop the passages after from searching.
+  const byRareWords = partners.slice();
+  for (let i = 0; i < n; i++) {
+    if (!searched(i) || byRareWords[i]! >= FALLBACK_BELOW) continue;
+    const common = [...terms[i]!.keys()].filter((t) => commonPostings.has(t)).sort((x, y) => df.get(x)! - df.get(y)!);
+    for (const t of common.slice(0, FALLBACK_TERMS)) {
+      const list = commonPostings.get(t)!;
+      let from = 0;
+      let to = list.length;
+      if (opts.focus === undefined && list.length > FALLBACK_READ) {
+        // The list is in passage order, so i's place in it is found by halving.
+        let lo = 0;
+        let hi = list.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (list[mid]! < i) lo = mid + 1;
+          else hi = mid;
+        }
+        const at = lo;
+        from = Math.max(0, Math.min(at - FALLBACK_READ / 2, list.length - FALLBACK_READ));
+        to = from + FALLBACK_READ;
+      }
+      for (let k = from; k < to; k++) pairWith(i, list[k]!);
     }
   }
 

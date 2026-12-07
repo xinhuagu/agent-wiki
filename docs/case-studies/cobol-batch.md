@@ -106,6 +106,8 @@ Confidence: weak. Top match clearly dominates (4.62 vs 0.52). Source drift: cite
 
 The worklist has the five pages. Here, rewriting a page means parsing the new version: `code_parse` on `PAYCALC_v2.cbl` writes the pages again, sealed against the new file, and the worklist is empty again. That is the same loop as for a page an agent wrote from a runbook. Only the writer is a parser.
 
+The new version replaces the old one in what the plugins build. `PAYCALC.cbl` and its parsed form stay in `raw/`, and `code_query` on that path still answers. But the graph, the call graph and field lineage are built from `PAYCALC_v2.cbl` only: `TAXCALC2` is the unresolved call now, and `TAXCALC` is gone. A copybook or a PROC member works the same way: `EMP-REC_v2.cpy` is copybook `EMP-REC`, on its page `cobol/copybooks/emp-rec.md`.
+
 ## What the plugins read
 
 | Plugin | Reads | What it compiles |

@@ -9,6 +9,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { latestVersions } from "../raw-version.js";
 import type { CodeAnalysisPlugin, CodeDiagnostic, CodeRelation, NormalizedCodeModel } from "../code-analysis.js";
 import { KnowledgeGraphBuilder, serializeGraph, type SerializedGraph } from "../code-graph.js";
 import { cobolPrograms, ddEntries, populateGraphFromJcl, stepNodeId, stepPrograms } from "./graph.js";
@@ -49,7 +50,8 @@ function loadJclModels(parsedDir: string): JclFileModel[] {
       // A model that cannot be read is skipped; parsing the file again rewrites it.
     }
   }
-  return models;
+  // A job or member added again as a new version: only the latest one counts.
+  return latestVersions(models);
 }
 
 function jclToNormalized(model: JclFileModel): NormalizedCodeModel {

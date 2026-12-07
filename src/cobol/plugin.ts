@@ -7,6 +7,7 @@
 
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import { latestVersions } from "../raw-version.js";
 import { parse } from "./parser.js";
 import { extractModel, generateSummary } from "./extractors.js";
 import { traceVariable as cobolTraceVariable, extractDataflowEdges, extractCallEdges } from "./variable-tracer.js";
@@ -142,7 +143,8 @@ function loadCobolModels(parsedDir: string): CobolCodeModel[] {
       // Skip malformed files
     }
   }
-  return models;
+  // A program or copybook added again as a new version: only the latest one counts.
+  return latestVersions(models.filter((m) => typeof m.sourceFile === "string"));
 }
 
 // ---------------------------------------------------------------------------

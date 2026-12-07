@@ -24,6 +24,7 @@
  */
 
 import { basename } from "node:path";
+import { withoutVersion } from "../raw-version.js";
 import { parseOperands, runProgram, subparameters, tsoCommands, unquote, type ParsedOperands } from "./parser.js";
 import type {
   DatasetUse,
@@ -72,9 +73,10 @@ export function emptyLibrary(): JclLibrary {
   return { procs: new Map(), includes: new Map() };
 }
 
-/** The file's name without folders or extension, upper case: the member name. */
+/** The file's name without folders, extension or version suffix, upper case: the member
+ *  name. PAYPROC_v2.jcl is a new version of member PAYPROC. */
 export function memberName(sourceFile: string): string {
-  return basename(sourceFile).replace(/\.[^.]+$/, "").toUpperCase();
+  return basename(withoutVersion(sourceFile)).replace(/\.[^.]+$/, "").toUpperCase();
 }
 
 // ---------------------------------------------------------------------------

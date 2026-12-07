@@ -5,6 +5,7 @@
 import type { CobolCodeModel, CodeSummary } from "./extractors.js";
 import type { DataItemNode } from "./types.js";
 import type { NormalizedCodeModel } from "../code-analysis.js";
+import { withoutVersion } from "../raw-version.js";
 
 // ---------------------------------------------------------------------------
 // Program page
@@ -170,7 +171,8 @@ function renderDataRow(item: DataItemNode, lines: string[]): void {
 // ---------------------------------------------------------------------------
 
 export function generateCopybookPage(model: CobolCodeModel): { path: string; content: string } {
-  const name = model.sourceFile.replace(/\.(cpy|cbl|cob)$/i, "");
+  // A new version of a copybook (EMP-REC_v2.cpy) is the same copybook, on the same page.
+  const name = withoutVersion(model.sourceFile).replace(/\.(cpy|cbl|cob)$/i, "");
   const lines: string[] = [];
 
   lines.push("---");

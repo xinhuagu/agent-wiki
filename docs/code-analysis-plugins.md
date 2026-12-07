@@ -120,6 +120,8 @@ interface CodeQuery {
 }
 ```
 
+`parsedDir` holds what was parsed from every file, earlier versions included: `raw_ingest` adds a changed file as `name_v2.ext` and keeps the old one. A plugin that builds from all of it keeps only the latest version of each file, with `latestVersions` from `src/raw-version.ts`, and takes names from the file name without the version (`withoutVersion`). Otherwise the old file's calls and fields stay in the graph next to the new ones.
+
 The core answers `trace_variable`, `impact`, `procedure_flow` and `dataflow_edges` for every plugin, from the normalized model and the graph. A query type that only makes sense for one language belongs to its plugin: COBOL's `field_lineage` (`src/cobol/lineage-query.ts`) reads `raw/parsed/cobol/field-lineage.json` through `readRaw` and returns its own JSON. code_query lists a plugin's query types and parameters only in a workspace that uses the plugin; with `language`, the named plugin answers.
 
 ### `NormalizedCodeModel`

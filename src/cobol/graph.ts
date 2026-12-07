@@ -5,6 +5,7 @@
  */
 
 import { basename } from "node:path";
+import { withoutVersion } from "../raw-version.js";
 import { KnowledgeGraphBuilder, canonicalNodeId, type ConfidenceLevel, type NodeKind } from "../code-graph.js";
 
 export * from "../code-graph.js";
@@ -27,11 +28,13 @@ export * from "../code-graph.js";
  *   2. Programs with a PROGRAM-ID always use that id (already extension-free).
  *   3. Programs whose PROGRAM-ID is missing fall back to the filename
  *      stripped of its extension, consistent with copybook handling.
+ *   4. A version suffix is dropped too: EMP-REC_v2.cpy is a new version of
+ *      copybook EMP-REC (raw_ingest names a changed file that way).
  *
  * Supported extensions: .cbl, .cob, .cpy (case-insensitive).
  */
 export function stripSourceExtension(filename: string): string {
-  return basename(filename).replace(/\.(cpy|cbl|cob)$/i, "");
+  return basename(withoutVersion(filename)).replace(/\.(cpy|cbl|cob)$/i, "");
 }
 
 /**
@@ -117,7 +120,7 @@ export function populateGraphFromCobol(
         dataItemCount: model.dataItems.length,
         // The page code_parse writes for this file, so other plugins can link to it.
         wikiPage: isCpy
-          ? `cobol/copybooks/${model.sourceFile.replace(/\.(cpy|cbl|cob)$/i, "").toLowerCase()}.md`
+          ? `cobol/copybooks/${withoutVersion(model.sourceFile).replace(/\.(cpy|cbl|cob)$/i, "").toLowerCase()}.md`
           : `cobol/programs/${(model.programId || "UNKNOWN").toLowerCase()}.md`,
         ...(isCpy ? {} : { files: programFiles(model) }),
       },

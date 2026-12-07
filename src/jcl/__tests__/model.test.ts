@@ -301,6 +301,31 @@ describe("PROCs", () => {
     expect(dd("NUL").dummy).toBe(true);
   });
 
+  it("reads /dev/null and NULLFILE as dummy on their own, quoted or not, and makes no dataset of them", () => {
+    const { jobs } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB",
+          "//S EXEC PGM=RPT",
+          "//OUT DD PATH='/dev/null',PATHOPTS=OWRONLY",
+          "//NUL1 DD DSN=NULLFILE",
+          "//NUL2 DD DSN='NULLFILE'",
+          "//NUL3 DD DSNAME=nullfile",
+          "//REAL DD DSN='PROD.NULLFILE',DISP=SHR",
+        ),
+      },
+      "J.jcl",
+    );
+    const dds = jobs[0]!.steps[0]!.dds;
+    const dd = (name: string) => dds.find((d) => d.name === name)!;
+    for (const name of ["OUT", "NUL1", "NUL2", "NUL3"]) {
+      expect(dd(name).dummy, name).toBe(true);
+      expect(dd(name).dataset, name).toBeUndefined();
+    }
+    expect(dd("REAL").dummy).toBeUndefined();
+    expect(dd("REAL").dataset).toMatchObject({ dsn: "PROD.NULLFILE" });
+  });
+
   it("puts the job's in-stream data in place of a PROC's dataset, path or SYSOUT", () => {
     const { jobs } = jobsOf(
       {

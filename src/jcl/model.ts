@@ -637,12 +637,20 @@ function pathUse(pathopts: string | undefined): DatasetUse {
   return "unknown";
 }
 
+/** Whether a DD names the null device, which makes it dummy as DUMMY does: DSN=NULLFILE or
+ *  PATH='/dev/null', quoted or not. */
+function namesNullDevice(keywords: Record<string, string>): boolean {
+  const dsn = unquote((keywords.DSN ?? "").trim()).trim().toUpperCase();
+  const path = unquote((keywords.PATH ?? "").trim()).trim();
+  return dsn === "NULLFILE" || path === "/dev/null";
+}
+
 function ddFromDraft(draft: DDDraft): JclDD {
   const kw = draft.ops.keywords;
   const positional = draft.ops.positional.map((p) => p.trim().toUpperCase());
   const dd: JclDD = { name: draft.name, line: draft.line, sourceFile: draft.sourceFile, params: {} };
   if (draft.overridden) dd.overridden = draft.overridden;
-  if (positional.includes("DUMMY") || (kw.DSN ?? "").trim().toUpperCase() === "NULLFILE") dd.dummy = true;
+  if (positional.includes("DUMMY") || namesNullDevice(kw)) dd.dummy = true;
   if (positional[0] === "*" || positional[0] === "DATA") dd.instream = draft.instream ?? { lines: [], total: 0 };
   if (kw.SYSOUT !== undefined) dd.sysout = unquote(subparameters(kw.SYSOUT)[0] ?? "") || "*";
 

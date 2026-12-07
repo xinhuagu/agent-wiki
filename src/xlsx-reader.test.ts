@@ -85,6 +85,10 @@ describe("formatCellNumber", () => {
     [1234.5678, "0.0#", "1234.57"],
     [1234.5, "0.0#", "1234.5"],
     [1234567, "#,##0,", "1,235"],
+    // A scaling comma can also sit at the end of the integer part, before the decimal point.
+    [1234567, "#,##0,.0", "1,234.6"],
+    [1234567, "0,,.00", "1.23"],
+    [1234567, '0,.0" K"', "1234.6 K"],
     [1234567, '#,##0.0,,"M"', "1.2M"],
     [12.5, '0.00\\ "kg"', "12.50 kg"],
     [0, '0;-0;"zero"', "zero"],
@@ -146,6 +150,9 @@ describe("formatCellNumber", () => {
     [0.378472222, "h:mm", "09:05"],
     [1.104166667, "[h]:mm:ss", "26:30:00"],
     [1, "yyyy-mm-dd", "1900-01-01"],
+    // A date alone is the day the serial falls on: the hidden time is not rounded into the next one.
+    [45366.99999999, "yyyy-mm-dd", "2024-03-15"],
+    [45366.99999999, "yyyy-mm-dd hh:mm:ss", "2024-03-16 00:00:00"],
     [59, "yyyy-mm-dd", "1900-02-28"],
     [60, "yyyy-mm-dd", "1900-02-29"],
     [61, "yyyy-mm-dd", "1900-03-01"],

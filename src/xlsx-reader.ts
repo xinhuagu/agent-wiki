@@ -396,7 +396,8 @@ function formatDate(serial: number, code: string, date1904: boolean): string {
   if (elapsed) return `${serial < 0 ? "-" : ""}${clock(Math.round(Math.abs(serial) * perDay))}`;
   let days = Math.floor(serial);
   let units = Math.round((serial - days) * perDay);
-  if (units >= perDay) { units -= perDay; days += 1; }
+  // Rounding the shown time can reach midnight; a date shown alone keeps the day it is on.
+  if (units >= perDay) { units -= perDay; if (hasTime) days += 1; }
   if (!hasDate) return clock(units);
 
   let date: string;
@@ -549,6 +550,8 @@ export function formatCellNumber(value: number, format: string, date1904 = false
 
   const digits = codeOf(chars.slice(first, exponent >= 0 ? exponent : last + 1));
   const [intCode = "", fracCode = ""] = digits.split(".");
+  // So do commas ending the integer part, before the decimal point: #,##0,.0 shows thousands.
+  if (digits.includes(".")) for (let n = /,+$/.exec(intCode)?.[0].length ?? 0; n > 0; n--) scale /= 1000;
   const maxDecimals = (fracCode.match(/[0#?]/g) ?? []).length;
   const minDecimals = (fracCode.match(/0/g) ?? []).length;
   const minInt = (intCode.match(/0/g) ?? []).length;

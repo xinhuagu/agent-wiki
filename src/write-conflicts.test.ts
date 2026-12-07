@@ -168,6 +168,26 @@ describe("wiki_write possible_conflicts", () => {
     expect(pagesOf(3)).toEqual(["yolo-history.md", "yolo-survey.md"]);
   });
 
+  it("tells claims about two subjects apart: each is reported, and a decision on one does not settle the other", async () => {
+    const platform = (title: string, body: string) => `---\ntitle: ${title}\ntype: concept\ntags: [platform]\nsources: [raw/notes.md]\n---\n${body}`;
+    wiki.write("platform-a.md", platform("Platform A", "Service A requires Java 17. Service B requires Java 17."));
+    wiki.write("platform-b.md", platform("Platform B", "Service A requires Java 21. Service B requires Java 21."));
+    const both = wiki.contradictionState().active;
+    expect(both.map((c) => [c.kind, c.claim, c.subject])).toEqual([
+      ["version", "requires java ?", "service a"],
+      ["version", "requires java ?", "service b"],
+    ]);
+
+    // Only Service A disagrees when the decision is made; Service B disagrees afterwards.
+    wiki.write("platform-b.md", platform("Platform B", "Service A requires Java 21. Service B requires Java 17."));
+    const decided = await call("wiki_admin", { action: "reconcile", page_a: "platform-a.md", page_b: "platform-b.md", winner: "platform-b.md", note: "The 3.0 notes." });
+    expect(decided).toMatchObject({ ok: true, reconciled_claims: ["requires java ?"] });
+    wiki.write("platform-b.md", platform("Platform B", "Service A requires Java 21. Service B requires Java 21."));
+    const state = wiki.contradictionState();
+    expect(state.reconciled.map((c) => c.subject)).toEqual(["service a"]);
+    expect(state.active.map((c) => c.subject)).toEqual(["service b"]);
+  });
+
   it("is off when lint.checkContradictions is off", async () => {
     wiki.config.lint.checkContradictions = false;
     expect(await write("yolo-history.md", page("YOLO History", "YOLO was released in 2016."))).not.toHaveProperty("possible_conflicts");

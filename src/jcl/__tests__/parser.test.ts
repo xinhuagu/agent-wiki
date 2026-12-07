@@ -68,6 +68,28 @@ describe("parseJcl", () => {
     expect(ast.statements[3]!.instream).toEqual({ lines: ["//NOT A STATEMENT"], total: 1 });
   });
 
+  it("ends DD * data at the next statement also when DLM names another delimiter, as JES2 does", () => {
+    const ast = parseJcl(
+      [
+        "//ONE  EXEC PGM=IKJEFT01",
+        "//SYSTSIN DD *,DLM=@@",
+        " RUN PROGRAM(PAYDB2)",
+        "/* IS DATA HERE",
+        "//TWO  EXEC PGM=PAYROLL",
+        "//IN   DD DSN=PROD.IN,DISP=SHR",
+        "//THREE EXEC PGM=X",
+        "//SYSIN DD *,DLM=@@",
+        " CARD",
+        "@@",
+        "//FOUR EXEC PGM=Y",
+      ].join("\n"),
+      "X.jcl",
+    );
+    expect(ast.statements.map((s) => s.name)).toEqual(["ONE", "SYSTSIN", "TWO", "IN", "THREE", "SYSIN", "FOUR"]);
+    expect(ast.statements[1]!.instream).toEqual({ lines: [" RUN PROGRAM(PAYDB2)", "/* IS DATA HERE"], total: 2 });
+    expect(ast.statements[5]!.instream).toEqual({ lines: [" CARD"], total: 1 });
+  });
+
   it("reads data with no DD in front of it as SYSIN, as the system does", () => {
     const ast = parseJcl(["//S1 EXEC PGM=X", "DATA LINE 1", "DATA LINE 2", "/*"].join("\n"), "X.jcl");
     expect(ast.statements[1]).toMatchObject({ name: "SYSIN", op: "DD", operands: "*", instream: { total: 2 } });

@@ -300,6 +300,29 @@ describe("PROCs", () => {
     expect(dd("NUL").dummy).toBe(true);
   });
 
+  it("puts the job's in-stream data in place of a PROC's dataset, path or SYSOUT", () => {
+    const { jobs } = jobsOf(
+      {
+        "INP.proc": lines(
+          "//INP PROC",
+          "//S EXEC PGM=RPT",
+          "//IN DD PATH='/u/app/input',PATHOPTS=ORDONLY",
+          "//CTL DD DSN=PROD.CTL,DISP=SHR",
+          "//PRT DD SYSOUT=A",
+          "//  PEND",
+        ),
+        "J.jcl": lines("//J JOB", "//STEP1 EXEC INP", "//S.IN DD *", "A", "/*", "//S.CTL DD *", "B", "/*", "//S.PRT DD *", "C", "/*"),
+      },
+      "J.jcl",
+    );
+    for (const dd of jobs[0]!.steps[0]!.dds) {
+      expect(dd.instream, dd.name).toBeDefined();
+      expect(dd.dataset, dd.name).toBeUndefined();
+      expect(dd.sysout, dd.name).toBeUndefined();
+      expect(dd.params, dd.name).toEqual({});
+    }
+  });
+
   it("keeps the values the calling EXEC gives over a SET in the PROC", () => {
     const { jobs } = jobsOf(
       {

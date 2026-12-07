@@ -556,8 +556,8 @@ function mergeDD(base: DDDraft, over: DDDraft): void {
     delete base.instream;
   }
   if (overPositional.includes("*") || overPositional.includes("DATA")) {
-    // In-stream data replaces the dataset.
-    for (const key of ["DSN", "DISP"]) {
+    // In-stream data replaces the dataset, the UNIX file or the SYSOUT.
+    for (const key of ["DSN", "DISP", "PATH", "PATHOPTS", "PATHDISP", "PATHMODE", "SYSOUT"]) {
       delete keywords[key];
       const at = order.indexOf(key);
       if (at >= 0) order.splice(at, 1);

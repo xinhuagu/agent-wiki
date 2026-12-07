@@ -17,7 +17,7 @@ export const EMBEDDING_PACKAGES = ["@huggingface/transformers", "@xenova/transfo
 
 export const EMBEDDING_INSTALL_HINT =
   "Hybrid search needs an embedding package installed next to agent-wiki: npm install @huggingface/transformers " +
-  "(with npx: npx -y -p @agent-wiki/mcp -p @huggingface/transformers agent-wiki ...).";
+  "(with npx: npx -y -p @agent-wiki/cli -p @huggingface/transformers agent-wiki ...).";
 
 /** No embedding package could be loaded. The message says what to install. */
 export class EmbeddingUnavailableError extends Error {

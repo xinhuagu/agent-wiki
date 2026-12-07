@@ -155,7 +155,7 @@ export AGENT_WIKI_PLUGINS=cobol,jcl   # overrides `plugins` in .agent-wiki.yaml;
 Code and data live in separate directories. The tool is stateless — all state lives in the workspace:
 
 ```
-npx @agent-wiki/mcp serve --wiki-path ./config --workspace ./data
+npx @agent-wiki/cli serve --wiki-path ./config --workspace ./data
 ```
 
 This creates:

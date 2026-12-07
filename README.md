@@ -2,7 +2,7 @@
 
 **The LLM wiki that checks itself.** Your agent writes the pages. agent-wiki checks each page against the sources it cites, and when an answer is not safe to rely on, search tells the agent why.
 
-[![npm](https://img.shields.io/npm/v/@agent-wiki/mcp?label=%40agent-wiki%2Fmcp)](https://www.npmjs.com/package/@agent-wiki/mcp)
+[![npm](https://img.shields.io/npm/v/@agent-wiki/cli?label=%40agent-wiki%2Fcli)](https://www.npmjs.com/package/@agent-wiki/cli)
 [![CI](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml)
 [![MCP](https://img.shields.io/badge/protocol-MCP-blue)](https://modelcontextprotocol.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -27,7 +27,7 @@ A plain wiki or a RAG index answers from the page all the same. agent-wiki notic
 ## Try it in two minutes
 
 ```bash
-npm install -g @agent-wiki/mcp
+npm install -g @agent-wiki/cli
 agent-wiki init kestrel --demo
 cd kestrel
 ```
@@ -149,14 +149,14 @@ No pages found for "dark mode". Use wiki_write to create "note-dark-mode.md".
 Create a knowledge base, then point your MCP client at it.
 
 ```bash
-npm install -g @agent-wiki/mcp
+npm install -g @agent-wiki/cli
 agent-wiki init ~/knowledge
 ```
 
 **Claude Code:**
 
 ```bash
-claude mcp add agent-wiki -- npx -y @agent-wiki/mcp serve --wiki-path ~/knowledge
+claude mcp add agent-wiki -- npx -y @agent-wiki/cli serve --wiki-path ~/knowledge
 ```
 
 Or install it as a skill as well: `agent-wiki install claude-code`.
@@ -171,7 +171,7 @@ Add this to `claude_desktop_config.json`, `~/.cursor/mcp.json` or `~/.codeium/wi
   "mcpServers": {
     "agent-wiki": {
       "command": "npx",
-      "args": ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
+      "args": ["-y", "@agent-wiki/cli", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
     }
   }
 }
@@ -190,7 +190,7 @@ Add this to `.vscode/mcp.json`:
     "agent-wiki": {
       "type": "stdio",
       "command": "npx",
-      "args": ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
+      "args": ["-y", "@agent-wiki/cli", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
     }
   }
 }
@@ -206,7 +206,7 @@ Add this to `~/.codex/config.toml`:
 ```toml
 [mcp_servers.agent-wiki]
 command = "npx"
-args = ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
+args = ["-y", "@agent-wiki/cli", "serve", "--wiki-path", "/absolute/path/to/knowledge"]
 ```
 
 </details>
@@ -325,6 +325,13 @@ It answers from pages your agent compiled, not from chunks. You can keep a RAG i
 <summary><b>Can people review pages?</b></summary>
 
 Yes: `agent-wiki verify <page> --by human:<id>`. A page someone reviewed counts as `human-reviewed` until its content changes. The review is a signal, not access control: anyone who can call the tool can record one ([known limit](docs/tools.md#reading-okf-v03-pages)).
+
+</details>
+
+<details>
+<summary><b>Where did <code>@agent-wiki/mcp</code> go?</b></summary>
+
+It is the same tool under a new name: `@agent-wiki/cli` from 0.23. The command is still `agent-wiki`, and the MCP server still runs with `serve`. To switch, run `npm uninstall -g @agent-wiki/mcp && npm install -g @agent-wiki/cli`, and in an MCP client config replace `@agent-wiki/mcp` with `@agent-wiki/cli`.
 
 </details>
 

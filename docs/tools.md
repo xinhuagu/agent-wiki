@@ -289,7 +289,7 @@ Hybrid mode re-ranks BM25 candidates using dense vector similarity, improving re
    |------------------------|---------|
    | In a project | `npm install @huggingface/transformers` |
    | Installed globally | `npm install -g @huggingface/transformers` |
-   | With npx | Name both packages: `npx -y -p @agent-wiki/mcp -p @huggingface/transformers agent-wiki serve ...` |
+   | With npx | Name both packages: `npx -y -p @agent-wiki/cli -p @huggingface/transformers agent-wiki serve ...` |
 
    `@xenova/transformers`, the older name of the same library, is used if it is the one installed.
 

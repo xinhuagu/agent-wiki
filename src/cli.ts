@@ -4,11 +4,11 @@
  * CLI entry point for agent-wiki.
  *
  * Usage:
- *   npx @agent-wiki/mcp                  # start MCP server (stdio)
- *   npx @agent-wiki/mcp --wiki-path /kb  # custom wiki root
- *   npx @agent-wiki/mcp init ./my-kb     # initialize a new knowledge base
- *   npx @agent-wiki/mcp init ./demo --demo  # a workspace with something in it
- *   npx @agent-wiki/mcp raw-add notes.md # add a source file (or its next version)
+ *   npx @agent-wiki/cli                  # start MCP server (stdio)
+ *   npx @agent-wiki/cli --wiki-path /kb  # custom wiki root
+ *   npx @agent-wiki/cli init ./my-kb     # initialize a new knowledge base
+ *   npx @agent-wiki/cli init ./demo --demo  # a workspace with something in it
+ *   npx @agent-wiki/cli raw-add notes.md # add a source file (or its next version)
  */
 
 import { Command } from "commander";
@@ -20,7 +20,7 @@ import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
 import { runServer, handleTool } from "./server.js";
 import { VERSION } from "./version.js";
-import { copySkillReferences } from "./skill-install.js";
+import { copySkillReferences, PACKAGE_NAME, setMcpServerEntry } from "./skill-install.js";
 import {
   formatDemoCreated, formatRawAdd, formatRawRefresh, formatSearch, formatStatus, formatWorklist,
   type RawAddOutput, type RawRefreshOutput, type SearchOutput, type WorklistOutput,
@@ -595,19 +595,15 @@ program
       }
 
       const servers = (mcpConfig.mcpServers ?? mcpConfig) as Record<string, unknown>;
-      if (!servers["agent-wiki"]) {
-        const wikiPath = resolve(opts.wikiPath ?? ".");
-        servers["agent-wiki"] = {
-          command: "npx",
-          args: ["-y", "@agent-wiki/mcp", "serve", "--wiki-path", wikiPath],
-        };
+      const entry = setMcpServerEntry(servers, resolve(opts.wikiPath ?? "."));
+      if (entry === "kept") {
+        console.log(`MCP server already configured in ${mcpPath}`);
+      } else {
         // Write back — use mcpServers key if it was already used, else top-level
         const output = mcpConfig.mcpServers ? mcpConfig : { mcpServers: servers };
         mkdirSync(dirname(mcpPath), { recursive: true });
         writeFileSync(mcpPath, JSON.stringify(output, null, 2) + "\n");
-        console.log(`MCP server added: ${mcpPath}`);
-      } else {
-        console.log(`MCP server already configured in ${mcpPath}`);
+        console.log(entry === "added" ? `MCP server added: ${mcpPath}` : `MCP server now runs ${PACKAGE_NAME}, the package's new name: ${mcpPath}`);
       }
 
       console.log("\nRestart AceClaw daemon to activate:");

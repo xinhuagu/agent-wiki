@@ -14,6 +14,7 @@ import { combineFieldLineage, buildFieldLineage, generateFieldLineagePage } from
 import { buildCallBoundLineage } from "./call-boundary-lineage.js";
 import { buildDb2TableLineage } from "./db2-table-lineage.js";
 import { generateProgramPage, generateCopybookPage, generateCallGraphPage } from "./wiki-gen.js";
+import { fieldLineageQuery } from "./lineage-query.js";
 import type { CobolAST, DataItemNode } from "./types.js";
 import type { CobolCodeModel } from "./extractors.js";
 import {
@@ -298,6 +299,7 @@ export const cobolPlugin: CodeAnalysisPlugin = {
   id: "cobol",
   languages: ["COBOL"],
   extensions: [".cbl", ".cob", ".cpy"],
+  queries: { field_lineage: fieldLineageQuery },
 
   parse(source: string, filename: string): CobolAST {
     return parse(source, filename);

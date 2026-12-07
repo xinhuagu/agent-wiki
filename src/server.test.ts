@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { usePlugins } from "./__tests__/use-plugins.js";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { join } from "node:path";
@@ -3256,6 +3257,7 @@ describe("server tool: wiki_graph", () => {
 });
 
 describe("consolidated tool: code_query", () => {
+  usePlugins();
   beforeEach(cleanUp);
   afterEach(cleanUp);
 
@@ -3554,6 +3556,7 @@ Detail content here.`);
 });
 
 describe("backward compat: legacy tool names still work via handleTool", () => {
+  usePlugins();
   beforeEach(cleanUp);
   afterEach(cleanUp);
 
@@ -3692,6 +3695,7 @@ Content for backward compatibility test.`);
 });
 
 describe("evidence envelope coverage: raw_* and code_* tools", () => {
+  usePlugins();
   beforeEach(cleanUp);
   afterEach(cleanUp);
 

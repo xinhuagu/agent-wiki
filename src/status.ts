@@ -8,6 +8,7 @@
  */
 
 import { aggregateSourceCoverage, type SourceCoverage } from "./evidence-report.js";
+import { pluginNote } from "./plugins.js";
 import { VERSION } from "./version.js";
 import { buildWorklist, type Worklist } from "./worklist.js";
 import type { Wiki } from "./wiki.js";
@@ -23,6 +24,9 @@ export interface WorkspaceStatus {
   due: Worklist["summary"];
   /** The last `lint` entry of wiki/log.md, or null when lint has not run. */
   lastLint: { at: string; summary: string } | null;
+  /** The language plugins the workspace uses, where that came from (WikiConfig.plugins),
+   *  and a note when it is worth one: on because of raw/parsed/, or a name this version lacks. */
+  plugins: { enabled: string[]; from: string; note: string | null };
 }
 
 export function buildStatus(wiki: Wiki): WorkspaceStatus {
@@ -35,6 +39,7 @@ export function buildStatus(wiki: Wiki): WorkspaceStatus {
     raw: { total: coverage.totalRaw, cited: coverage.coveredRaw, uncited: coverage.uncoveredRaw },
     due: buildWorklist(wiki, { limit: 1 }).summary,
     lastLint: lint ? { at: lint.time, summary: lint.summary } : null,
+    plugins: { ...wiki.config.plugins, note: pluginNote(wiki.config) },
   };
 }
 

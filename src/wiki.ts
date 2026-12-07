@@ -29,6 +29,7 @@ import matter from "gray-matter";
 import { moveToNativeKeys, withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags, isOkfActor, okfTrust, parseOkfTimestamp, readVerified, sameContent, type OkfTrust } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
+import { BUNDLED_PLUGIN_IDS } from "./plugins.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
 import { extractText, extractDocument, guessMime } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
@@ -409,6 +410,13 @@ export interface WikiConfig {
   /** Which tools the MCP server lists (`tools` in .agent-wiki.yaml, or AGENT_WIKI_TOOLS):
    *  `all` (the default) or `core`, six tools for the common work. The CLI is not limited. */
   tools: ToolSet;
+  /**
+   * Language plugins this workspace uses (src/plugins.ts), and where that came from:
+   * AGENT_WIKI_PLUGINS (`env`), `plugins` in .agent-wiki.yaml (`config`), or neither
+   * (`default`: none). A workspace that sets neither and has raw/parsed/<id>/ from
+   * before the setting existed keeps those plugins (`parsed`).
+   */
+  plugins: { enabled: string[]; from: "env" | "config" | "parsed" | "default" };
   /** Auto-linking configuration. */
   autoLink: {
     /** When false, wiki_write skips auto-link injection. Default: true. */
@@ -458,6 +466,20 @@ const SYSTEM_PAGES = new Set([
   "timeline.md",
   "evidence-report.md",
 ]);
+
+/** Plugin names from AGENT_WIKI_PLUGINS or `plugins` (a list, or one string of names). */
+function pluginNames(value: unknown): string[] {
+  const items = Array.isArray(value) ? value.map(String) : typeof value === "string" ? value.split(/[\s,]+/) : [];
+  return [...new Set(items.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+}
+
+/** The plugins a workspace uses: see WikiConfig.plugins. */
+function resolvePlugins(env: string | undefined, raw: Record<string, unknown>, rawDir: string): WikiConfig["plugins"] {
+  if (env !== undefined) return { enabled: pluginNames(env), from: "env" };
+  if ("plugins" in raw) return { enabled: pluginNames(raw.plugins), from: "config" };
+  const parsed = BUNDLED_PLUGIN_IDS.filter((id) => existsSync(join(rawDir, "parsed", id)));
+  return parsed.length > 0 ? { enabled: parsed, from: "parsed" } : { enabled: [], from: "default" };
+}
 
 /**
  * Resolve a boolean config flag from (env var, YAML value), with the env var
@@ -832,11 +854,13 @@ _Chronological view of all knowledge in this wiki._
       ? configuredDirs.map(d => resolve(root, d))   // relative to config root
       : [workspace];                                  // secure default
 
+    const rawDir = join(workspace, wikiData.raw_path ?? "raw");
+
     return {
       configRoot: root,
       workspace,
       wikiDir: join(workspace, wikiData.path ?? "wiki"),
-      rawDir: join(workspace, wikiData.raw_path ?? "raw"),
+      rawDir,
       schemasDir: join(workspace, wikiData.schemas_path ?? "schemas"),
       lint: {
         checkOrphans: (lintData.check_orphans as boolean) ?? true,
@@ -862,6 +886,7 @@ _Chronological view of all knowledge in this wiki._
         enabled: (autoLinkData.enabled as boolean) ?? true,
       },
       tools: String(process.env.AGENT_WIKI_TOOLS ?? raw.tools ?? "all").trim().toLowerCase() === "core" ? "core" : "all",
+      plugins: resolvePlugins(process.env.AGENT_WIKI_PLUGINS, raw, rawDir),
       evidence: {
         // Default: false. Phase 2a (warn + stamp) is the safe shipping
         // posture; flip this only after the maintainer reviews telemetry

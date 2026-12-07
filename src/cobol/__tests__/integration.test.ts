@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { usePlugins } from "../../__tests__/use-plugins.js";
 import { mkdtempSync, rmSync, readFileSync, existsSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { tmpdir } from "os";
@@ -8,6 +9,7 @@ import { handleTool } from "../../server.js";
 const FIXTURES = resolve(process.cwd(), "src/cobol/__tests__/fixtures");
 
 describe("COBOL MCP tools integration", () => {
+  usePlugins();
   let wiki: Wiki;
   let tmp: string;
 
@@ -1170,9 +1172,9 @@ describe("COBOL MCP tools integration", () => {
     expect(mapContent).toContain("unresolved");
   });
 
-  it("rejects unsupported file types", async () => {
+  it("rejects a file no plugin reads, naming the ones there are", async () => {
     await expect(handleTool(wiki, "code_parse", { path: "readme.md" }))
-      .rejects.toThrow(/Unsupported file type/);
+      .rejects.toThrow(/No language plugin of this workspace reads \.md files\. It uses cobol \(\.cbl, \.cob, \.cpy\) and jcl/);
   });
 
   it("code_impact fails clearly when no compiled graph exists", async () => {

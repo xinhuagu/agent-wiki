@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { withPlugins } from "./__tests__/use-plugins.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -308,8 +309,10 @@ describe("importOkfBundle", () => {
 
   it("does not import onto a path a code-analysis plugin deletes or regenerates on rebuild", async () => {
     writeTree(BUNDLE, { ...GOOD, "cobol/field-lineage.md": "---\ntype: Note\n---\nA bundle page on a plugin's path.\n", "cobol/notes.md": "---\ntype: Note\n---\nFree path.\n" });
-    const wiki = Wiki.init(WS);
-    const r = await admin(wiki, { path: BUNDLE });
+    const { wiki, r } = await withPlugins(async () => {
+      const wiki = Wiki.init(WS);
+      return { wiki, r: await admin(wiki, { path: BUNDLE }) };
+    });
     expect(r.ok).toBe(true);
     expect(r.imported).toContain("cobol/notes.md");
     expect(r.imported).not.toContain("cobol/field-lineage.md");

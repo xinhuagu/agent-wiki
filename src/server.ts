@@ -37,15 +37,10 @@ import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } fro
 import matter from "gray-matter";
 import { VERSION } from "./version.js";
 import { RequestQueue } from "./queue.js";
-import { registerPlugin, getPlugin, getPluginForFile, listPlugins, pluginsInGraphOrder, pluginsReadingGraph, summarizeModel, type CodeAnalysisPlugin } from "./code-analysis.js";
-import { cobolPlugin } from "./cobol/plugin.js";
-import { jclPlugin } from "./jcl/plugin.js";
+import { PluginSet, summarizeModel, type CodeAnalysisPlugin, type CodeQuery } from "./code-analysis.js";
+import { loadWorkspacePlugins, noPluginFor, noPluginsEnabled, pluginNote, workspacePlugins } from "./plugins.js";
 import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf, mergeGraphs } from "./code-graph.js";
 import type { CodeProcedure, CodeRelation, NormalizedCodeModel } from "./code-analysis.js";
-import type { SerializedFieldLineage, SerializedInferredFieldLineageEntry } from "./cobol/field-lineage.js";
-import type { SerializedCallBoundLineageEntry } from "./cobol/call-boundary-lineage.js";
-import type { SerializedDb2LineageEntry } from "./cobol/db2-table-lineage.js";
-import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
 import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./code-graph.js";
 import { recordDispute, withdrawDispute } from "./disputes.js";
 import { disputeCandidates } from "./dispute-candidates.js";
@@ -54,12 +49,10 @@ import { buildStatus, pagesWithoutSources } from "./status.js";
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
 
-// Register built-in plugins
-registerPlugin(cobolPlugin);
-registerPlugin(jclPlugin);
-
 export function createServer(wikiPath?: string, workspace?: string): Server {
   const wiki = new Wiki(wikiPath, workspace);
+  const note = pluginNote(wiki.config);
+  if (note) console.error(`[agent-wiki] ${note}`);
   const server = new Server(
     { name: "agent-wiki", version: VERSION },
     { capabilities: { tools: {} } }
@@ -67,8 +60,10 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
 
   // ── List Tools ──────────────────────────────────────────────
 
-  const listed = listedTools(wiki.config.tools);
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed }));
+  // The code tools are listed only when the workspace uses a language plugin (src/plugins.ts).
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: listedTools(wiki.config.tools, await loadWorkspacePlugins(wiki)),
+  }));
 
   // ── Call Tool (with concurrency control) ────────────────────
 
@@ -142,8 +137,8 @@ const CORE_SETTING = "tools: core in .agent-wiki.yaml, or AGENT_WIKI_TOOLS=core"
 
 /** The tools a server lists under a tool set. Under `core`, wiki_admin shows only its core
  *  actions and their parameters. */
-export function listedTools(set: ToolSet): ToolDefinition[] {
-  const all = toolDefinitions();
+export function listedTools(set: ToolSet, plugins: PluginSet = new PluginSet()): ToolDefinition[] {
+  const all = toolDefinitions(plugins);
   if (set !== "core") return all;
   return all.filter((t) => CORE_TOOLS.includes(t.name)).map((t) => (t.name === "wiki_admin" ? coreAdmin(t) : t));
 }
@@ -189,9 +184,10 @@ export interface ToolDefinition {
   inputSchema: { type: "object"; properties: Record<string, { description?: string; enum?: string[] } & Record<string, unknown>>; required?: string[] };
 }
 
-/** Every tool the server offers, as `tools: all` lists them. */
-export function toolDefinitions(): ToolDefinition[] {
-  return [
+/** Every tool the server offers, as `tools: all` lists them. The code tools come with the
+ *  workspace's language plugins: without one, they are not listed. */
+export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefinition[] {
+  const tools: ToolDefinition[] = [
       // ═══════════════════════════════════════════════════════
       //  RAW LAYER — Immutable source documents
       // ═══════════════════════════════════════════════════════
@@ -858,117 +854,128 @@ export function toolDefinitions(): ToolDefinition[] {
       },
       // knowledge_ingest_batch, knowledge_digest_write folded into knowledge_ingest
 
-      // ═══════════════════════════════════════════════════════
-      //  CODE ANALYSIS — Parse source files into structured knowledge
-      // ═══════════════════════════════════════════════════════
-      {
-        name: "code_parse",
-        description:
-          "Parse a source file from raw/ into structured code knowledge (AST, normalized model, summary). Supports COBOL (.cbl, .cob, .cpy) and JCL (.jcl, .proc, .prc). Persists artifacts under raw/parsed/<language>/ and writes wiki pages (COBOL programs and copybooks; JCL jobs, PROCs and the batch flow). Optionally traces all references to a variable.",
-        inputSchema: {
-          type: "object" as const,
-          properties: {
-            path: {
-              type: "string",
-              description: "Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
-            },
-            trace_variable: {
-              type: "string",
-              description: "Optional: variable name to trace (e.g. 'WS-TOTAL-SALARY')",
-            },
+  ];
+  return [...tools, ...codeToolDefinitions(plugins)];
+}
+
+/**
+ * code_parse and code_query for the workspace's language plugins: the languages they
+ * read, and the query types and parameters a plugin adds (COBOL: field_lineage). A
+ * workspace with no plugin gets neither.
+ */
+function codeToolDefinitions(plugins: PluginSet): ToolDefinition[] {
+  const list = plugins.list();
+  if (list.length === 0) return [];
+  const languages = list.map((p) => `${p.languages.join("/")} (${p.extensions.join(", ")})`).join(" and ");
+  const pluginQueries: Array<[string, CodeQuery]> = [];
+  for (const plugin of list) {
+    for (const [type, query] of Object.entries(plugin.queries ?? {})) {
+      if (!CORE_QUERY_TYPES.includes(type) && !pluginQueries.some(([t]) => t === type)) pluginQueries.push([type, query]);
+    }
+  }
+  const queryTypes = [...CORE_QUERY_TYPES, ...pluginQueries.map(([type]) => type)];
+  const pluginParameters: Record<string, { type: string; description: string; enum?: string[] }> = {};
+  for (const [, query] of pluginQueries) Object.assign(pluginParameters, query.parameters ?? {});
+  return [
+    {
+      name: "code_parse",
+      description:
+        `Parse a source file from raw/ into structured code knowledge (AST, normalized model, summary). This workspace's language plugins read ${languages}. Persists artifacts under raw/parsed/<language>/ and writes wiki pages for what it parses. Optionally traces all references to a variable.`,
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          path: {
+            type: "string",
+            description: "Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
           },
-          required: ["path"],
-        },
-      },
-      {
-        name: "code_query",
-        description:
-          "Query parsed code knowledge. Select `query_type` to control behavior:\n" +
-          "- `trace_variable`: Trace all references to a variable in a parsed source file — shows where it is read, written, or passed, grouped by section/paragraph.\n" +
-          "- `impact`: Query the compiled knowledge graph for downstream impact — returns affected programs, copybooks, or datasets grouped by dependency depth, with evidence and uncertainty markers.\n" +
-          "- `procedure_flow`: Query parsed procedure/section PERFORM flow for one source file — returns section-level and paragraph-level flow, optionally focused on one procedure.\n" +
-          "- `field_lineage`: Query compiled field-lineage artifacts — returns deterministic and inferred matches for one field, optionally narrowed to a copybook or qualified name.\n" +
-          "- `dataflow_edges`: Query field-level dataflow edges — MOVE/COMPUTE/ADD assignment, EXEC SQL host-variable, and CALL USING parameter edges. Filter by `from`/`to`, or set `field`+`transitive: true` to follow chains across the full graph.",
-        inputSchema: {
-          type: "object" as const,
-          properties: {
-            query_type: {
-              type: "string",
-              enum: ["trace_variable", "impact", "procedure_flow", "field_lineage", "dataflow_edges"],
-              description: "Query type: trace_variable, impact, procedure_flow, field_lineage, or dataflow_edges",
-            },
-            path: {
-              type: "string",
-              description: "[trace_variable/procedure_flow/dataflow_edges] Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
-            },
-            variable: {
-              type: "string",
-              description: "[trace_variable] Variable name to trace (e.g. 'WS-TOTAL-SALARY')",
-            },
-            node_id: {
-              type: "string",
-              description: "[impact] Canonical node ID or logical name (e.g. 'copybook:DATE-UTILS' or 'DATE-UTILS')",
-            },
-            kind: {
-              type: "string",
-              description: "[impact] Optional node kind: program, copybook, dataset, job, or step",
-            },
-            max_depth: {
-              type: "number",
-              description: "[impact/dataflow_edges] Maximum traversal depth (default: 10)",
-            },
-            language: {
-              type: "string",
-              description: "[impact/field_lineage] Compiled language artifact set to read: 'cobol' or 'jcl'. Impact without it reads every parsed language's graph together, so a program's impact reaches the JCL steps and jobs that run it; field_lineage defaults to 'cobol'",
-            },
-            procedure: {
-              type: "string",
-              description: "[procedure_flow] Optional procedure/section/paragraph name to focus traversal from (e.g. 'A100-INIT')",
-            },
-            procedure_kind: {
-              type: "string",
-              description: "[procedure_flow] Optional procedure kind filter: section or paragraph",
-            },
-            field_name: {
-              type: "string",
-              description: "[field_lineage] Field name to query (e.g. 'CUSTOMER-ID')",
-            },
-            qualified_name: {
-              type: "string",
-              description: "[field_lineage] Optional qualified field path (e.g. 'CUSTOMER-REC.CUSTOMER-ID')",
-            },
-            copybook: {
-              type: "string",
-              description: "[field_lineage] Optional copybook canonical id or logical name (e.g. 'copybook:CUSTOMER-A' or 'CUSTOMER-A')",
-            },
-            from: {
-              type: "string",
-              description: "[dataflow_edges] Filter: only edges whose source field matches (e.g. 'EMP-SALARY')",
-            },
-            to: {
-              type: "string",
-              description: "[dataflow_edges] Filter: only edges whose target field matches (e.g. 'WS-TOTAL-SALARY')",
-            },
-            field: {
-              type: "string",
-              description: "[dataflow_edges] Starting field for transitive traversal (requires transitive: true)",
-            },
-            transitive: {
-              type: "boolean",
-              description: "[dataflow_edges] Follow edges transitively from `field` (default: false)",
-            },
-            direction: {
-              type: "string",
-              enum: ["downstream", "upstream", "both"],
-              description: "[dataflow_edges] Traversal direction when transitive: true — downstream (default), upstream, or both",
-            },
+          trace_variable: {
+            type: "string",
+            description: "Optional: variable name to trace (e.g. 'WS-TOTAL-SALARY')",
           },
-          required: ["query_type"],
         },
+        required: ["path"],
       },
-      // code_trace_variable, code_impact folded into code_query
+    },
+    {
+      name: "code_query",
+      description:
+        "Query parsed code knowledge. Select `query_type` to control behavior:\n" +
+        "- `trace_variable`: Trace all references to a variable in a parsed source file — shows where it is read, written, or passed, grouped by section/paragraph.\n" +
+        "- `impact`: Query the compiled knowledge graph for downstream impact — returns affected programs, copybooks, or datasets grouped by dependency depth, with evidence and uncertainty markers.\n" +
+        "- `procedure_flow`: Query parsed procedure/section PERFORM flow for one source file — returns section-level and paragraph-level flow, optionally focused on one procedure.\n" +
+        "- `dataflow_edges`: Query field-level dataflow edges — MOVE/COMPUTE/ADD assignment, EXEC SQL host-variable, and CALL USING parameter edges. Filter by `from`/`to`, or set `field`+`transitive: true` to follow chains across the full graph." +
+        pluginQueries.map(([type, query]) => `\n- \`${type}\`: ${query.description}`).join(""),
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          query_type: {
+            type: "string",
+            enum: queryTypes,
+            description: `Query type: ${queryTypes.join(", ")}`,
+          },
+          path: {
+            type: "string",
+            description: "[trace_variable/procedure_flow/dataflow_edges] Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
+          },
+          variable: {
+            type: "string",
+            description: "[trace_variable] Variable name to trace (e.g. 'WS-TOTAL-SALARY')",
+          },
+          node_id: {
+            type: "string",
+            description: "[impact] Canonical node ID or logical name (e.g. 'copybook:DATE-UTILS' or 'DATE-UTILS')",
+          },
+          kind: {
+            type: "string",
+            description: "[impact] Optional node kind: program, copybook, dataset, job, or step",
+          },
+          max_depth: {
+            type: "number",
+            description: "[impact/dataflow_edges] Maximum traversal depth (default: 10)",
+          },
+          language: {
+            type: "string",
+            description: `[${["impact", ...pluginQueries.map(([type]) => type)].join("/")}] Language plugin whose compiled artifacts to read: ${list.map((p) => `'${p.id}'`).join(" or ")}. Impact without it reads every parsed language's graph together, so a program's impact reaches the steps and jobs that run it; a plugin's own query type is answered by the plugin that has it`,
+          },
+          procedure: {
+            type: "string",
+            description: "[procedure_flow] Optional procedure/section/paragraph name to focus traversal from (e.g. 'A100-INIT')",
+          },
+          procedure_kind: {
+            type: "string",
+            description: "[procedure_flow] Optional procedure kind filter: section or paragraph",
+          },
+          from: {
+            type: "string",
+            description: "[dataflow_edges] Filter: only edges whose source field matches (e.g. 'EMP-SALARY')",
+          },
+          to: {
+            type: "string",
+            description: "[dataflow_edges] Filter: only edges whose target field matches (e.g. 'WS-TOTAL-SALARY')",
+          },
+          field: {
+            type: "string",
+            description: "[dataflow_edges] Starting field for transitive traversal (requires transitive: true)",
+          },
+          transitive: {
+            type: "boolean",
+            description: "[dataflow_edges] Follow edges transitively from `field` (default: false)",
+          },
+          direction: {
+            type: "string",
+            enum: ["downstream", "upstream", "both"],
+            description: "[dataflow_edges] Traversal direction when transitive: true — downstream (default), upstream, or both",
+          },
+          ...pluginParameters,
+        },
+        required: ["query_type"],
+      },
+    },
   ];
 }
+
+/** The code_query types the core answers for every plugin; a plugin adds its own (CodeAnalysisPlugin.queries). */
+const CORE_QUERY_TYPES: readonly string[] = ["trace_variable", "impact", "procedure_flow", "dataflow_edges"];
 
 export type ContentBlock =
   | { type: "text"; text: string }
@@ -1045,11 +1052,8 @@ function parsedArtifactStem(plugin: CodeAnalysisPlugin, filePath: string): strin
 }
 
 async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<NormalizedCodeModel> {
-  const plugin = getPluginForFile(filePath);
-  if (!plugin) {
-    const supported = listPlugins().flatMap((p) => p.extensions).join(", ");
-    throw new Error(`Unsupported file type: ${filePath}. Supported extensions: ${supported}`);
-  }
+  const plugin = workspacePlugins(wiki).forFile(filePath);
+  if (!plugin) throw new Error(noPluginFor(wiki.config, workspacePlugins(wiki), filePath));
   const rawResult = await wiki.rawRead(`parsed/${plugin.id}/${parsedArtifactStem(plugin, filePath)}.normalized.json`);
   if (!rawResult || rawResult.content === null) {
     throw new Error(`${filePath} has not been parsed yet. Run code_parse on it first.`);
@@ -1058,27 +1062,6 @@ async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<
     return JSON.parse(rawResult.content) as NormalizedCodeModel;
   } catch (err) {
     throw new Error(`The parsed form of ${filePath} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on it again to rebuild it.`);
-  }
-}
-
-async function loadFieldLineageArtifact(wiki: Wiki, language: string): Promise<SerializedFieldLineage> {
-  const plugin = getPlugin(language);
-  if (!plugin) {
-    const available = listPlugins().map((p) => p.id).join(", ");
-    throw new Error(`Unknown code-analysis plugin: ${language}. Available plugins: ${available}`);
-  }
-  const rawResult = await wiki.rawRead(`parsed/${plugin.id}/field-lineage.json`);
-  if (!rawResult || rawResult.content === null) {
-    throw new Error(
-      `Compiled field lineage not found for "${plugin.id}". Run code_parse on both ${plugin.id.toUpperCase()} program files (.cbl/.cob) AND copybook files (.cpy) — field lineage requires data from both to build the cross-file index.`
-    );
-  }
-  try {
-    // Normalize pre-#30 artifacts that lack summary.diagnosticsByKind /
-    // diagnostics so the rest of the codebase can trust the typed shape.
-    return normalizeLoadedFieldLineage(JSON.parse(rawResult.content) as SerializedFieldLineage);
-  } catch (err) {
-    throw new Error(`The field lineage built for ${plugin.id.toUpperCase()} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on the program and copybook files again to rebuild it.`);
   }
 }
 
@@ -1305,374 +1288,48 @@ function buildProcedureFlowResponse(
   return response;
 }
 
-function normalizeLineageCopybookQuery(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) throw new Error("copybook must not be empty");
-  return (trimmed.includes(":") ? trimmed : canonicalNodeId("Copybook", trimmed)).toUpperCase();
-}
-
-function copybookMatches(copybook: { id: string }, requestedCopybook?: string): boolean {
-  if (!requestedCopybook) return true;
-  const canonical = copybook.id.toUpperCase();
-  if (canonical === requestedCopybook) return true;
-  return displayLabel(copybook.id).toUpperCase() === displayLabel(requestedCopybook).toUpperCase();
-}
-
-function qualifiedNameMatches(candidate: string | undefined, requested?: string): boolean {
-  if (!requested) return true;
-  if (!candidate) return false;
-  return candidate.trim().toUpperCase() === requested.trim().toUpperCase();
-}
-
-function leafFieldName(qualified: string | undefined): string {
-  if (!qualified) return "";
-  const parts = qualified.split(".");
-  return parts[parts.length - 1] ?? "";
-}
-
-function inferredEntryMatches(
-  entry: SerializedInferredFieldLineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-  requestedCopybook?: string,
-): boolean {
-  // Each side of the pair must satisfy ALL filters together. A pre-#44
-  // Codex review caught that the prior implementation checked field_name
-  // and qualified_name independently — that lets a `field_name=CUST-ID +
-  // qualified_name=CUSTOMER-REC.ADDRESS.CUSTOMER-ID` query match a
-  // semantic rename pair `CUSTOMER-ID ↔ CUST-ID` because field_name
-  // hits the right side's leaf while qualified_name hits the left side's
-  // qualified path. Neither endpoint actually satisfies both filters.
-  // Closing that gap means walking sides explicitly.
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const matchesSide = (side: { qualifiedName: string; copybook: { id: string } }): boolean => {
-    if (fnUpper && leafFieldName(side.qualifiedName).toUpperCase() !== fnUpper) return false;
-    if (!copybookMatches(side.copybook, requestedCopybook)) return false;
-    if (!qualifiedNameMatches(side.qualifiedName, requestedQualifiedName)) return false;
-    return true;
-  };
-  return matchesSide(entry.left) || matchesSide(entry.right);
-}
-
-/**
- * Match a CALL boundary entry against the query. The copybook filter
- * doesn't apply — CALL boundary pairs are caller/callee program data
- * items, not copybook-anchored.
- *
- * Walks caller and callee as complete endpoints: each must satisfy ALL
- * filters together (Codex review #3 on #45). The pre-fix split-check
- * let `field_name=WS-REC + qualified_name=LK-REC` match a `WS-REC ↔
- * LK-REC` pair because field_name hit the caller and qualified_name
- * hit the callee, even though neither endpoint individually satisfied
- * both — the same cross-side bug already fixed for inferred and DB2.
- */
-function callBoundEntryMatches(
-  entry: SerializedCallBoundLineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-): boolean {
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const matchesEndpoint = (endpoint: { fieldName: string; qualifiedName: string }): boolean => {
-    if (fnUpper !== undefined && endpoint.fieldName.toUpperCase() !== fnUpper) return false;
-    if (!qualifiedNameMatches(endpoint.qualifiedName, requestedQualifiedName)) return false;
-    return true;
-  };
-  return matchesEndpoint(entry.caller) || matchesEndpoint(entry.callee);
-}
-
-/**
- * Match a DB2 entry against the query. DB2 host vars don't carry full
- * qualified paths, so qualified_name matching falls back to comparing
- * the leaf segment against the resolved `dataItem.name` on any of the
- * writer / reader host vars. The response surfaces this fallback as a
- * `notes` entry so the consumer knows precision is reduced here.
- * Copybook filter doesn't apply directly (DB2 host vars are program-
- * declared) — left out by design.
- */
-function db2EntryMatches(
-  entry: SerializedDb2LineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-): boolean {
-  if (!requestedFieldName && !requestedQualifiedName) return true;
-  // Same-host-var constraint (Codex review #3 on #45): both filters must
-  // satisfy on the *same* host var, not on different ones across writer
-  // and reader. The pre-fix split-check let `field_name=WR-ID +
-  // qualified_name=ANY.RD-NAME` match a CUSTOMERS entry where WR-ID
-  // and RD-NAME lived on separate host vars — a false positive
-  // mirroring the earlier semantic-side bug.
-  const allHostVars = [...entry.writer.hostVars, ...entry.reader.hostVars];
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const qnLeaf = requestedQualifiedName
-    ? leafFieldName(requestedQualifiedName).toUpperCase()
-    : undefined;
-  return allHostVars.some((hv) => {
-    const hvName = hv.name.toUpperCase();
-    const dataItemName = hv.dataItem?.name.toUpperCase();
-    if (fnUpper !== undefined && hvName !== fnUpper && dataItemName !== fnUpper) return false;
-    // qualified_name leaf must match symmetrically with field_name — both
-    // hv.name (the SQL-visible name) and dataItem.name (the resolved
-    // copybook field) qualify. REPLACING-aliased host vars carry the SQL
-    // name in `hv.name` and the original in `dataItem.name`; a query
-    // for `qualified_name=ANY.CLIENT-ID` (the alias) was rejected when
-    // only dataItem.name was checked (Codex review #4 on #45).
-    if (qnLeaf !== undefined && hvName !== qnLeaf && dataItemName !== qnLeaf) return false;
-    return true;
-  });
-}
-
-/**
- * Compute the set of host-var **names** in a DB2 entry that satisfied the
- * query — by direct name match, by resolved `dataItem.name` (so REPLACING
- * aliases like `:CLIENT-ID` carrying `dataItem.name = CUSTOMER-ID` still
- * count), or by `qualified_name` leaf fallback against `dataItem.name`.
- *
- * Returned set is keyed on the host-var's serialized `name` so the column-
- * pair filter (whose payload only carries `writerHostVar` / `readerHostVar`
- * names) can decide membership by set lookup. Codex caught that the prior
- * pair filter only compared against raw host-var names and silently
- * dropped pairs the parent entry matched via `dataItem.name`.
- */
-function matchingDb2HostVarNames(
-  entry: SerializedDb2LineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-): Set<string> {
-  const allHostVars = [...entry.writer.hostVars, ...entry.reader.hostVars];
-  if (!requestedFieldName && !requestedQualifiedName) {
-    return new Set(allHostVars.map((hv) => hv.name));
-  }
-  // Same-host-var constraint mirrors db2EntryMatches: each filter must
-  // satisfy on the same host var, otherwise the column-pair filter
-  // surface drifts wider than the entry surface and lets pairs through
-  // for host vars no one actually queried.
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const qnLeaf = requestedQualifiedName
-    ? leafFieldName(requestedQualifiedName).toUpperCase()
-    : undefined;
-  const matched = new Set<string>();
-  for (const hv of allHostVars) {
-    const hvName = hv.name.toUpperCase();
-    const dataItemName = hv.dataItem?.name.toUpperCase();
-    if (fnUpper !== undefined && hvName !== fnUpper && dataItemName !== fnUpper) continue;
-    // Match qualified_name leaf against both hv.name and dataItem.name,
-    // symmetric with the field_name check above. See db2EntryMatches.
-    if (qnLeaf !== undefined && hvName !== qnLeaf && dataItemName !== qnLeaf) continue;
-    matched.add(hv.name);
-  }
-  return matched;
-}
-
-function buildFieldLineageResponse(
-  lineage: SerializedFieldLineage,
-  query: {
-    language: string;
-    fieldName?: string;
-    qualifiedName?: string;
-    copybook?: string;
-  },
-): Record<string, unknown> {
-  const fieldName = query.fieldName?.trim();
-  const qualifiedName = query.qualifiedName?.trim();
-  const copybook = normalizeLineageCopybookQuery(query.copybook);
-  if (!fieldName && !qualifiedName) {
-    throw new Error("field_lineage requires field_name or qualified_name");
-  }
-
-  // ── Copybook families ──────────────────────────────────────────────
-  const deterministic = lineage.deterministic.filter((entry) => {
-    if (fieldName && entry.fieldName.toUpperCase() !== fieldName.toUpperCase()) return false;
-    if (qualifiedName && !entry.qualifiedNames.some((name) => qualifiedNameMatches(name, qualifiedName))) return false;
-    if (copybook && !entry.copybooks.some((item) => copybookMatches(item, copybook))) return false;
-    return true;
-  });
-  const inferredHighConfidence = lineage.inferredHighConfidence.filter((entry) =>
-    inferredEntryMatches(entry, fieldName, qualifiedName, copybook)
-  );
-  const inferredAmbiguous = lineage.inferredAmbiguous.filter((entry) =>
-    inferredEntryMatches(entry, fieldName, qualifiedName, copybook)
-  );
-  // #35 semantic tier — shape-keyed; either side's leaf can match. The
-  // same `inferredEntryMatches` widening (#44 added leaf checks) handles
-  // it, so the filter call shape matches high/ambiguous.
-  const inferredSemantic = (lineage.inferredSemantic ?? []).filter((entry) =>
-    inferredEntryMatches(entry, fieldName, qualifiedName, copybook)
-  );
-
-  // ── CALL boundary (#44) ────────────────────────────────────────────
-  // Copybook filter intentionally not applied — CALL boundary entries
-  // pair caller and callee data items by position, not by copybook
-  // identity. A `copybook=...` query implicitly looks for copybook-
-  // family lineage and shouldn't produce false CALL-boundary results.
-  const callBoundAll = lineage.callBoundLineage?.entries ?? [];
-  const callBound = copybook
-    ? []
-    : callBoundAll.filter((entry) => callBoundEntryMatches(entry, fieldName, qualifiedName));
-
-  // ── DB2 (#44) ──────────────────────────────────────────────────────
-  // Same reasoning for copybook filter: DB2 host vars are program-
-  // declared, not copybook-anchored.
-  const db2All = lineage.db2Lineage?.entries ?? [];
-  const db2 = copybook
-    ? []
-    : db2All.filter((entry) => db2EntryMatches(entry, fieldName, qualifiedName));
-  // Column-pair matches are a flat list across all matching DB2 entries.
-  // Each pair carries enough context (table + programs) to be standalone.
-  // Pair-filter set covers both raw host-var names AND dataItem aliases
-  // (e.g., a `:CLIENT-ID` host var whose `dataItem.name` is `CUSTOMER-ID`
-  // qualifies via the alias), so the pair surface stays consistent with
-  // the entry-level match.
-  const db2ColumnPairs = db2.flatMap((entry) => {
-    const matchingNames = matchingDb2HostVarNames(entry, fieldName, qualifiedName);
-    // `?? []` guards pre-Phase-B artifacts on disk (Codex review #4 on
-    // #45): older `field-lineage.json` files have DB2 entries without a
-    // `columnPairs` field. The renderer already defaults it; the query
-    // path must too, otherwise `.filter(...)` throws a TypeError.
-    return (entry.columnPairs ?? [])
-      .filter((pair) =>
-        matchingNames.has(pair.writerHostVar) || matchingNames.has(pair.readerHostVar))
-      .map((pair) => ({
-        table: entry.table,
-        writerProgramId: entry.writer.programId,
-        readerProgramId: entry.reader.programId,
-        ...pair,
-      }));
-  });
-
-  // ── Cross-family evidence envelope (#44) ───────────────────────────
-  // Strongest evidence across ALL families wins. Pre-#44 this only
-  // considered the copybook tiers and silently abstained when only
-  // CALL boundary or DB2 matches existed.
-  const callBoundDeterministic = callBound.filter((e) => e.confidence === "deterministic").length;
-  const callBoundHigh = callBound.filter((e) => e.confidence === "high").length;
-  const evidence = buildLineageEnvelope({
-    deterministicCopybook: deterministic.length,
-    callBoundDeterministic,
-    db2: db2.length,
-    inferredHigh: inferredHighConfidence.length,
-    callBoundHigh,
-    semantic: inferredSemantic.length,
-    ambiguous: inferredAmbiguous.length,
-  });
-
-  // ── Family availability — distinguishes "no artifact for family"
-  // from "family exists but query didn't match it" so empty-result
-  // consumers can give actionable feedback to the user.
-  const familyAvailability = {
-    copybook: lineage.deterministic.length > 0
-      || lineage.inferredHighConfidence.length > 0
-      || lineage.inferredAmbiguous.length > 0
-      || (lineage.inferredSemantic ?? []).length > 0,
-    callBound: !!lineage.callBoundLineage && callBoundAll.length > 0,
-    db2: !!lineage.db2Lineage && db2All.length > 0,
-  };
-
-  // Notes surface limitations the consumer should know about — currently
-  // just the DB2 qualified_name fallback. Empty array (not omitted) so
-  // clients can rely on the field being present.
-  const notes: string[] = [];
-  if (qualifiedName && db2All.length > 0) {
-    notes.push(
-      "DB2 host vars do not carry a full qualified path — qualified_name matching falls back to comparing the leaf segment against host-var dataItem.name. DB2 matches may include refs where the parent qualified path differs but the leaf agrees.",
-    );
-  }
-
-  return {
-    query: {
-      type: "field_lineage",
-      language: query.language,
-      field_name: fieldName ?? null,
-      qualified_name: qualifiedName ?? null,
-      copybook: copybook ?? null,
-    },
-    summary: {
-      deterministicMatches: deterministic.length,
-      inferredHighConfidenceMatches: inferredHighConfidence.length,
-      inferredAmbiguousMatches: inferredAmbiguous.length,
-      inferredSemanticMatches: inferredSemantic.length,
-      callBoundMatches: callBound.length,
-      db2Matches: db2.length,
-      db2ColumnPairMatches: db2ColumnPairs.length,
-      familyAvailability,
-    },
-    evidence,
-    deterministic,
-    inferredHighConfidence,
-    inferredAmbiguous,
-    inferredSemantic,
-    callBound: { entries: callBound },
-    db2: { entries: db2, columnPairs: db2ColumnPairs },
-    notes,
-  };
-}
-
-/**
- * Compute the top-level evidence envelope from per-family match counts
- * (#44). Strong wins when any deterministic-tier family hits; weak wins
- * when only inferred families hit; absent + abstain when only ambiguous
- * or no matches exist. The rationale text enumerates which families
- * contributed so an LLM consumer can read off the source without
- * walking the per-family arrays.
- */
-function buildLineageEnvelope(counts: {
-  deterministicCopybook: number;
-  callBoundDeterministic: number;
-  db2: number;
-  inferredHigh: number;
-  callBoundHigh: number;
-  semantic: number;
-  ambiguous: number;
-}): EvidenceEnvelope {
-  const det = counts.deterministicCopybook + counts.callBoundDeterministic + counts.db2;
-  const weak = counts.inferredHigh + counts.callBoundHigh + counts.semantic;
-  if (det > 0) {
-    const parts: string[] = [];
-    if (counts.deterministicCopybook > 0) parts.push(`${counts.deterministicCopybook} deterministic copybook`);
-    if (counts.callBoundDeterministic > 0) parts.push(`${counts.callBoundDeterministic} CALL boundary`);
-    if (counts.db2 > 0) parts.push(`${counts.db2} DB2 table`);
-    return {
-      confidence: "strong",
-      basis: "deterministic",
-      abstain: false,
-      rationale: `${det} deterministic match(es): ${parts.join(", ")}.`,
-      provenance: [],
-    };
-  }
-  if (weak > 0) {
-    const parts: string[] = [];
-    if (counts.inferredHigh > 0) parts.push(`${counts.inferredHigh} inferred high-confidence`);
-    if (counts.callBoundHigh > 0) parts.push(`${counts.callBoundHigh} CALL boundary high`);
-    if (counts.semantic > 0) parts.push(`${counts.semantic} semantic-inferred`);
-    return {
-      confidence: "weak",
-      basis: "inferred",
-      abstain: false,
-      rationale: `${weak} inferred match(es): ${parts.join(", ")}; no deterministic matches.`,
-      provenance: [],
-    };
-  }
-  if (counts.ambiguous > 0) {
-    return {
-      confidence: "absent",
-      basis: "inferred",
-      abstain: true,
-      rationale: `${counts.ambiguous} ambiguous match(es) only; lineage cannot be determined with confidence.`,
-      provenance: [],
-    };
-  }
-  return {
-    confidence: "absent",
-    basis: "inferred",
-    abstain: true,
-    rationale: "No matches found for the requested field.",
-    provenance: [],
-  };
-}
-
-function codeQueryConsumesCompiledArtifacts(args: Record<string, unknown>): boolean {
+function codeQueryConsumesCompiledArtifacts(wiki: Wiki, args: Record<string, unknown>): boolean {
   const queryType = args.query_type as string | undefined;
-  return queryType === "impact" || queryType === "field_lineage";
+  if (queryType === "impact") return true;
+  return queryType !== undefined && workspacePlugins(wiki).answering(queryType).some((p) => p.queries![queryType]!.readsCompiledArtifacts === true);
+}
+
+/** The message for a `language` that is not a plugin of this workspace. */
+function unknownLanguage(wiki: Wiki, language: string): string {
+  const have = workspacePlugins(wiki).list().map((p) => p.id);
+  return `${language} is not a language plugin of this workspace, which uses ${have.join(", ")}. ` +
+    `Use one of those, or leave language out.`;
+}
+
+/**
+ * A code_query type a plugin answers (CodeAnalysisPlugin.queries): the plugin `language`
+ * names, else the first that has it.
+ */
+async function runPluginQuery(wiki: Wiki, queryType: string | undefined, args: Record<string, unknown>): Promise<unknown> {
+  const plugins = workspacePlugins(wiki);
+  const answering = queryType ? plugins.answering(queryType) : [];
+  if (answering.length === 0) {
+    const types = [...CORE_QUERY_TYPES, ...plugins.list().flatMap((p) => Object.keys(p.queries ?? {}))];
+    throw new Error(`Unknown code_query query_type: "${queryType}". Expected: ${[...new Set(types)].join(" | ")}`);
+  }
+  const language = (args.language as string | undefined)?.trim().toLowerCase() || undefined;
+  let plugin = answering[0]!;
+  if (language) {
+    const named = plugins.get(language);
+    if (!named) throw new Error(unknownLanguage(wiki, language));
+    if (!named.queries?.[queryType!]) {
+      throw new Error(`The ${named.id} plugin does not answer ${queryType}; ${answering.map((p) => p.id).join(", ")} does. Leave language out, or name that plugin.`);
+    }
+    plugin = named;
+  }
+  return plugin.queries![queryType!]!.run(args, {
+    pluginId: plugin.id,
+    // The file's text whatever its extension: a plugin reads its own artifacts and sources.
+    readRaw: async (path) => {
+      const full = safePath(wiki.config.rawDir, path);
+      return existsSync(full) && statSync(full).isFile() ? readFileSync(full, "utf-8") : null;
+    },
+  });
 }
 
 /**
@@ -1682,11 +1339,8 @@ function codeQueryConsumesCompiledArtifacts(args: Record<string, unknown>): bool
  */
 async function loadCompiledGraph(wiki: Wiki, language?: string): Promise<KnowledgeGraph> {
   if (language) {
-    const plugin = getPlugin(language);
-    if (!plugin) {
-      const available = listPlugins().map((p) => p.id).join(", ");
-      throw new Error(`Unknown code-analysis plugin: ${language}. Available plugins: ${available}`);
-    }
+    const plugin = workspacePlugins(wiki).get(language);
+    if (!plugin) throw new Error(unknownLanguage(wiki, language));
     const graph = await readCompiledGraph(wiki, plugin);
     if (!graph) {
       throw new Error(
@@ -1696,13 +1350,13 @@ async function loadCompiledGraph(wiki: Wiki, language?: string): Promise<Knowled
     return deserializeGraph(graph);
   }
   const graphs: SerializedGraph[] = [];
-  for (const plugin of pluginsInGraphOrder()) {
+  for (const plugin of workspacePlugins(wiki).inGraphOrder()) {
     if (!plugin.buildKnowledgeGraph) continue;
     const graph = await readCompiledGraph(wiki, plugin);
     if (graph) graphs.push(graph);
   }
   if (graphs.length === 0) {
-    const languages = listPlugins().filter((p) => p.buildKnowledgeGraph).flatMap((p) => p.languages).join(" or ");
+    const languages = workspacePlugins(wiki).list().filter((p) => p.buildKnowledgeGraph).flatMap((p) => p.languages).join(" or ");
     throw new Error(`No code graph yet: no source file has been parsed. Run code_parse on ${languages} files first.`);
   }
   return graphs.length === 1 ? deserializeGraph(graphs[0]!) : mergeGraphs(graphs);
@@ -1786,7 +1440,7 @@ function applyDerivedArtifacts(
  */
 function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
   const paths = new Set<string>();
-  for (const plugin of pluginsInGraphOrder()) {
+  for (const plugin of workspacePlugins(wiki).inGraphOrder()) {
     const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
     try {
       for (const page of plugin.rebuildAggregatePages?.(parsedDir) ?? []) paths.add(page.path);
@@ -1858,7 +1512,7 @@ function generatedPageUnchanged(wiki: Wiki, path: string, content: string): bool
 /** After plugin `id`'s graph changed: rebuild the graphs that read it, if anything is parsed for them. */
 function rebuildGraphsReading(wiki: Wiki, id: string): string[] {
   const written: string[] = [];
-  for (const plugin of pluginsReadingGraph(id)) {
+  for (const plugin of workspacePlugins(wiki).readingGraph(id)) {
     if (!existsSync(join(wiki.config.rawDir, "parsed", plugin.id))) continue;
     written.push(...rebuildPluginGraph(wiki, plugin, { graphOnly: true }));
   }
@@ -1868,7 +1522,7 @@ function rebuildGraphsReading(wiki: Wiki, id: string): string[] {
 /** Every plugin's graph, aggregate pages and derived artifacts, in graph order. Returns the size of each graph built. */
 function rebuildDeferredGraphs(wiki: Wiki): Array<{ id: string; nodes: number; edges: number }> {
   const graphs: Array<{ id: string; nodes: number; edges: number }> = [];
-  for (const plugin of pluginsInGraphOrder()) {
+  for (const plugin of workspacePlugins(wiki).inGraphOrder()) {
     rebuildPluginGraph(wiki, plugin, { onGraph: (size) => graphs.push({ id: plugin.id, ...size }) });
   }
   return graphs;
@@ -2622,7 +2276,7 @@ function runPostRebuildEvidence(
 
   let migration: ReturnType<typeof migrateExistingPagesForEvidence> | null = null;
   try {
-    const pluginIds = listPlugins().map((p) => p.id);
+    const pluginIds = workspacePlugins(wiki).list().map((p) => p.id);
     migration = migrateExistingPagesForEvidence(wiki, pluginIds);
   } catch { /* never fails the rebuild */ }
   if (migration && !migration.alreadyMigrated && migration.totalPages > 0) {
@@ -2707,6 +2361,8 @@ export async function handleTool(
   args: Record<string, unknown>,
   opts?: HandleToolOpts,
 ): Promise<string | ContentBlock[]> {
+  const plugins = await loadWorkspacePlugins(wiki);
+  if (name.startsWith("code_") && plugins.size === 0) throw new Error(noPluginsEnabled(wiki.config));
   switch (name) {
     // ═══ RAW LAYER ═══
 
@@ -3334,7 +2990,7 @@ export async function handleTool(
         // settle the pages that are here now, so the rebuild after the import does not
         // take the imported files for legacy pages and rewrite them.
         try {
-          migrateExistingPagesForEvidence(wiki, listPlugins().map((p) => p.id));
+          migrateExistingPagesForEvidence(wiki, workspacePlugins(wiki).list().map((p) => p.id));
         } catch { /* the rebuild below reports migration problems */ }
         report = importOkfBundle(wiki, source, importOpts);
       }
@@ -3436,11 +3092,8 @@ export async function handleTool(
 
     case "code_parse": {
       const filePath = args.path as string;
-      const plugin = getPluginForFile(filePath);
-      if (!plugin) {
-        const supported = listPlugins().flatMap((p) => p.extensions).join(", ");
-        throw new Error(`Unsupported file type: ${filePath}. Supported extensions: ${supported}`);
-      }
+      const plugin = workspacePlugins(wiki).forFile(filePath);
+      if (!plugin) throw new Error(noPluginFor(wiki.config, workspacePlugins(wiki), filePath));
       const rawResult = await wiki.rawRead(filePath);
       if (!rawResult || rawResult.content === null) {
         throw new Error(`raw/${filePath} does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/.`);
@@ -3578,11 +3231,8 @@ export async function handleTool(
       const varName = args.variable as string;
       if (!filePath) throw new Error("code_trace_variable requires 'path'");
       if (!varName) throw new Error("code_trace_variable requires 'variable'");
-      const plugin = getPluginForFile(filePath);
-      if (!plugin) {
-        const supported = listPlugins().flatMap((p) => p.extensions).join(", ");
-        throw new Error(`Unsupported file type: ${filePath}. Supported extensions: ${supported}`);
-      }
+      const plugin = workspacePlugins(wiki).forFile(filePath);
+      if (!plugin) throw new Error(noPluginFor(wiki.config, workspacePlugins(wiki), filePath));
       if (!plugin.traceVariable) {
         throw new Error(`Plugin "${plugin.id}" does not support variable tracing`);
       }
@@ -3649,20 +3299,8 @@ export async function handleTool(
       return JSON.stringify({ ...response, evidence }, null, 2);
     }
 
-    case "code_field_lineage": {
-      const language = ((args.language as string | undefined) ?? "cobol").trim().toLowerCase();
-      const fieldName = args.field_name as string | undefined;
-      const qualifiedName = args.qualified_name as string | undefined;
-      const copybook = args.copybook as string | undefined;
-      const lineage = await loadFieldLineageArtifact(wiki, language);
-      const response = buildFieldLineageResponse(lineage, {
-        language,
-        fieldName,
-        qualifiedName,
-        copybook,
-      });
-      return JSON.stringify(response, null, 2);
-    }
+    case "code_field_lineage":
+      return JSON.stringify(await runPluginQuery(wiki, "field_lineage", args), null, 2);
 
     case "code_dataflow_edges": {
       const filePath = args.path as string;
@@ -4127,7 +3765,7 @@ export async function handleTool(
         try {
           if (needsGraphRebuild && (
             op.tool === "code_impact" ||
-            (op.tool === "code_query" && codeQueryConsumesCompiledArtifacts(op.args ?? {}))
+            (op.tool === "code_query" && codeQueryConsumesCompiledArtifacts(wiki, op.args ?? {}))
           )) {
             rebuildDeferredGraphs(wiki);
             needsGraphRebuild = false;
@@ -4234,9 +3872,8 @@ export async function handleTool(
         case "trace_variable": return handleTool(wiki, "code_trace_variable", args, opts);
         case "impact": return handleTool(wiki, "code_impact", args, opts);
         case "procedure_flow": return handleTool(wiki, "code_procedure_flow", args, opts);
-        case "field_lineage": return handleTool(wiki, "code_field_lineage", args, opts);
         case "dataflow_edges": return handleTool(wiki, "code_dataflow_edges", args, opts);
-        default: throw new Error(`Unknown code_query query_type: "${queryType}". Expected: trace_variable | impact | procedure_flow | field_lineage | dataflow_edges`);
+        default: return JSON.stringify(await runPluginQuery(wiki, queryType, args), null, 2);
       }
     }
 

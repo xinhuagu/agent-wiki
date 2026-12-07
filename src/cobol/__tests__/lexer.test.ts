@@ -163,4 +163,25 @@ describe("COBOL lexer", () => {
     expect(values).toContain("PROCEDURE");
     expect(values).toContain("MOVE-IT");
   });
+
+  it("reads a name that starts with digits as one word", () => {
+    const words = tokenize([
+      "       PROCEDURE DIVISION.",
+      "       000-MAIN.",
+      "           PERFORM 700-OPEN-FILES 3 TIMES.",
+      "           MOVE 2ND-PASS TO WS-COUNT.",
+      "           COMPUTE WS-COUNT = 100 - WS-COUNT.",
+    ].join("\n")).filter((t) => t.type === "IDENTIFIER" || t.type === "NUMERIC").map((t) => `${t.type}:${t.value}`);
+    expect(words).toEqual([
+      "IDENTIFIER:000-MAIN",
+      "IDENTIFIER:700-OPEN-FILES",
+      "IDENTIFIER:2ND-PASS",
+      "IDENTIFIER:WS-COUNT",
+      "IDENTIFIER:WS-COUNT",
+      "IDENTIFIER:=",
+      "NUMERIC:100",
+      "IDENTIFIER:-",
+      "IDENTIFIER:WS-COUNT",
+    ]);
+  });
 });

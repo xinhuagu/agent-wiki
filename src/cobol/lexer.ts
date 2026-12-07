@@ -212,6 +212,19 @@ export function tokenize(source: string): Token[] {
         }
       }
 
+      // A word that starts with digits (000-MAIN, 2ND-PASS): COBOL names may, as long as they
+      // hold a letter and do not end with a hyphen. Numbered paragraph names are the usual style.
+      if (/\d/.test(text[pos])) {
+        let end = pos;
+        while (end < text.length && /[A-Za-z0-9\-_]/.test(text[end])) end++;
+        const word = text.slice(pos, end);
+        if (/[A-Za-z]/.test(word) && !word.endsWith("-")) {
+          tokens.push({ type: "IDENTIFIER", value: word.toUpperCase(), line: lineNumber, column: col });
+          pos = end;
+          continue;
+        }
+      }
+
       // Numeric literal or level number
       if (/\d/.test(text[pos]) || (text[pos] === "-" && pos + 1 < text.length && /\d/.test(text[pos + 1]))) {
         let end = pos;

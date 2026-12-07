@@ -859,6 +859,9 @@ export function dateClaims(content: string, subject: string): DateClaim[] {
   const dates: DateClaim[] = [];
   for (const m of content.matchAll(DATE_CLAIM)) {
     const idx = m.index ?? 0;
+    // "Was Kestrel launched in 2017?" asks; it does not say.
+    const end = sentenceEnd(content, idx + m[0]!.length);
+    if (content[end] === "?" || content[end] === "？") continue;
     const found = dateClaimSubject(content, idx);
     let dateSubject: string;
     if (found !== null && "subject" in found) {

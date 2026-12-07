@@ -430,6 +430,15 @@
   sources:
     raw/config.md: The sync interval is set in the config file.
 
+- id: date-question-is-no-claim
+  expect: []
+  why: A question about a year states no year.
+  page:
+    title: Lumen Notes
+    body: Was Lumen Notes released in 2019 or in 2020?
+  sources:
+    raw/announcement.md: Lumen Notes was released in 2021.
+
 - id: question-is-no-claim
   expect: []
   why: A question states nothing.

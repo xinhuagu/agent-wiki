@@ -3265,9 +3265,8 @@ _Chronological view of all knowledge in this wiki._
     try {
       if (!statSync(full).isFile()) return null;
       if (EXTRACTED_SOURCE.has(extname(rawPath).toLowerCase())) {
-        const sha = this.rawSha(rawPath);
-        const cached = sha ? join(this.config.workspace, SOURCE_TEXT_CACHE_DIR, `${sha}.txt`) : null;
-        if (!cached || !existsSync(cached)) return null;
+        const cached = join(this.config.workspace, SOURCE_TEXT_CACHE_DIR, `${this.contentSha(full)}.txt`);
+        if (!existsSync(cached)) return null;
         text = readFileSync(cached, "utf-8");
         // A document with no text to extract (a scanned PDF) was not read, whatever it says.
         if (text.trim() === "") return null;
@@ -3285,6 +3284,18 @@ _Chronological view of all knowledge in this wiki._
     if (/\.(?:xlsx|csv)$/i.test(rawPath)) text = tableAsText(text);
     return { text, complete };
   }
+
+  /** SHA-256 of a file's bytes as they are now, not as its sidecar recorded them: text kept
+   *  for a document is the text of these bytes. Remembered while size and mtime stay. */
+  private contentSha(full: string): string {
+    const st = statSync(full);
+    const known = this.contentShas.get(full);
+    if (known && known.size === st.size && known.mtimeMs === st.mtimeMs) return known.sha;
+    const sha = createHash("sha256").update(readFileSync(full)).digest("hex");
+    this.contentShas.set(full, { size: st.size, mtimeMs: st.mtimeMs, sha });
+    return sha;
+  }
+  private readonly contentShas = new Map<string, { size: number; mtimeMs: number; sha: string }>();
 
   /** The MIME type of a raw file: by its name, else from its sidecar (a fetched page may
    *  have no extension). */
@@ -3318,8 +3329,7 @@ _Chronological view of all knowledge in this wiki._
         try {
           const full = safePath(this.config.rawDir, rawPath);
           if (!existsSync(full)) continue;
-          const sha = this.rawSha(rawPath);
-          if (!sha) continue;
+          const sha = this.contentSha(full);
           wanted.add(`${sha}.txt`);
           const file = join(dir, `${sha}.txt`);
           if (existsSync(file)) continue;

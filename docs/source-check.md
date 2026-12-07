@@ -58,7 +58,7 @@ The findings are kept in `.source-check-index.json` in the workspace. `wiki_writ
 
 ## Documents
 
-PDF, DOCX, XLSX and PPTX sources are read from text extracted once per file content and kept in `.source-text-cache/<sha256>.txt`, which ignores itself in Git. `wiki_write` extracts the documents its page cites, `lint` and `rebuild` those of every page; `rebuild` also drops kept text no page cites any more. A spreadsheet or CSV file is read one cell at a time, and each sheet as a section of its own, so that "Free" and "Uploads larger than 50 MB are refused" in one row are not read as one sentence. A document that yields no text (a scanned PDF) counts as a source that could not be read.
+PDF, DOCX, XLSX and PPTX sources are read from text extracted once per file content and kept in `.source-text-cache/<sha256>.txt`, keyed by the hash of the file's bytes as they are, not as its sidecar recorded them, which ignores itself in Git. `wiki_write` extracts the documents its page cites, `lint` and `rebuild` those of every page; `rebuild` also drops kept text no page cites any more. A spreadsheet or CSV file is read one cell at a time, and each sheet as a section of its own, so that "Free" and "Uploads larger than 50 MB are refused" in one row are not read as one sentence. A document that yields no text (a scanned PDF) counts as a source that could not be read.
 
 At most 512 KiB of a source's text is read. Past that, mismatches are still reported from what was read, and absence is not concluded.
 
@@ -73,7 +73,7 @@ Off, nothing is checked, lint empties the index, and search stops reporting what
 
 ## Measured
 
-`src/__tests__/fixtures/source-check-set.yaml` holds 38 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question.
+`src/__tests__/fixtures/source-check-set.yaml` holds 39 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question (of a figure or of a year).
 
 `src/__tests__/source-check-set.test.ts` fails when recall for any kind of finding, or precision for either finding, falls below the baseline:
 

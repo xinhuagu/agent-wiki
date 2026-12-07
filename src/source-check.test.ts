@@ -7,7 +7,7 @@
 
 import { describe, it, expect, afterAll } from "vitest";
 import AdmZip from "adm-zip";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Wiki, SOURCE_CHECK_INDEX_FILE, SOURCE_TEXT_CACHE_DIR } from "./wiki.js";
@@ -197,6 +197,14 @@ describe("source check in the wiki", () => {
 
     // lint, which cannot wait for an extraction, reads the kept text
     expect(wiki.lint().issues.some((i) => i.category === "source-mismatch")).toBe(true);
+
+    // The text kept is that of the file's bytes, not of the hash its sidecar recorded.
+    const raw = join(wiki.config.rawDir, "limits.xlsx");
+    chmodSync(raw, 0o644);
+    writeFileSync(raw, workbook([["Plan", "Rule"], ["Free", "Uploads larger than 100 MB are refused."]]));
+    await wiki.prepareSourceTexts([wiki.read("upload-limit.md")!]);
+    expect(wiki.checkPageSources("upload-limit.md", wiki.read("upload-limit.md")!)?.mismatches).toEqual([]);
+    expect(readdirSync(cache).filter((f) => f.endsWith(".txt"))).toHaveLength(2);
 
     await call(wiki, "wiki_delete", { page: "upload-limit.md" });
     expect(index(wiki).pages).toEqual({});

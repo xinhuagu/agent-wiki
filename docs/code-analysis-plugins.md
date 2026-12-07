@@ -210,3 +210,4 @@ wiki/cobol/field-lineage.md
 
 - [`tools.md`](tools.md) — MCP tool surface (`code_parse`, `code_query`)
 - [`legacy-code-knowledge-compiler-prd.md`](legacy-code-knowledge-compiler-prd.md) — design context and the JCL plugin decision
+- [`code-accuracy.md`](code-accuracy.md): precision and recall of the COBOL and JCL plugins on real code (IBM's Z Open Editor sample), checked in CI

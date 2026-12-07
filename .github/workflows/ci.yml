@@ -32,3 +32,11 @@ jobs:
           git -C "$RUNNER_TEMP/okf-spec" checkout --quiet 527e81aff55992be21507e97004286789126f88c
           python3 -m pip install --quiet pyyaml
           python3 "$RUNNER_TEMP/okf-spec/skills/okf-generate/scripts/validate.py" "$RUNNER_TEMP/okf-export" --strict
+      # How well the COBOL and JCL plugins read real code: the report in docs/code-accuracy.md
+      # must be what they produce on the IBM Z Open Editor sample, pinned to a commit.
+      - name: Accuracy on real COBOL and JCL
+        if: matrix.node-version == 22
+        run: |
+          git clone --quiet https://github.com/IBM/zopeneditor-sample "$RUNNER_TEMP/zopeneditor-sample"
+          git -C "$RUNNER_TEMP/zopeneditor-sample" checkout --quiet 8f9835308de6159eb54f226041d5f81a780cb8eb
+          CODE_ACCURACY_CORPUS="$RUNNER_TEMP/zopeneditor-sample" npx vitest run src/__tests__/code-accuracy.test.ts

@@ -620,6 +620,39 @@ describe("PROCs", () => {
     expect(own.dds[0]!.dataset!.dsn).toBe("PROD.INPUT.T");
   });
 
+  it("keeps a SET made in a PROC for the rest of the job, but not a PROC default or an EXEC value", () => {
+    const files = {
+      "P.proc": lines(
+        "//P PROC HLQ=PROD",
+        "//  SET PG=PAYROLL,HLQ=TEST",
+        "//S EXEC PGM=&PG",
+        "//  PEND",
+      ),
+      "Q.proc": lines("//Q PROC", "//  SET DS=FROM.INNER", "//S EXEC PGM=INNER", "//  PEND"),
+      "R.proc": lines("//R PROC DS=FROM.OUTER", "//S EXEC Q", "//T EXEC PGM=X", "//IN DD DSN=&DS,DISP=SHR", "//  PEND"),
+      "J.jcl": lines(
+        "//J JOB",
+        "//  SET HLQ=JOB",
+        "//STEP1 EXEC P,ENV=E",
+        "//STEP2 EXEC PGM=&PG",
+        "//IN DD DSN=&HLQ..IN.&ENV,DISP=SHR",
+        "//STEP3 EXEC R",
+        "//STEP4 EXEC PGM=Y",
+        "//IN DD DSN=&DS,DISP=SHR",
+      ),
+    };
+    const { jobs } = jobsOf(files, "J.jcl");
+    const steps = jobs[0]!.steps;
+    const byPath = new Map(steps.map((s) => [s.path.join("."), s]));
+    expect(byPath.get("STEP1.S")!.program).toBe("PAYROLL");
+    // The PROC's SET of PG holds after it returns; its HLQ default and the EXEC's ENV do not.
+    expect(byPath.get("STEP2")!.program).toBe("PAYROLL");
+    expect(byPath.get("STEP2")!.dds[0]!.dataset!.dsn).toBe("JOB.IN.&ENV");
+    // A SET in a nested PROC holds for the rest of the job, but not where the calling PROC fixes the symbol.
+    expect(byPath.get("STEP3.T")!.dds[0]!.dataset!.dsn).toBe("FROM.OUTER");
+    expect(byPath.get("STEP4")!.dds[0]!.dataset!.dsn).toBe("FROM.INNER");
+  });
+
   it("expands in-stream PROCs, nested PROCs, and records a PROC that was not parsed", () => {
     const { jobs, diagnostics } = jobsOf(
       {

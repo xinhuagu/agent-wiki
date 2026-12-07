@@ -8,7 +8,8 @@
  * - EXEC PROC= is expanded from an in-stream PROC or a cataloged PROC (a
  *   parsed file of its own), nested up to 15 levels. The values: SET, then the
  *   PROC's defaults, then the EXEC statement's assignments, the later winning; a
- *   SET inside the PROC does not change what the PROC defaults or the EXEC assigns.
+ *   SET inside the PROC does not change what the PROC defaults or the EXEC assigns,
+ *   and what else it sets holds after the PROC returns, for the rest of the job.
  * - DD statements after a PROC call override or add DD statements in the PROC's
  *   steps (`PSTEP.DDNAME`); an unqualified one goes to the step the last
  *   qualified one named, or to the first step.
@@ -156,6 +157,9 @@ interface Ctx {
   /** Symbols of the PROC being run that the calling EXEC assigns or the PROC statement
    *  defaults: a SET in the PROC does not change them (EXEC, then PROC, then SET) */
   fixedSymbols: ReadonlySet<string>;
+  /** SET values that took effect here or in the PROCs called from here. A SET holds for the
+   *  rest of the job, so the caller takes them when the PROC returns (unless it fixes them). */
+  sets: Symbols;
   conditions: string[];
   instreamProcs: Map<string, JclProc>;
   steps: StepDraft[];
@@ -234,7 +238,9 @@ function runStatements(list: JclStatement[], ctx: Ctx): void {
         // In a PROC, the value the calling EXEC gives, or else the PROC statement's default,
         // wins over the PROC's SET.
         for (const [key, value] of Object.entries(symbolAssignments(ops, ctx.symbols))) {
-          if (!ctx.fixedSymbols.has(key)) ctx.symbols[key] = value;
+          if (ctx.fixedSymbols.has(key)) continue;
+          ctx.symbols[key] = value;
+          ctx.sets[key] = value;
         }
         break;
       }
@@ -403,6 +409,7 @@ function runExec(st: JclStatement, ctx: Ctx): void {
     file: proc.sourceFile,
     symbols,
     fixedSymbols: new Set([...Object.keys(proc.defaults), ...Object.keys(assignments)]),
+    sets: {},
     conditions: [...ctx.conditions],
     steps: [],
     current: null,
@@ -413,6 +420,11 @@ function runExec(st: JclStatement, ctx: Ctx): void {
     stepCount: 0,
   };
   runStatements(proc.statements, sub);
+  // The PROC's defaults and the EXEC's values end with it; its SETs hold for the rest of the job.
+  for (const [key, value] of Object.entries(sub.sets)) {
+    ctx.sets[key] = value;
+    if (!ctx.fixedSymbols.has(key)) ctx.symbols[key] = value;
+  }
 
   const pathLength = ctx.pathPrefix.length + 2;
   const own = sub.steps.filter((s) => s.path.length === pathLength);
@@ -855,6 +867,7 @@ function newCtx(file: string, library: JclLibrary, job: JclJob | null, diagnosti
     symbols: {},
     filesRead: new Set(),
     fixedSymbols: new Set(),
+    sets: {},
     conditions: [],
     instreamProcs: new Map(),
     steps: [],

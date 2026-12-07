@@ -134,12 +134,14 @@ agent-wiki serve --workspace ./data           # separate data directory
 
 # Knowledge base management
 agent-wiki init ./my-kb                       # initialize new knowledge base
-agent-wiki init ./demo --demo                 # a small invented example: one of each worklist kind
+agent-wiki init ./demo --demo                 # a small invented example, with a newer source in inbox/ to add
 agent-wiki search "yolo"                      # search wiki, with how far to trust the answer
 agent-wiki worklist                           # what is due, most urgent first
 agent-wiki status                             # pages, raw files, what is due, last lint, on one screen
 agent-wiki list                               # list all pages
 agent-wiki list --type concept                # filter by type
+agent-wiki raw-add notes/runbook.md           # add a source; a taken name is added as its next version,
+                                              # and the pages written from the earlier one are listed
 agent-wiki raw-list                           # list raw sources
 agent-wiki raw-verify                         # verify raw file integrity
 agent-wiki lint                               # run health checks

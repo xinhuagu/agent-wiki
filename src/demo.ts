@@ -1,6 +1,6 @@
 /**
- * `agent-wiki init --demo`: a small workspace in which each kind of worklist item occurs
- * once, so that a newcomer sees in three commands what the tool is for.
+ * `agent-wiki init --demo`: a small workspace in which a newcomer sees in a few commands what
+ * the tool is for: a source changes under a page, and search stops vouching for the page.
  *
  * The subject is invented: the nightly settlement batch of Kestrel Pay, a payment company
  * that does not exist. It has the kind of knowledge agent-wiki is built for: operational
@@ -8,18 +8,21 @@
  *
  * What is due once it is built, and how it comes about:
  *
- *   rewrite    setl01-posting-job.md cites raw/setl-schedule.md, and a newer version,
- *              raw/setl-schedule_v2.md, was added after the page was written.
  *   reconcile  settlement-cutoff.md and settlement-history.md give different years for
  *              when the settlement cutoff was introduced. Their sources disagree too.
  *   review     bank-file-format.md was reviewed by a person and has been rewritten since.
  *   ingest     raw/incident-2026-10-14.md was added and no page cites it.
  *
+ * And the one the reader brings about: inbox/setl-schedule.md is a newer batch schedule.
+ * `agent-wiki raw-add inbox/setl-schedule.md` adds it as raw/setl-schedule_v2.md; from then
+ * on setl01-posting-job.md, which was written from the old schedule, searches as weak and
+ * is on the worklist for a rewrite.
+ *
  * The content is also the fixture of an end-to-end test (src/__tests__/demo.test.ts), so
  * the README's example output cannot drift from what the commands print.
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Wiki, isSystemPage } from "./wiki.js";
 import { handleTool } from "./server.js";
@@ -81,12 +84,10 @@ bank's window.
   },
 ];
 
-/** Added after the pages were written: a newer schedule, and a report nobody has read. */
-const RAW_LATER: Array<{ name: string; description: string; content: string; version?: boolean }> = [
+/** Left in inbox/ for the reader to add: a newer version of raw/setl-schedule.md. */
+const INBOX: Array<{ name: string; content: string }> = [
   {
     name: "setl-schedule.md",
-    version: true,
-    description: "Batch schedule, valid from 2026-11-01",
     content: `# Batch schedule (valid from 2026-11-01)
 
 SETL01 moves earlier to give SETL02 more time before the clearing bank's window.
@@ -97,6 +98,10 @@ SETL01 moves earlier to give SETL02 more time before the clearing bank's window.
 | SETL02 | after SETL01 | SETL01    |
 `,
   },
+];
+
+/** Added after the pages were written: a report nobody has read. */
+const RAW_LATER: Array<{ name: string; description: string; content: string }> = [
   {
     name: "incident-2026-10-14.md",
     description: "Incident report: SETL02 sent no bank file on 2026-10-14",
@@ -207,6 +212,8 @@ file when the trailer total does not match the merchant records.`,
 };
 
 export const DEMO_QUERIES = {
+  /** Hits setl01-posting-job.md, which inbox/setl-schedule.md makes out of date. */
+  changing: "SETL01 posting job",
   /** Hits two pages that disagree. */
   disputed: "settlement cutoff",
   /** Hits nothing. */
@@ -236,6 +243,8 @@ export interface DemoResult {
   workspace: string;
   pages: string[];
   raw: string[];
+  /** Files left for the reader to add, relative to the workspace. */
+  inbox: string[];
 }
 
 /**
@@ -250,6 +259,10 @@ export async function createDemo(target: string, workspace?: string): Promise<De
       return dir.endsWith("raw") ? !name.endsWith(".meta.yaml") && !name.startsWith(".") : name.endsWith(".md") && !isSystemPage(name);
     });
     if (taken) throw new Error(`${dir} already has content; the demo is created only in an empty workspace`);
+  }
+  for (const f of INBOX) {
+    const file = join(ws, "inbox", f.name);
+    if (existsSync(file)) throw new Error(`${file} already exists; the demo is created only in an empty workspace`);
   }
   Wiki.init(target, workspace);
   const wiki = new Wiki(target, workspace);
@@ -267,10 +280,13 @@ export async function createDemo(target: string, workspace?: string): Promise<De
   await tick();
   const raw = RAW_FIRST.map((r) => r.name);
   for (const r of RAW_LATER) {
-    const added = wiki.rawAdd(r.name, { content: r.content, description: r.description, autoVersion: r.version === true });
+    const added = wiki.rawAdd(r.name, { content: r.content, description: r.description });
     for (const doc of Array.isArray(added) ? added : [added]) raw.push(doc.path);
   }
+  // In the workspace, where raw-add may copy from by default (security.allowed_source_dirs).
+  mkdirSync(join(ws, "inbox"), { recursive: true });
+  for (const f of INBOX) writeFileSync(join(ws, "inbox", f.name), f.content);
 
   await handleTool(wiki, "wiki_admin", { action: "rebuild" });
-  return { configRoot: target, workspace: ws, pages: PAGES.map((p) => p.path), raw };
+  return { configRoot: target, workspace: ws, pages: PAGES.map((p) => p.path), raw, inbox: INBOX.map((f) => `inbox/${f.name}`) };
 }

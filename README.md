@@ -1,6 +1,8 @@
 # agent-wiki
 
-**A knowledge base your AI agent writes, that notices when it has gone wrong.**
+**Search that tells agents not just what it found, but whether it's safe to rely on.**
+
+A Git-native knowledge base for agents that shows what changed, what you can trust, and what needs review.
 
 [![npm](https://img.shields.io/npm/v/@agent-wiki/mcp?label=%40agent-wiki%2Fmcp)](https://www.npmjs.com/package/@agent-wiki/mcp)
 [![CI](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml/badge.svg)](https://github.com/xinhuagu/agent-wiki/actions/workflows/ci.yml)
@@ -8,7 +10,7 @@
 [![MCP](https://img.shields.io/badge/protocol-MCP-blue)](https://modelcontextprotocol.io)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
 
-## Try it
+## Try it in two minutes
 
 ```bash
 npm install -g @agent-wiki/mcp
@@ -16,7 +18,50 @@ agent-wiki init kestrel --demo
 cd kestrel
 ```
 
-The demo is a small wiki about an invented nightly payment batch: eight pages an agent wrote from five source files, as they might look after a few weeks of use. Ask what needs attention:
+The demo is a small wiki an agent wrote about an invented nightly payment batch: eight pages from four source files. Ask it something:
+
+```bash
+agent-wiki search "SETL01 posting job" -n 2
+```
+
+```text
+  [39.36] setl01-posting-job.md
+       # SETL01 Posting Job SETL01 posts the day's captured card payments to the merchant ledger. It sta...
+  [12.24] setl02-bank-file-job.md
+       # SETL02 Bank File Job SETL02 builds the bank file from the merchant ledger and sends it to the clearing bank....
+
+Confidence: strong. Top match clearly dominates (39.36 vs 12.24).
+```
+
+The top page says SETL01 starts at 01:00 UTC, and it was written from `raw/setl-schedule.md`. A newer schedule has just arrived in `inbox/`. Add it, as your agent would when a source changes:
+
+```bash
+agent-wiki raw-add inbox/setl-schedule.md
+```
+
+```text
+Added raw/setl-schedule_v2.md, a newer version of raw/setl-schedule.md.
+1 page(s) were written from an earlier version and are due for a rewrite:
+  setl01-posting-job.md
+-> Check them against raw/setl-schedule_v2.md and write them again. agent-wiki worklist lists everything that is due.
+```
+
+Ask again. The same page still ranks first, but search no longer vouches for it, and says why:
+
+```bash
+agent-wiki search "SETL01 posting job" -n 2
+```
+
+```text
+  [33.456] setl01-posting-job.md
+       # SETL01 Posting Job SETL01 posts the day's captured card payments to the merchant ledger. It sta...
+  [12.24] setl02-bank-file-job.md
+       # SETL02 Bank File Job SETL02 builds the bank file from the merchant ledger and sends it to the clearing bank....
+
+Confidence: weak. Top match clearly dominates (33.46 vs 12.24). Source drift: cited raw source has changed since this page was written (wiki/setl01-posting-job.md: raw/setl-schedule.md has a newer version (raw/setl-schedule_v2.md) added after this page was written). Check the page against the current source; writing it again re-seals it.
+```
+
+The page is now on the worklist, next to the other things the demo has waiting:
 
 ```bash
 agent-wiki worklist
@@ -35,14 +80,14 @@ agent-wiki worklist
      bank-file-format.md was human-reviewed before its last change and has not been reviewed since.
      -> Read the page against its sources. If it holds: record the review with wiki_admin action:verify. If not: rewrite it.
   4. ingest    raw/incident-2026-10-14.md
-     raw/incident-2026-10-14.md was added 2026-12-06 and no page cites it.
+     raw/incident-2026-10-14.md was added 2026-12-07 and no page cites it.
      -> raw_read it, then wiki_write what it adds with the file in sources.
 ```
 
-Ask something the wiki answers in two ways:
+Two pages that disagree are flagged the same way, until someone records which one is right:
 
 ```bash
-agent-wiki search "settlement cutoff" -n 3
+agent-wiki search "settlement cutoff" -n 2
 ```
 
 ```text
@@ -50,13 +95,11 @@ agent-wiki search "settlement cutoff" -n 3
        # Settlement Cutoff Payments captured after 23:00 Europe/Berlin settle on the next night. The settle...
   [12.44] settlement-history.md
        # Settlement History How the settlement batch came to be as it is. - The batch was split into two jo...
-  [4.41] glossary.md
-       # Settlement Glossary - **Capture**: a card payment the merchant has asked to be paid out. - **Postin...
 
 Confidence: weak. Top match clearly dominates (38.03 vs 12.44). Disputed: wiki/settlement-cutoff.md conflicts with wiki/settlement-history.md on "introduced in year". Unreconciled — read both sides, or settle it with wiki_admin action:reconcile.
 ```
 
-And something it does not know:
+And when the wiki does not know, it says so:
 
 ```bash
 agent-wiki search "refund policy"
@@ -74,14 +117,6 @@ Your agent reads the sources and writes the pages; agent-wiki has no LLM of its 
 Works with Claude Code, Cursor, Windsurf, and any MCP client, or from the shell as above. Also installable as a native skill for Claude Code.
 
 agent-wiki is adding support for the **[Open Knowledge Format (OKF)](https://github.com/open-knowledge-format/open-knowledge-format)**, the open specification for packaging knowledge as Markdown bundles that agents can read. The goal is to read and write OKF v0.3 bundles, and to carry what agent-wiki has beyond the spec (sealed source hashes, source drift, contradictions) as OKF extension keys. Reading OKF pages, importing bundles and exporting a workspace as a bundle work today. See the [compatibility plan](docs/okf-compat-plan.md).
-
-### agent-wiki's built-in 3D graph view
-
-Pages as nodes, `[[wikilinks]]` as edges, edits push live — included in the main package.
-
-<p align="center">
-  <img src="docs/graph-1.gif" alt="agent-wiki realtime 3D knowledge graph viewer — live-updating force-directed graph of Markdown pages and [[wikilinks]]" width="900" />
-</p>
 
 ## Connect your agent
 
@@ -112,12 +147,20 @@ agent-wiki install claude-code
 ### Option C: CLI only
 
 ```bash
-npx @agent-wiki/mcp call wiki_search '{"query": "deployment"}'
+agent-wiki search "settlement cutoff"   # search, and how far to trust the answer
+agent-wiki raw-add notes/runbook.md     # add a source file, or its next version
+agent-wiki worklist                     # what is due, and why
+agent-wiki status                       # the workspace on one screen
+agent-wiki call wiki_read '{"page": "settlement-cutoff"}'   # any tool, with JSON arguments
 ```
 
 ### Option D: 3D Graph Viewer
 
-See your wiki as a realtime 3D knowledge graph — edits push live via SSE. Included in the main package, no separate install needed.
+See your wiki as a realtime 3D knowledge graph: pages as nodes, `[[wikilinks]]` as edges, edits pushed live via SSE. Included in the main package, no separate install needed.
+
+<p align="center">
+  <img src="docs/graph-1.gif" alt="agent-wiki realtime 3D knowledge graph viewer — live-updating force-directed graph of Markdown pages and [[wikilinks]]" width="900" />
+</p>
 
 ```bash
 npm install -g @agent-wiki/mcp

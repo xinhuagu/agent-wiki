@@ -17,10 +17,10 @@
  *   - MCP server interface
  *
  * Usage as MCP server:
- *   npx @agent-wiki/mcp
+ *   npx @agent-wiki/cli
  *
  * Usage as library:
- *   import { Wiki } from "@agent-wiki/mcp";
+ *   import { Wiki } from "@agent-wiki/cli";
  *   const wiki = new Wiki("/path/to/kb");
  *   wiki.rawAdd("paper.md", { content: "...", sourceUrl: "..." });
  *   wiki.write("concept-gil.md", content);

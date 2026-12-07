@@ -19,3 +19,23 @@ export function copySkillReferences(srcSkillDir: string, destSkillDir: string): 
   for (const name of names) cpSync(join(from, name), join(to, name));
   return names;
 }
+
+/** The npm package that runs the MCP server, and the name it had before 0.23. */
+export const PACKAGE_NAME = "@agent-wiki/cli";
+const FORMER_PACKAGE_NAME = "@agent-wiki/mcp";
+
+/** Put the agent-wiki server in an MCP client's `servers` map. An entry that is there already
+ *  is kept, except that the package's former name in its arguments becomes the current one:
+ *  npx would otherwise keep running the last release published under that name. */
+export function setMcpServerEntry(servers: Record<string, unknown>, wikiPath: string): "added" | "renamed" | "kept" {
+  const existing = servers["agent-wiki"] as { args?: unknown } | undefined;
+  if (!existing) {
+    servers["agent-wiki"] = { command: "npx", args: ["-y", PACKAGE_NAME, "serve", "--wiki-path", wikiPath] };
+    return "added";
+  }
+  if (Array.isArray(existing.args) && existing.args.includes(FORMER_PACKAGE_NAME)) {
+    existing.args = existing.args.map((a) => (a === FORMER_PACKAGE_NAME ? PACKAGE_NAME : a));
+    return "renamed";
+  }
+  return "kept";
+}

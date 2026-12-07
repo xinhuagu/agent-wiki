@@ -107,7 +107,7 @@ description: >
   wiki, asks to add, find or check knowledge, imports documents (files, URLs,
   Confluence, Jira), or parses COBOL/JCL in an agent-wiki workspace.
 license: MIT
-compatibility: Requires Node.js 22.13+ and the agent-wiki CLI (npm install -g <package>).
+compatibility: Requires Node.js 22.13+ and the agent-wiki CLI (npm install -g @agent-wiki/cli).
 metadata:
   version: "${VERSION}"
 allowed-tools: Bash(agent-wiki *)
@@ -211,8 +211,6 @@ anything says MCP is deprecated.
 
 - `serve` prints one deprecation line on **stderr**, because stdout is the
   protocol channel. The line names the skill install command.
-- Publish as `@agent-wiki/cli` (**D2**). Mark `@agent-wiki/mcp` with
-  `npm deprecate` and a pointer to the new name.
 - The window lasts two minor releases and at least three months (**D1**).
 
 ### P6 — Remove MCP (1.0)
@@ -236,9 +234,11 @@ Settled on 2026-12-07.
   - Why not keep it frozen: a frozen 1.x server speaks 2025-11-25 while clients
     move to 2026-07-28, so it slowly goes out of date instead of staying "done".
   - What we lose is G7: chat apps with no local shell.
-- **D2 — The package becomes `@agent-wiki/cli` from P5.** `@agent-wiki/mcp` is
-  deprecated and points to it. `@agent-wiki/mcp` names the interface we are
-  leaving, and the unscoped `agent-wiki` is taken on npm (0.3.2).
+- **D2 — The package is `@agent-wiki/cli`.** The rename was first planned for P5
+  and was brought forward to 0.23, so fewer links to the old name build up.
+  `@agent-wiki/mcp` is deprecated and points to it.
+  - Why: `@agent-wiki/mcp` names the interface we are leaving.
+  - The unscoped `agent-wiki` is taken on npm (0.3.2).
 - **D3 — Both ways to set the default knowledge base:** `agent-wiki use <path>`
   with a user config file, and `AGENT_WIKI_PATH` plus walking upward, in the P1-a
   order. A skill has no per-client config to hold the path.

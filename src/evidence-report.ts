@@ -101,7 +101,7 @@ const PHASE2B_MIN_SEARCHES_FOR_GATE = 10;
  *
  * Why absolute (not `../docs/...`): when `wiki/evidence-report.md`
  * is rendered under a user-supplied wiki/ dir, the wiki dir's
- * position relative to docs/ in `node_modules/@agent-wiki/mcp/` is
+ * position relative to docs/ in `node_modules/@agent-wiki/cli/` is
  * not stable — there is no guaranteed sibling path the operator
  * could click. (The npm package does ship `docs/` per package.json
  * `files`, but at an unrelated location.)

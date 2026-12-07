@@ -120,7 +120,7 @@ Hybrid mode re-ranks BM25 candidates using dense vector cosine similarity. This 
 
 ### Setup
 
-1. Install the embedding library where agent-wiki is installed (with `-g` if agent-wiki is global; with npx, `npx -y -p @agent-wiki/mcp -p @huggingface/transformers agent-wiki ...`). `@xenova/transformers`, its older name, also works.
+1. Install the embedding library where agent-wiki is installed (with `-g` if agent-wiki is global; with npx, `npx -y -p @agent-wiki/cli -p @huggingface/transformers agent-wiki ...`). `@xenova/transformers`, its older name, also works.
 
 ```bash
 npm install @huggingface/transformers

@@ -1,7 +1,7 @@
 # Skill-first plan: from MCP server to Agent Skill + CLI
 
-Status: proposal, December 2026. Decision points are marked **D1–D4**. They need
-an answer before the phase that depends on them.
+Status: accepted, 2026-12-07. The four decisions it needed (**D1–D4**) are
+settled; see [Decisions](#decisions).
 
 ## Decision
 
@@ -58,7 +58,7 @@ before MCP can be deprecated, unless the fix column says it is accepted.
 | G4 | `raw_read` of an image returns an image content block | `call` prints `[image: …]` on stderr, so the agent never sees the image | Print the file's absolute path so the agent opens it with its own reader (P1) |
 | G5 | Arguments arrive as structured JSON | Arguments are a JSON string in argv. Long page content means heredoc escaping, and cmd/PowerShell quoting breaks it. Bad JSON prints a 17-line stack trace | `--args-file <path>`, `-` for stdin, a one-line error with exit 2 for bad JSON (P1) |
 | G6 | One warm process | Each call is a new Node process (measurements below) | Accepted. Revisit only if hybrid search proves too slow (P3 measures it) |
-| G7 | Clients with no local shell can use it: chat apps whose code runs in a remote sandbox, not on the user's machine | They cannot run the CLI on the user's files | Accepted loss, see **D1** |
+| G7 | Clients with no local shell can use it: chat apps whose code runs in a remote sandbox, not on the user's machine | They cannot run the CLI on the user's files | Accepted loss (**D1**) |
 | G8 | `tools: core` limits what a client sees | `call` ignores `tools: core` (it skips the server's filter) | The skill body teaches the core set and puts the rest in references. Remove `tools: core` with the server (P6) |
 
 ### Per-call cost without a warm process
@@ -211,10 +211,9 @@ anything says MCP is deprecated.
 
 - `serve` prints one deprecation line on **stderr**, because stdout is the
   protocol channel. The line names the skill install command.
-- Publish under the new package name if **D2** says so. Mark the old name with
-  `npm deprecate` and a pointer to the new one.
-- **D1** sets the length of the window. The default is two minor releases, and at
-  least three months.
+- Publish as `@agent-wiki/cli` (**D2**). Mark `@agent-wiki/mcp` with
+  `npm deprecate` and a pointer to the new name.
+- The window lasts two minor releases and at least three months (**D1**).
 
 ### P6 — Remove MCP (1.0)
 
@@ -228,22 +227,23 @@ anything says MCP is deprecated.
   The CLI and tests import them from there.
 - Release 1.0. The tool names and JSON results are the stable contract from then on.
 
-## Decision points
+## Decisions
 
-- **D1 — Remove MCP, or keep it frozen?** The recommendation is to remove it at
-  1.0, after the P5 window. A frozen 1.x server speaks 2025-11-25 while clients
-  move to 2026-07-28, so it slowly goes out of date instead of staying "done".
-  What we lose is G7: chat apps with no local shell.
-- **D2 — Package name.** `@agent-wiki/mcp` names the interface we are leaving.
-  `@agent-wiki/cli` is free on npm; the unscoped `agent-wiki` is taken (0.3.2).
-  The recommendation is `@agent-wiki/cli` from P5, with `@agent-wiki/mcp`
-  deprecated and pointing to it.
-- **D3 — Default knowledge base.** Choose between `agent-wiki use <path>` with a
-  user config file, and only `AGENT_WIKI_PATH` plus walking upward. The
-  recommendation is both, in the P1-a order, because a skill has no per-client
-  config to hold the path.
-- **D4 — Clients at launch.** The recommendation is Claude Code (plugin and
-  marketplace), Codex, Cursor and the generic `--dir`, with AceClaw kept.
+Settled on 2026-12-07.
+
+- **D1 — MCP is removed at 1.0**, after the P5 window. It is not removed before
+  the CLI gaps (P1) are fixed and the skill has passed P3.
+  - Why not keep it frozen: a frozen 1.x server speaks 2025-11-25 while clients
+    move to 2026-07-28, so it slowly goes out of date instead of staying "done".
+  - What we lose is G7: chat apps with no local shell.
+- **D2 — The package becomes `@agent-wiki/cli` from P5.** `@agent-wiki/mcp` is
+  deprecated and points to it. `@agent-wiki/mcp` names the interface we are
+  leaving, and the unscoped `agent-wiki` is taken on npm (0.3.2).
+- **D3 — Both ways to set the default knowledge base:** `agent-wiki use <path>`
+  with a user config file, and `AGENT_WIKI_PATH` plus walking upward, in the P1-a
+  order. A skill has no per-client config to hold the path.
+- **D4 — Clients at launch:** Claude Code (plugin and marketplace), Codex, Cursor
+  and the generic `--dir`. AceClaw is kept.
 
 ## Risks
 
@@ -255,7 +255,7 @@ anything says MCP is deprecated.
 | Lost updates under parallel agents | P1-b lock and its 30-process test |
 | Quoting breaks on Windows | P1-c stdin and `--args-file`. The skill always uses stdin for page content |
 | Existing MCP users break on upgrade | P5 window, the stderr notice, and the npm deprecation message. No removal before 1.0 |
-| Users of chat apps without a shell lose access | Accepted under D1, and stated in the README's "Status and limits" |
+| Users of chat apps without a shell lose access | Accepted (**D1**), and stated in the README's "Status and limits" |
 
 ## Not in this plan
 

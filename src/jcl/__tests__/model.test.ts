@@ -197,6 +197,36 @@ describe("jobs", () => {
     expect(step.dds[0]!.instream!.lines).toHaveLength(40);
   });
 
+  it("reads the PROGRAM operand of a RUN command, in any order, and nothing in quotes", () => {
+    const { jobs } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB",
+          "//TSO EXEC PGM=IKJEFT01",
+          "//SYSTSIN DD *",
+          " DSN SYSTEM(DB2P)",
+          " RUN PROGRAM(REALPGM) PARMS('RUN PROGRAM(FAKEPGM)')",
+          " RUN PLAN(PAYPLAN) PROGRAM(LATEOP) LIB('PROD.LOAD')",
+          " RUN PARMS('A/*B') PROGRAM(SLASH)",
+          " RUN PARMS('IT''S RUN PROGRAM(FAKE2)') PROG(QUOTED)",
+          " RUN PARMS('SPLIT -",
+          "   RUN PROGRAM(FAKE3)') PROGRAM(CONT)",
+          " FREE FI(RUN) PARMS(RUN PROGRAM(NOTRUN))",
+          " END",
+          "/*",
+        ),
+      },
+      "J.jcl",
+    );
+    expect(jobs[0]!.steps[0]!.runs!.map((r) => [r.program, r.line])).toEqual([
+      ["REALPGM", 5],
+      ["LATEOP", 6],
+      ["SLASH", 7],
+      ["QUOTED", 8],
+      ["CONT", 9],
+    ]);
+  });
+
   it("reads in-stream data to column 80, past where a statement ends", () => {
     const { jobs } = jobsOf(
       {

@@ -268,8 +268,35 @@ function delimiterOf(operands: string): string | undefined {
   return undefined;
 }
 
-/** A TSO command that starts a program: `RUN PROGRAM(...)`. */
-export const STARTS_PROGRAM = /\bRUN\s+PROG(?:RAM)?\s*\(/i;
+/**
+ * The program a TSO command starts: the `PROGRAM` (or `PROG`) operand of a `RUN` command,
+ * wherever it is among the operands. Text in quotes is data, such as the `PARMS` the
+ * program gets, so a `RUN PROGRAM(...)` there starts nothing.
+ */
+export function runProgram(command: string): string | undefined {
+  const bare = command.replace(/'(?:[^']|'')*(?:'|$)/g, "''");
+  if (!/^\s*RUN\b/i.test(bare)) return undefined;
+  const m = /(?:^|[\s,)])PROG(?:RAM)?\s*\(\s*([A-Z@#$][A-Z0-9@#$]{0,7})\s*\)/i.exec(bare.replace(/^\s*RUN\b/i, " "));
+  return m ? m[1]!.toUpperCase() : undefined;
+}
+
+/** `/* ... *\/` comments out of one record, but not in quotes; `quoted` says whether the record starts in quotes. */
+function withoutComments(text: string, quoted: boolean): { text: string; quoted: boolean } {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (!quoted && c === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      out += " ";
+      if (end < 0) break;
+      i = end + 1;
+      continue;
+    }
+    if (c === "'") quoted = !quoted;
+    out += c;
+  }
+  return { text: out, quoted };
+}
 
 /** A record of in-stream data that continues its TSO command on the next record. */
 function continues(text: string): boolean {
@@ -290,17 +317,20 @@ function isTsoComment(text: string): boolean {
  */
 export function tsoCommands(records: Array<{ at: number; text: string }>): Array<{ at: number; text: string }> {
   const out: Array<{ at: number; text: string }> = [];
-  let open: { at: number; text: string; last: number } | null = null;
+  let open: { at: number; text: string; last: number; quoted: boolean } | null = null;
   for (const { at, text } of records) {
     if (isTsoComment(text)) continue;
-    const clean = text.replace(/\/\*.*?(?:\*\/|$)/g, " ").replace(/\s+$/, "");
-    if (open && open.last === at - 1) {
+    const joins = open !== null && open.last === at - 1;
+    const read = withoutComments(text, joins ? open!.quoted : false);
+    const clean = read.text.replace(/\s+$/, "");
+    if (open && joins) {
       const plus = open.text.endsWith("+");
       open.text = open.text.slice(0, -1) + (plus ? clean.replace(/^\s+/, "") : clean);
       open.last = at;
+      open.quoted = read.quoted;
     } else {
       if (open) out.push({ at: open.at, text: open.text });
-      open = { at, text: clean, last: at };
+      open = { at, text: clean, last: at, quoted: read.quoted };
     }
     if (!/[-+]$/.test(open.text)) {
       out.push({ at: open.at, text: open.text });
@@ -324,7 +354,7 @@ function collectInstream(
   let command: Array<{ at: number; text: string }> = [];
   const endCommand = (): void => {
     const past = command.filter((r) => r.at >= INSTREAM_KEEP_LINES);
-    if (past.length > 0 && tsoCommands(command).some((c) => STARTS_PROGRAM.test(c.text))) programLines.push(...past);
+    if (past.length > 0 && tsoCommands(command).some((c) => runProgram(c.text) !== undefined)) programLines.push(...past);
     command = [];
   };
   let total = 0;

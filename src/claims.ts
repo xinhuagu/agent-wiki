@@ -99,11 +99,34 @@ export function nameBefore(sentence: string, end: number): string | null {
 
 // ── Text the rules read ──────────────────────────────────────────
 
+const FENCED_CODE = /^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm;
+const INLINE_CODE = /`[^`\n]*`/g;
+const blank = (m: string) => m.replace(/[^\n]/g, " ");
+
 /** The page body with code blanked out (offsets kept): a statement in a code block is
  *  an example, not a claim. */
 export function proseOf(content: string): string {
-  const blank = (m: string) => m.replace(/[^\n]/g, " ");
-  return content.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, blank).replace(/`[^`\n]*`/g, blank);
+  return content.replace(FENCED_CODE, blank).replace(INLINE_CODE, blank);
+}
+
+/**
+ * The page body as the claim rules read it: like proseOf, and with inline code the whole
+ * sentence it stands in is blanked too (offsets kept). Without its code a sentence says
+ * less than it does: "Tool T can use `Postgres`" and "Tool T cannot use `SQLite`" would be
+ * one statement and its denial, and the timeouts of `alpha` and `beta` one number.
+ */
+export function claimProseOf(content: string): string {
+  const fenced = content.replace(FENCED_CODE, blank);
+  const prose = fenced.replace(INLINE_CODE, blank);
+  const spans = [...fenced.matchAll(INLINE_CODE)];
+  if (spans.length === 0) return prose;
+  const chars = prose.split("");
+  for (const m of spans) {
+    const from = sentenceStart(prose, m.index!);
+    const to = Math.min(sentenceEnd(prose, m.index! + m[0]!.length), prose.length - 1);
+    for (let k = from; k <= to; k++) if (chars[k] !== "\n") chars[k] = " ";
+  }
+  return chars.join("");
 }
 
 export interface Sentence {
@@ -630,7 +653,7 @@ export function affirmedClaims(text: string, page: string, negated: NegatedIndex
   if (negated.byKey.size === 0) return [];
   const out: PolarClaim[] = [];
   for (const s of list) {
-    if (!negated.lastWords.has(s.last)) continue;
+    if (s.mark === "?" || s.mark === "？" || !negated.lastWords.has(s.last)) continue;
     const ws = words(s.text);
     for (let i = 0; i < Math.min(ws.length - 1, MAX_AUX_INDEX + 1); i++) {
       const lower = ws[i]!.word.toLowerCase();

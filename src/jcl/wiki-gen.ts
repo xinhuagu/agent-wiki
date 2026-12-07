@@ -108,12 +108,22 @@ export function ddDirection(dd: JclDD, step: JclStep, programs: Map<string, Cobo
   }
 }
 
+/** Every file a page about these steps was built from: the steps' and DDs' files (a
+ *  concatenated DD may come from another), and INCLUDE members that set only symbols. */
+function addStepSources(files: Set<string>, steps: JclStep[], included: Iterable<string> = []): void {
+  for (const step of steps) {
+    files.add(step.sourceFile);
+    for (const dd of step.dds) {
+      files.add(dd.sourceFile);
+      for (const c of dd.concatenated ?? []) files.add(c.sourceFile);
+    }
+  }
+  for (const file of included) files.add(file);
+}
+
 function stepSources(job: JclJob): string[] {
   const files = new Set<string>([job.sourceFile]);
-  for (const step of job.steps) {
-    files.add(step.sourceFile);
-    for (const dd of step.dds) files.add(dd.sourceFile);
-  }
+  addStepSources(files, job.steps, job.includes.flatMap((i) => (i.sourceFile ? [i.sourceFile] : [])));
   return [...files];
 }
 
@@ -327,10 +337,11 @@ export function generateProcPage(
   steps: JclStep[],
   programs: Map<string, CobolProgramInfo>,
   usedBy: Array<{ job: string; step: string }>,
+  included: string[] = [],
 ): Page {
   const path = procPagePath(proc.name);
   const sources = new Set<string>([proc.sourceFile]);
-  for (const step of steps) for (const dd of step.dds) sources.add(dd.sourceFile);
+  addStepSources(sources, steps, included);
   const lines = frontmatter(`PROC ${proc.name}`, "code", ["jcl", "proc"], [...sources]);
 
   lines.push(`# PROC ${proc.name}`);

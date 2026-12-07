@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseJcl } from "../parser.js";
 import { buildFileModel, buildLibrary, interpretJobs, interpretProc, parseDataset, parseDisp, dispUse, substituteSymbols } from "../model.js";
 import type { JclDiagnostic, JclJob } from "../types.js";
+import { generateJobPage, generateProcPage } from "../wiki-gen.js";
 
 function jobsOf(files: Record<string, string>, jobFile: string): { jobs: JclJob[]; diagnostics: JclDiagnostic[] } {
   const asts = Object.entries(files).map(([name, text]) => parseJcl(text, name));
@@ -407,10 +408,35 @@ describe("INCLUDE and file kinds", () => {
     const dd = jobs[0]!.steps[0]!.dds[0]!;
     expect(dd).toMatchObject({ name: "ADDED", sourceFile: "DDS.jcl", dataset: { dsn: "FROM.INCLUDE" } });
     expect(jobs[0]!.includes).toEqual([
-      { member: "DDS", line: 3, resolved: true },
+      { member: "DDS", line: 3, resolved: true, sourceFile: "DDS.jcl" },
       { member: "GONE", line: 4, resolved: false },
     ]);
     expect(diagnostics.some((d) => d.message.includes("MEMBER=GONE"))).toBe(true);
+  });
+
+  it("names every file a page was built from in its sources: INCLUDE members and concatenated DDs too", () => {
+    const files = {
+      "ENV.jcl": lines("//  SET PG=PAYROLL,HLQ=PROD"),
+      "MORE.jcl": lines("//         DD DSN=&HLQ..EXTRA,DISP=SHR"),
+      "P.proc": lines("//P PROC", "// INCLUDE MEMBER=ENV", "//S EXEC PGM=&PG", "//IN DD DSN=&HLQ..IN,DISP=SHR", "//  PEND"),
+      "J.jcl": lines("//J JOB", "// INCLUDE MEMBER=ENV", "//S1 EXEC PGM=&PG", "//IN DD DSN=&HLQ..IN,DISP=SHR", "// INCLUDE MEMBER=MORE"),
+    };
+    const { jobs } = jobsOf(files, "J.jcl");
+    const job = jobs[0]!;
+    expect(job.steps[0]!.program).toBe("PAYROLL");
+    expect(job.includes).toEqual([
+      { member: "ENV", line: 2, resolved: true, sourceFile: "ENV.jcl" },
+      { member: "MORE", line: 5, resolved: true, sourceFile: "MORE.jcl" },
+    ]);
+    const sourcesOf = (content: string) => /^sources: \[(.*)\]$/m.exec(content)![1]!.split(", ").map((s) => JSON.parse(s) as string).sort();
+    expect(sourcesOf(generateJobPage(job, new Map()).content)).toEqual(["raw/ENV.jcl", "raw/J.jcl", "raw/MORE.jcl"]);
+
+    const asts = Object.entries(files).map(([name, text]) => parseJcl(text, name));
+    const { library } = buildLibrary(asts);
+    const proc = library.procs.get("P")!;
+    const { steps, included } = interpretProc(proc, library);
+    expect(steps[0]!.program).toBe("PAYROLL");
+    expect(sourcesOf(generateProcPage(proc, steps, new Map(), [], included).content)).toEqual(["raw/ENV.jcl", "raw/P.proc"]);
   });
 
   it("tells a job, a cataloged PROC and an INCLUDE member apart", () => {

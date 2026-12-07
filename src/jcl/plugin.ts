@@ -173,7 +173,8 @@ export const jclPlugin: CodeAnalysisPlugin = {
       }
     } else if (model.kind === "proc") {
       for (const proc of catalogedProcs(library)) {
-        pages.push(generateProcPage(proc, interpretProc(proc, library).steps, programs, []));
+        const { steps, included } = interpretProc(proc, library);
+        pages.push(generateProcPage(proc, steps, programs, [], included));
       }
     }
     return pages;
@@ -226,7 +227,8 @@ export const jclPlugin: CodeAnalysisPlugin = {
           if (!usedBy.some((u) => u.job === job.name && u.step === caller)) usedBy.push({ job: job.name, step: caller });
         }
       }
-      pages.push(generateProcPage(proc, interpretProc(proc, library).steps, programs, usedBy));
+      const { steps, included } = interpretProc(proc, library);
+      pages.push(generateProcPage(proc, steps, programs, usedBy, included));
     }
     pages.push(generateBatchFlowPage(jobs.filter((j, k) => jobs.findIndex((o) => o.name === j.name) === k), procs, programs, serialized.diagnostics.length));
     return { serialized, wikiPages: pages };

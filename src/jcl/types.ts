@@ -152,8 +152,8 @@ export interface JclJob {
   steps: JclStep[];
   /** JCLLIB ORDER= libraries */
   jcllib?: string[];
-  /** INCLUDE members, and whether they were found among the parsed files */
-  includes: Array<{ member: string; line: number; resolved: boolean }>;
+  /** INCLUDE members, whether they were found among the parsed files, and the file found */
+  includes: Array<{ member: string; line: number; resolved: boolean; sourceFile?: string }>;
   /**
    * PROCs the job calls: in-stream (defined in the file) or cataloged (another parsed file).
    * `procName`: for a cataloged PROC called by its member name when its PROC statement

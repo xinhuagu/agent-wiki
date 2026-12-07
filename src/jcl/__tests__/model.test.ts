@@ -427,6 +427,22 @@ describe("PROCs", () => {
     expect(sources(generateJobPage(writer, programs).content)).toBe('["raw/W.jcl"]');
   });
 
+  it("expands a PROC that calls another member named like its own PROC statement", () => {
+    // Member A says //COMMON PROC and runs EXEC COMMON, which is the member COMMON: no recursion.
+    const asts = [
+      parseJcl(lines("//COMMON PROC", "//S EXEC COMMON", "//  PEND"), "A.proc"),
+      parseJcl(lines("//COMMON PROC", "//S1 EXEC PGM=PAYROLL", "//  PEND"), "COMMON.proc"),
+    ];
+    const { library } = buildLibrary(asts);
+    const { steps, diagnostics } = interpretProc(library.procs.get("A")!, library);
+    expect(diagnostics.filter((d) => /calls itself/.test(d.message))).toEqual([]);
+    expect(steps.map((s) => s.program)).toEqual(["PAYROLL"]);
+    // A member that does call itself is still stopped.
+    const self = [parseJcl(lines("//LOOP PROC", "//S EXEC LOOP", "//  PEND"), "LOOP.proc")];
+    const lib = buildLibrary(self).library;
+    expect(interpretProc(lib.procs.get("LOOP")!, lib).diagnostics.some((d) => /calls itself/.test(d.message))).toBe(true);
+  });
+
   it("encodes a name's # in the links to its page, and the link reaches that page", () => {
     const files = {
       "PAY.jcl": lines("//PAY#1 JOB", "//S EXEC PAY@P"),

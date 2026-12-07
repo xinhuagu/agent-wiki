@@ -921,7 +921,9 @@ export function interpretProc(proc: JclProc, library: JclLibrary): { steps: JclS
   const diagnostics: JclDiagnostic[] = [];
   const ctx = newCtx(proc.sourceFile, library, null, diagnostics);
   ctx.symbols = { ...proc.defaults };
-  ctx.procChain = [proc.name];
+  // The member is what EXEC finds a cataloged PROC by: another member may share its PROC
+  // statement's name without being it.
+  ctx.procChain = [memberName(proc.sourceFile)];
   runStatements(proc.statements, ctx);
   const steps = ctx.steps.map(stepFromDraft);
   resolveReferbacks(steps, diagnostics, proc.sourceFile);

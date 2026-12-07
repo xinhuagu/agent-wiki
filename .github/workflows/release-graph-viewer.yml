@@ -1,0 +1,63 @@
+name: Release graph viewer
+
+# Publishes @agent-wiki/graph-viewer, the standalone viewer in graph-viewer/.
+# agent-wiki ships its own copy of the viewer (agent-wiki web), so this release
+# is for people who install the viewer on its own.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version bump type'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write     # version commit + tag
+      id-token: write     # npm provenance via OIDC
+    defaults:
+      run:
+        working-directory: graph-viewer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+      # npm version makes no commit or tag outside the repository root, so the
+      # commit and the tag are made here. The tag is graph-viewer-v<version>,
+      # apart from agent-wiki's own v<version> tags.
+      - name: Bump version, commit and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          npm version ${{ inputs.bump }} --no-git-tag-version
+          VERSION=$(node -p "require('./package.json').version")
+          git add package.json package-lock.json
+          git commit -m "release: graph-viewer v$VERSION"
+          git tag -a "graph-viewer-v$VERSION" -m "graph-viewer v$VERSION"
+          git push origin HEAD "graph-viewer-v$VERSION"
+
+      # The same token path as release.yml. npm may hold a new version for
+      # staged publishing: it is public once a maintainer approves it with 2FA
+      # (npm stage approve, or on npmjs.com).
+      - name: Publish to npm
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

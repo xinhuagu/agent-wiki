@@ -512,10 +512,23 @@ function fillSlots(slots: FormatChar[], intDigits: string, fracDigits: string): 
   return fracOut ? `${intText}.${fracOut}` : intText;
 }
 
+/** Digits with a comma between each group of three from the right, in one pass: "1234567" → "1,234,567". */
+function groupThousands(digits: string): string {
+  let out = "";
+  for (let i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 === 0) out += ",";
+    out += digits[i];
+  }
+  return out;
+}
+
 /** Show `value` with the number format `format`. Formats not modelled here fall back to General. */
 export function formatCellNumber(value: number, format: string, date1904 = false): string {
   if (!Number.isFinite(value)) return String(value);
   if (!format || /^general$/i.test(format.trim())) return generalNumber(value);
+  // Excel keeps a format code to 255 characters. A longer one is not from Excel, and the work
+  // below grows with the format's length, so it shows as General.
+  if (format.length > 255) return generalNumber(value);
   const sections = formatSections(format);
   if (sections.some((s) => /\[[<>=]/.test(s))) return generalNumber(value); // conditional sections
 
@@ -577,7 +590,7 @@ export function formatCellNumber(value: number, format: string, date1904 = false
     } else {
       if (minInt === 0 && intPart === "0") intPart = "";
       intPart = intPart.padStart(minInt, "0");
-      if (/[0#?],+[0#?]/.test(intCode)) intPart = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+      if (/[0#?],+[0#?]/.test(intCode)) intPart = groupThousands(intPart);
       body = fracPart ? `${intPart}.${fracPart}` : intPart;
     }
   }

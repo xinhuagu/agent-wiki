@@ -167,6 +167,16 @@ describe("formatCellNumber", () => {
     expect(formatCellNumber(value, format)).toBe(expected);
   });
 
+  it("shows a format longer than Excel allows as General, without expanding it", () => {
+    const started = performance.now();
+    expect(formatCellNumber(1, `${"0".repeat(32_000)},000`)).toBe("1");
+    expect(formatCellNumber(1234.5, `${"0".repeat(300)}.00`)).toBe("1234.5");
+    expect(performance.now() - started).toBeLessThan(1000);
+    // Up to Excel's 255 characters the format still applies, grouping and all.
+    const widest = `${"0".repeat(250)},000`;
+    expect(formatCellNumber(1, widest)).toBe("1".padStart(253, "0").replace(/\B(?=(\d{3})+(?!\d))/g, ","));
+  });
+
   it("counts from 1904 when the workbook says so", () => {
     expect(formatCellNumber(43904, "yyyy-mm-dd", true)).toBe("2024-03-15");
   });

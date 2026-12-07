@@ -717,7 +717,8 @@ _Chronological view of all knowledge in this wiki._
       writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n");
     }
 
-    return new Wiki(configRoot, workspace);
+    // The workspace just made, not one AGENT_WIKI_WORKSPACE would name instead.
+    return new Wiki(configRoot, wsRoot);
   }
 
   // ── Config ────────────────────────────────────────────────────

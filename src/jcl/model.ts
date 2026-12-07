@@ -543,6 +543,12 @@ function mergeDD(base: DDDraft, over: DDDraft): void {
   }
   let positional = over.ops.positional.length > 0 ? over.ops.positional : base.ops.positional;
   const overPositional = over.ops.positional.map((p) => p.trim().toUpperCase());
+  // A dataset, a path or SYSOUT in the override takes the place of the PROC's in-stream data.
+  const replacesData = given("DSN") || given("PATH") || given("SYSOUT");
+  if (replacesData && !overPositional.includes("*") && !overPositional.includes("DATA")) {
+    positional = positional.filter((p) => !["*", "DATA"].includes(p.trim().toUpperCase()));
+    delete base.instream;
+  }
   if (overPositional.includes("*") || overPositional.includes("DATA")) {
     // In-stream data replaces the dataset.
     for (const key of ["DSN", "DISP"]) {
@@ -655,9 +661,11 @@ function startedPrograms(step: JclStep): JclStep["runs"] {
   const runs: NonNullable<JclStep["runs"]> = [];
   if (step.program && TSO_BATCH.has(step.program)) {
     const systsin = step.dds.find((d) => d.name === "SYSTSIN");
-    for (const [k, line] of (systsin?.instream?.lines ?? []).entries()) {
-      for (const m of line.matchAll(/\bRUN\s+PROG(?:RAM)?\s*\(\s*([A-Z@#$][A-Z0-9@#$]{0,7})\s*\)/gi)) {
-        runs.push({ program: m[1]!.toUpperCase(), via: `RUN PROGRAM(${m[1]!.toUpperCase()}) in SYSTSIN`, line: systsin!.line + k + 1 });
+    const data = systsin?.instream;
+    const all = [...(data?.lines ?? []).map((text, at) => ({ at, text })), ...(data?.programLines ?? [])];
+    for (const { at, text } of all) {
+      for (const m of text.matchAll(/\bRUN\s+PROG(?:RAM)?\s*\(\s*([A-Z@#$][A-Z0-9@#$]{0,7})\s*\)/gi)) {
+        runs.push({ program: m[1]!.toUpperCase(), via: `RUN PROGRAM(${m[1]!.toUpperCase()}) in SYSTSIN`, line: systsin!.line + at + 1 });
       }
     }
   }

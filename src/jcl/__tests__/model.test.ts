@@ -141,6 +141,40 @@ describe("jobs", () => {
     expect(jobs[0]!.steps[0]!.runs).toEqual([{ program: "PAYDB2", via: "RUN PROGRAM(PAYDB2) in SYSTSIN", line: 5 }]);
     expect(jobs[0]!.steps[1]!.runs).toEqual([{ program: "PAYIMS", via: "PARM of DFSRRC00 (BMP region)", line: 7 }]);
   });
+
+  it("finds a program started past the lines of SYSTSIN it keeps", () => {
+    const setup = Array.from({ length: 45 }, (_, k) => ` ALLOC FI(F${k}) DUMMY`);
+    const { jobs } = jobsOf(
+      { "J.jcl": lines("//J JOB", "//TSO EXEC PGM=IKJEFT01", "//SYSTSIN DD *", ...setup, " RUN PROGRAM(PAYDB2) PLAN(P)", "/*") },
+      "J.jcl",
+    );
+    const step = jobs[0]!.steps[0]!;
+    expect(step.runs).toEqual([{ program: "PAYDB2", via: "RUN PROGRAM(PAYDB2) in SYSTSIN", line: 49 }]);
+    expect(step.dds[0]!.instream).toMatchObject({ total: 46 });
+    expect(step.dds[0]!.instream!.lines).toHaveLength(40);
+  });
+
+  it("drops a PROC's in-stream data when the job puts a dataset in its place", () => {
+    const { jobs } = jobsOf(
+      {
+        "TSOPROC.proc": lines(
+          "//TSOPROC PROC",
+          "//S EXEC PGM=IKJEFT01",
+          "//SYSTSIN DD *",
+          " RUN PROGRAM(OLDPGM)",
+          "/*",
+          "//  PEND",
+        ),
+        "J.jcl": lines("//J JOB", "//STEP1 EXEC TSOPROC", "//S.SYSTSIN DD DSN=PROD.CONTROL,DISP=SHR"),
+      },
+      "J.jcl",
+    );
+    const step = jobs[0]!.steps[0]!;
+    const systsin = step.dds.find((d) => d.name === "SYSTSIN")!;
+    expect(systsin).toMatchObject({ overridden: "override", dataset: { dsn: "PROD.CONTROL" } });
+    expect(systsin.instream).toBeUndefined();
+    expect(step.runs).toBeUndefined();
+  });
 });
 
 describe("PROCs", () => {

@@ -40,6 +40,11 @@ export interface JclInstream {
   lines: string[];
   /** How many lines the data has */
   total: number;
+  /**
+   * Lines past the ones kept that start a program (TSO `RUN PROGRAM`), with their index in
+   * the data: the excerpt leaves them out, the steps they start must not.
+   */
+  programLines?: Array<{ at: number; text: string }>;
 }
 
 export interface JclAst {

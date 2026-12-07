@@ -256,6 +256,9 @@ function delimiterOf(operands: string): string | undefined {
   return undefined;
 }
 
+/** A line of in-stream data that starts a program: TSO `RUN PROGRAM(...)`. */
+export const STARTS_PROGRAM = /\bRUN\s+PROG(?:RAM)?\s*\(/i;
+
 function collectInstream(
   lines: string[],
   start: number,
@@ -263,6 +266,7 @@ function collectInstream(
   text: (n: number) => string,
 ): { instream: JclInstream; next: number } {
   const kept: string[] = [];
+  const programLines: Array<{ at: number; text: string }> = [];
   let total = 0;
   let j = start;
   for (; j < lines.length; j++) {
@@ -274,8 +278,9 @@ function collectInstream(
     if (opts.stopAtSlashes && raw.startsWith("//")) break;
     total++;
     if (kept.length < INSTREAM_KEEP_LINES) kept.push(text(j).replace(/ +$/, ""));
+    else if (STARTS_PROGRAM.test(raw)) programLines.push({ at: total - 1, text: text(j).replace(/ +$/, "") });
   }
-  return { instream: { lines: kept, total }, next: j };
+  return { instream: { lines: kept, total, ...(programLines.length > 0 ? { programLines } : {}) }, next: j };
 }
 
 // ---------------------------------------------------------------------------

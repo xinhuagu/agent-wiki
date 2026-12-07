@@ -476,6 +476,11 @@ export function isSystemPage(pagePath: string): boolean {
   return normalized.endsWith("/index.md");
 }
 
+/** A page's path as the wiki keys it: forward slashes, no "./" or "x/../" ("./a.md" is "a.md"). */
+export function pageKey(path: string): string {
+  return posix.normalize(path.replace(/\\/g, "/"));
+}
+
 /**
  * Validate that a user-supplied relative path stays within the base directory.
  * Prevents directory traversal attacks (e.g. "../../etc/passwd").

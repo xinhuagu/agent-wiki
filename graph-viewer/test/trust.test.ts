@@ -13,6 +13,8 @@ describe("pageTrust", () => {
   it("grounds a page that cites sources, and says when one cites none", () => {
     expect(pageTrust(page("a.md", "title: A\nsources: [raw/a.md]"), none, NOW)).toEqual({ level: "grounded", reasons: [] });
     expect(pageTrust(page("b.md", "title: B"), none, NOW)).toEqual({ level: "ungrounded", reasons: ["cites no source"] });
+    // One source, not in a list, is a source.
+    expect(pageTrust(page("d.md", "title: D\nsources: raw/report.md"), none, NOW).level).toBe("grounded");
     expect(pageTrust(page("c.md", "title: C\ntype: synthesis"), none, NOW).level).toBe("grounded");
   });
 

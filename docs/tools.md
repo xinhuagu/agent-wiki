@@ -1,6 +1,20 @@
 # MCP Tools Reference
 
-agent-wiki exposes 15 public tools through the Model Context Protocol.
+agent-wiki exposes 15 public tools through the Model Context Protocol. Five of them cover most work; the reference for all of them follows.
+
+## The five tools you need
+
+| To | Call | |
+|----|------|---|
+| Put material in | `raw_ingest` | `{"mode":"add","filename":"runbook.md","source_path":"/path/to/runbook.md"}`, or `"mode":"fetch"` with a `url`. Files in `raw/` are never changed afterwards. |
+| Read it | `raw_read` | `{"filename":"runbook.md"}`. PDF, DOCX, XLSX and PPTX come back as text; long documents page with `pages`, `sheet` or `offset`. |
+| Write what it says | `wiki_write` | `{"page":"settlement-cutoff.md","content":"---\ntitle: …\nsources: [raw/runbook.md]\n---\n…"}`. List the raw files in `sources`: the page is sealed against them. The result names any related page that says otherwise (`possible_conflicts`). |
+| Ask | `wiki_search` | `{"query":"settlement cutoff","read_top_n":3}` returns the best pages with their text, and `evidence` says how far to trust the answer: `weak` when the pages disagree or a source has moved on, `abstain` when nothing matches. |
+| See what is due | `wiki_admin` | `{"action":"worklist"}` lists, most urgent first, pages to rewrite because a source changed, pairs of pages to reconcile, reviews that lapsed, and raw files nobody has read. Each item says what to do. |
+
+To see these on real content first, run `agent-wiki init demo --demo` and follow the [README](../README.md#try-it).
+
+**Only these.** With `tools: core` in `.agent-wiki.yaml` (or `AGENT_WIKI_TOOLS=core` in the server's environment), the MCP server lists these five and `wiki_read`, and `wiki_admin` with six actions: `worklist`, `status`, `lint`, `verify`, `reconcile` and `dispute`. Fewer tools in the list means fewer wrong choices and a shorter prompt for the agent. A call to anything else is refused with a message that names the setting. The default, `tools: all`, lists everything below, and the `agent-wiki` CLI is never limited.
 
 ## Raw Layer — Immutable Sources
 
@@ -22,7 +36,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `dispute`, `dispute-candidates`, `import`, `export`, `verify`, or `worklist`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `dispute`, `dispute-candidates`, `import`, `export`, `verify`, `worklist`, or `status`. `status` gives the state of the workspace in one answer: pages by what they rest on (as in the evidence report), raw files and how many are cited (as in `raw_coverage`), what is due by kind (as in the worklist), the last lint from the log, and the version; `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -548,7 +562,7 @@ Two statements are compared only when everything but the value is the same:
 - A requirement or a negated statement on two pages is about one thing when its subject holds a name (a capitalised word inside the sentence, "YOLOv3", "PostgreSQL"), names one of the two pages, or both pages are about the same thing. "The cache is disabled by default" on *Product 11* and "The cache is enabled by default" on *Product 12* are about two caches. Generic abbreviations ("the API", "CPU", "SLA") are not names.
 - A number is about the page it stands on, about the other page when the sentence names that page, and about a name written before it in the sentence: "YOLOv3 achieves 57.9% mAP on COCO" on two survey pages is about YOLOv3. Only before, so "on COCO" does not make two papers' results one claim; and not after an article ("the API"), nor a measure name with one letter ("p99"). "Startup takes 103 ms" on *Product 3* and "Startup takes 104 ms" on *Product 4* are about two products.
 
-Each contradiction carries its `subject` and its `kind` (the rule that found it, or `recorded`, see **Dispute** below), and the lint message names the subject: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label is what a reconciliation page names in `reconciled_claims`: `released in year` for a date, the sentence with `?` for the number (`service a responds in ? s`), `requires java ?`, `[does not] support batch mode`, `is [not] rate limited`, `frontmatter owner`. Number labels used to be the 30 characters around the number; a reconciliation page that names a label of that form still settles its contradiction.
+Each contradiction carries its `subject` and its `kind` (the rule that found it, or `recorded`, see **Dispute** below), and the lint message names the subject, the claim and what each page says: `Disagrees with b.md about "yolo" (released in year): this page says "released in 2015", b.md says "released in 2018".` Its suggestion is the `reconcile` call that settles it; the issue carries the other page as `otherPage`. The claim label is what a reconciliation page names in `reconciled_claims`: `released in year` for a date, the sentence with `?` for the number (`service a responds in ? s`), `requires java ?`, `[does not] support batch mode`, `is [not] rate limited`, `frontmatter owner`. Number labels used to be the 30 characters around the number; a reconciliation page that names a label of that form still settles its contradiction.
 
 **Limits.** Detection stops after 10,000 open contradictions; lint then sets `contradictionsTruncated` and says the list is incomplete. Settled contradictions do not count, so reconciling the first ones brings the next ones into view, and `reconcile` reads only its two pages, so any pair can be reconciled whatever the limit. A `lint` response through MCP lists the first 50 and reports `contradictionsTotal`; `wiki_admin` `worklist` with `kind: "reconcile"` lists all of them by priority.
 

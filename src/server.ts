@@ -31,7 +31,7 @@ import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from 
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
+import { Wiki, type ToolSet, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
@@ -48,6 +48,7 @@ import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
 import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./cobol/graph.js";
 import { recordDispute, withdrawDispute } from "./disputes.js";
 import { disputeCandidates } from "./dispute-candidates.js";
+import { buildStatus, pagesWithoutSources } from "./status.js";
 
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
@@ -64,8 +65,131 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
 
   // ── List Tools ──────────────────────────────────────────────
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
+  const listed = listedTools(wiki.config.tools);
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed }));
+
+  // ── Call Tool (with concurrency control) ────────────────────
+
+  const queue = new RequestQueue();
+
+  // Tools that mutate state — serialized through the write queue
+  const WRITE_TOOLS = new Set([
+    // Consolidated public tools
+    "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
+    "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
+    "knowledge_ingest", // batch/digest_write both mutate state
+    // Public tools retained from the original surface (write classification unchanged)
+    "wiki_write", "wiki_delete",
+    // Legacy aliases (not in public surface but remain functional for backward compatibility)
+    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira",
+    "wiki_init", "wiki_rebuild",
+    "wiki_lint", // writes .lint-cache.json + log.md
+    "code_parse", // writes parsed artifacts under raw/parsed/
+    "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
+    "knowledge_digest_write", // writes to wiki/
+  ]);
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args = {} } = request.params;
+    const params = args as Record<string, unknown>;
+
+    // batch: route dynamically — write queue only if any op mutates state
+    let isWrite: boolean;
+    if (name === "batch") {
+      const ops = params.operations;
+      // Malformed args → route through read queue; handleTool will return validation error
+      isWrite = Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
+    } else {
+      isWrite = WRITE_TOOLS.has(name);
+    }
+
+    const refused = notListed(wiki.config.tools, name, params);
+    if (refused) return { content: [{ type: "text" as const, text: `Error: ${refused}` }], isError: true };
+
+    const run = async () => {
+      try {
+        const result = await handleTool(wiki, name, params);
+        if (typeof result === "string") {
+          return { content: [{ type: "text" as const, text: result }] };
+        }
+        return { content: result };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          content: [{ type: "text" as const, text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    };
+
+    return isWrite ? queue.write(run) : queue.read(run);
+  });
+
+  return server;
+}
+
+// ── Tool list ─────────────────────────────────────────────────
+
+/** The tools `tools: core` lists (plan B3): enough to put material in, ask a question
+ *  and see what is due. The handlers are the same; only what is listed changes. */
+export const CORE_TOOLS: readonly string[] = ["raw_ingest", "raw_read", "wiki_read", "wiki_write", "wiki_search", "wiki_admin"];
+/** The wiki_admin actions `tools: core` offers. */
+export const CORE_ADMIN_ACTIONS: readonly string[] = ["worklist", "status", "lint", "verify", "reconcile", "dispute"];
+
+const CORE_SETTING = "tools: core in .agent-wiki.yaml, or AGENT_WIKI_TOOLS=core";
+
+/** The tools a server lists under a tool set. Under `core`, wiki_admin shows only its core
+ *  actions and their parameters. */
+export function listedTools(set: ToolSet): ToolDefinition[] {
+  const all = toolDefinitions();
+  if (set !== "core") return all;
+  return all.filter((t) => CORE_TOOLS.includes(t.name)).map((t) => (t.name === "wiki_admin" ? coreAdmin(t) : t));
+}
+
+/** wiki_admin as `tools: core` lists it: the description lines and parameters of the core
+ *  actions only. A parameter belongs to the actions its description names in brackets. */
+function coreAdmin(tool: ToolDefinition): ToolDefinition {
+  const [intro, ...lines] = tool.description.split("\n");
+  const description = [intro, ...lines.filter((l) => CORE_ADMIN_ACTIONS.includes(/^- `([^`]+)`/.exec(l)?.[1] ?? ""))].join("\n");
+  const properties: ToolDefinition["inputSchema"]["properties"] = {};
+  for (const [key, prop] of Object.entries(tool.inputSchema.properties)) {
+    if (key === "action") {
+      properties[key] = { ...prop, enum: [...CORE_ADMIN_ACTIONS] };
+      continue;
+    }
+    const actions = [...(prop.description ?? "").matchAll(/\[([a-z, -]+)\]/g)].flatMap((m) => m[1]!.split(",").map((a) => a.trim()));
+    if (actions.some((a) => CORE_ADMIN_ACTIONS.includes(a))) properties[key] = prop;
+  }
+  return { ...tool, description, inputSchema: { ...tool.inputSchema, properties } };
+}
+
+/**
+ * Why a call is refused under the tool set, or null when it is allowed: under `core`, a
+ * tool or a wiki_admin action that is not listed. The message names the setting, so whoever
+ * reads it knows where the limit comes from.
+ */
+export function notListed(set: ToolSet, name: string, args: Record<string, unknown>): string | null {
+  if (set !== "core") return null;
+  if (!CORE_TOOLS.includes(name)) {
+    return `${name} is not available on this server: it lists the core tools only (${CORE_SETTING}). ` +
+      `Use ${CORE_TOOLS.join(", ")}, or set tools: all to list every tool.`;
+  }
+  if (name === "wiki_admin" && typeof args.action === "string" && !CORE_ADMIN_ACTIONS.includes(args.action)) {
+    return `wiki_admin action "${args.action}" is not available on this server: it lists the core actions only (${CORE_SETTING}). ` +
+      `Use ${CORE_ADMIN_ACTIONS.join(", ")}, or set tools: all for every action.`;
+  }
+  return null;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: { type: "object"; properties: Record<string, { description?: string; enum?: string[] } & Record<string, unknown>>; required?: string[] };
+}
+
+/** Every tool the server offers, as `tools: all` lists them. */
+export function toolDefinitions(): ToolDefinition[] {
+  return [
       // ═══════════════════════════════════════════════════════
       //  RAW LAYER — Immutable source documents
       // ═══════════════════════════════════════════════════════
@@ -471,15 +595,19 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `lint`: Run comprehensive health checks: contradictions, orphan pages, broken links, raw file integrity (SHA-256), synthesis page integrity. Set apply_fixes=true to auto-repair fixable issues.\n" +
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
           "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
-          "- `dispute`: Record that two pages disagree when lint does not see it (\"supports batch mode\" against \"does not support batch mode\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
+          "- `dispute`: Record that two pages disagree when lint does not see it (\"keeps its index in Postgres\" against \"keeps its index in S3\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
           "- `dispute-candidates`: Pairs of passages from related pages that are likely to be about the same thing, for you to judge: lint finds only the disagreements its patterns know. Each pair has both passages in full, its `id`, and the words they share; best first, `limit` pairs (default 10), optionally only those with `page`. Nothing is judged for you. If a pair disagrees, record it with `dispute`; if not, pass its id in `no_conflict` with `by`, and it is not proposed again until one of its passages changes.\n" +
+          "- `worklist`: What needs attention, most urgent first: pages to rewrite because a cited source changed, pairs of pages to reconcile, reviews that lapsed, raw files no page cites. Each item says why and what to do. Filter with `kind`, cap with `limit`.\n" +
+          "- `status`: The state of the workspace in one answer: pages and how many cite sources, raw files and how many are cited, what is due by kind, when lint last ran, the version. Start here in an unfamiliar workspace.\n" +
+          "- `verify`: Record that `by` (an OKF actor such as human:ana) checked `page` against its sources.\n" +
+          "- `export`: Write the wiki as an OKF v0.3 bundle to `out`.\n" +
           "- `import`: Import an Open Knowledge Format (OKF) v0.3 bundle from `path` (a directory or a .zip) into wiki/. The bundle is checked first and refused, with the rule it breaks, when it is not conformant; nothing is converted. Refuses to replace existing files unless `overwrite` is true. Set `dry_run` to check and list what would be copied without writing.",
         inputSchema: {
           type: "object" as const,
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "dispute-candidates", "import", "export", "verify", "worklist"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "dispute-candidates", "import", "export", "verify", "worklist", "status"],
               description: "Administration action to perform",
             },
             path: {
@@ -837,64 +965,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
         },
       },
       // code_trace_variable, code_impact folded into code_query
-    ],
-  }));
-
-  // ── Call Tool (with concurrency control) ────────────────────
-
-  const queue = new RequestQueue();
-
-  // Tools that mutate state — serialized through the write queue
-  const WRITE_TOOLS = new Set([
-    // Consolidated public tools
-    "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
-    "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
-    "knowledge_ingest", // batch/digest_write both mutate state
-    // Public tools retained from the original surface (write classification unchanged)
-    "wiki_write", "wiki_delete",
-    // Legacy aliases (not in public surface but remain functional for backward compatibility)
-    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira",
-    "wiki_init", "wiki_rebuild",
-    "wiki_lint", // writes .lint-cache.json + log.md
-    "code_parse", // writes parsed artifacts under raw/parsed/
-    "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
-    "knowledge_digest_write", // writes to wiki/
-  ]);
-
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args = {} } = request.params;
-    const params = args as Record<string, unknown>;
-
-    // batch: route dynamically — write queue only if any op mutates state
-    let isWrite: boolean;
-    if (name === "batch") {
-      const ops = params.operations;
-      // Malformed args → route through read queue; handleTool will return validation error
-      isWrite = Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
-    } else {
-      isWrite = WRITE_TOOLS.has(name);
-    }
-
-    const run = async () => {
-      try {
-        const result = await handleTool(wiki, name, params);
-        if (typeof result === "string") {
-          return { content: [{ type: "text" as const, text: result }] };
-        }
-        return { content: result };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return {
-          content: [{ type: "text" as const, text: `Error: ${msg}` }],
-          isError: true,
-        };
-      }
-    };
-
-    return isWrite ? queue.write(run) : queue.read(run);
-  });
-
-  return server;
+  ];
 }
 
 export type ContentBlock =
@@ -977,12 +1048,12 @@ async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<
   }
   const rawResult = await wiki.rawRead(`parsed/${plugin.id}/${parsedArtifactStem(filePath)}.normalized.json`);
   if (!rawResult || rawResult.content === null) {
-    throw new Error(`Parsed normalized model not found for "${filePath}". Run code_parse on that source file first.`);
+    throw new Error(`${filePath} has not been parsed yet. Run code_parse on it first.`);
   }
   try {
     return JSON.parse(rawResult.content) as NormalizedCodeModel;
   } catch (err) {
-    throw new Error(`Failed to parse normalized model for "${filePath}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The parsed form of ${filePath} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on it again to rebuild it.`);
   }
 }
 
@@ -1003,7 +1074,7 @@ async function loadFieldLineageArtifact(wiki: Wiki, language: string): Promise<S
     // diagnostics so the rest of the codebase can trust the typed shape.
     return normalizeLoadedFieldLineage(JSON.parse(rawResult.content) as SerializedFieldLineage);
   } catch (err) {
-    throw new Error(`Failed to parse compiled field lineage for "${plugin.id}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The field lineage built for ${plugin.id.toUpperCase()} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on the program and copybook files again to rebuild it.`);
   }
 }
 
@@ -1041,7 +1112,9 @@ function resolveProcedure(
       `Procedure "${requested}" is ambiguous. Use procedure_kind to narrow it. Matches: ${matches.map((p) => `${p.kind}:${p.name}`).join(", ")}`
     );
   }
-  throw new Error(`Procedure not found in parsed model: ${requested}`);
+  const names = procedures.filter((p) => !kind || p.kind === kind).map((p) => p.name);
+  const shown = names.slice(0, 20).join(", ") + (names.length > 20 ? `, and ${names.length - 20} more` : "");
+  throw new Error(`No ${kind ?? "section or paragraph"} named "${requested}" in this program. ${names.length ? `It has: ${shown}.` : "It has none."}`);
 }
 
 function buildProcedureFlowResponse(
@@ -1607,14 +1680,14 @@ async function loadCompiledGraph(wiki: Wiki, language: string): Promise<Knowledg
   const rawResult = await wiki.rawRead(`parsed/${plugin.id}/knowledge-graph.json`);
   if (!rawResult || rawResult.content === null) {
     throw new Error(
-      `Compiled knowledge graph not found for "${plugin.id}". Run code_parse on one or more ${plugin.id.toUpperCase()} files, or run wiki_rebuild after parsing.`
+      `No code graph for ${plugin.id.toUpperCase()} yet: no ${plugin.id.toUpperCase()} file has been parsed. Run code_parse on one or more ${plugin.id.toUpperCase()} files first.`
     );
   }
   let parsed: SerializedGraph;
   try {
     parsed = JSON.parse(rawResult.content) as SerializedGraph;
   } catch (err) {
-    throw new Error(`Failed to parse compiled knowledge graph for "${plugin.id}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The code graph built for ${plugin.id.toUpperCase()} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on the files again to rebuild it.`);
   }
   return deserializeGraph(parsed);
 }
@@ -1732,7 +1805,7 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
   });
   if (exactMatches.length === 1) return exactMatches[0]!;
   if (exactMatches.length > 1) {
-    throw new Error(`Ambiguous node_id "${requested}" matched multiple nodes: ${exactMatches.map((n) => n.id).join(", ")}`);
+    throw new Error(`node_id "${requested}" names more than one thing: ${exactMatches.map((n) => n.id).join(", ")}. Pass kind, or one of these ids.`);
   }
 
   const labelMatches = Array.from(graph.nodes.values()).filter((node) => {
@@ -1742,7 +1815,7 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
   if (labelMatches.length === 1) return labelMatches[0]!;
   if (labelMatches.length > 1) {
     throw new Error(
-      `Logical name "${requested}" is ambiguous. Use a canonical node ID or pass kind. Matches: ${labelMatches.map((n) => n.id).join(", ")}`
+      `"${requested}" names more than one thing: ${labelMatches.map((n) => n.id).join(", ")}. Pass kind, or one of these ids as node_id.`
     );
   }
 
@@ -1752,7 +1825,7 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
     if (canonicalMatch) return canonicalMatch;
   }
 
-  throw new Error(`Node not found in compiled graph: ${requested}`);
+  throw new Error(`Nothing named "${requested}" in the code graph. Give a program, copybook, dataset, job or step as the source spells it (or its id, such as program:PAYROLL), and run code_parse on the file that defines it if it is new.`);
 }
 
 function summarizeEvidence(edge: GraphEdge): Record<string, unknown> {
@@ -1988,6 +2061,11 @@ function reconcileSide(page: WikiPage, excerpt: string): Record<string, unknown>
   };
 }
 
+/** The error for a page that is not there. */
+function pageNotFound(pagePath: string): string {
+  return `No page ${pagePath} in wiki/. Give the path relative to wiki/; wiki_search finds a page by what it is about.`;
+}
+
 /** How a set of contradictions came to be known, for a rationale. */
 function howFound(list: Array<{ kind?: string }>): string {
   const recorded = list.filter((c) => c.kind === "recorded").length;
@@ -2013,7 +2091,7 @@ function reconcilePages(
   };
   const load = (name: string): WikiPage => {
     const page = wiki.read(need(name));
-    if (!page) throw new Error(`wiki_admin reconcile: no such page "${args[name]}"`);
+    if (!page) throw new Error(`wiki_admin reconcile: no such page "${args[name]}". Give the path relative to wiki/, as the worklist or lint names it.`);
     return { ...page, path: page.path.replace(/\\/g, "/") };
   };
   const a = load("page_a");
@@ -2121,7 +2199,7 @@ function reconcilePages(
       : [];
     if (earlierPair.length !== 2 || earlierPair[0] !== pair[0] || earlierPair[1] !== pair[1]) {
       throw new Error(
-        `wiki_admin reconcile: ${resolutionPath} exists and does not belong to ${pair[0]} / ${pair[1]}; not overwriting it`,
+        `wiki_admin reconcile: ${resolutionPath}, where this decision would be written, already exists and is about other pages; it was left alone. Rename or move that page, then reconcile again.`,
       );
     }
     if (Array.isArray(earlier.frontmatter.decisions)) {
@@ -2332,7 +2410,7 @@ function readPagesContent(
   for (const pagePath of paths) {
     try {
       const page = wiki.read(pagePath);
-      if (!page) throw new Error(`Page not found: ${pagePath}`);
+      if (!page) throw new Error(pageNotFound(pagePath));
       const fullPath = join(wiki.config.wikiDir, page.path);
       const raw = readFileSync(fullPath, "utf-8");
 
@@ -2616,7 +2694,7 @@ export async function handleTool(
         offset: args.offset as number | undefined,
         limit: args.limit as number | undefined,
       });
-      if (!result) throw new Error(`Raw file not found: ${args.filename}`);
+      if (!result) throw new Error(`raw/${String(args.filename).replace(/^raw\//, "")} does not exist. Give the name relative to raw/, as raw_ingest returned it or a page's sources name it.`);
       // Round-trippable file read: strong + deterministic across every shape
       // (text, paginated text, binary metadata, image with content block).
       const evidence = strongDeterministic(
@@ -2734,13 +2812,13 @@ export async function handleTool(
       // ── Single-page read (original behaviour) ───────────────
       if (!args.page) throw new Error("wiki_read requires 'page' or 'pages'");
       const page = wiki.read(args.page as string);
-      if (!page) throw new Error(`Page not found: ${args.page}`);
+      if (!page) throw new Error(pageNotFound(String(args.page)));
       const fullPath = join(wiki.config.wikiDir, page.path);
       let raw: string;
       try {
         raw = readFileSync(fullPath, "utf-8");
       } catch {
-        throw new Error(`Page not found: ${args.page}`);
+        throw new Error(pageNotFound(String(args.page)));
       }
 
       // ── Section-based read ──────────────────────────────────
@@ -3102,7 +3180,7 @@ export async function handleTool(
       if (total > MAX_LINT_CONTRADICTIONS_LISTED) {
         let kept = 0;
         const issues = report.issues.filter((i) =>
-          i.category !== "contradiction" || !i.message.startsWith("Contradiction with ") || kept++ < MAX_LINT_CONTRADICTIONS_LISTED);
+          i.category !== "contradiction" || i.otherPage === undefined || kept++ < MAX_LINT_CONTRADICTIONS_LISTED);
         return JSON.stringify({
           ...report,
           issues,
@@ -3127,6 +3205,15 @@ export async function handleTool(
         `Worklist from the current state of wiki/ and raw/: ${s.rewrite} to rewrite, ${s.reconcile} to reconcile, ${s.review} to review, ${s.ingest} to ingest.`,
       );
       return JSON.stringify({ ...list, evidence }, null, 2);
+    }
+
+    case "wiki_status": {
+      const st = buildStatus(wiki);
+      const evidence = strongDeterministic(
+        `${st.pages.total} page(s), ${pagesWithoutSources(st.pages)} without sources; ${st.raw.total} raw file(s), ${st.raw.uncited} not cited; ` +
+          `${st.due.total} item(s) due; lint ${st.lastLint ? `last ran ${st.lastLint.at}` : "has not run"}.`,
+      );
+      return JSON.stringify({ ...st, evidence }, null, 2);
     }
 
     case "wiki_verify": {
@@ -3271,7 +3358,7 @@ export async function handleTool(
       }
       const rawResult = await wiki.rawRead(filePath);
       if (!rawResult || rawResult.content === null) {
-        throw new Error(`Cannot read raw/${filePath}`);
+        throw new Error(`raw/${filePath} does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/.`);
       }
 
       // All dispatch goes through the plugin interface
@@ -3411,7 +3498,7 @@ export async function handleTool(
       }
       const rawResult = await wiki.rawRead(filePath);
       if (!rawResult || rawResult.content === null) {
-        throw new Error(`Cannot read raw/${filePath}`);
+        throw new Error(`raw/${filePath} does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/.`);
       }
       const ast = plugin.parse(rawResult.content, filePath);
       const refs = plugin.traceVariable(ast, varName);
@@ -3610,9 +3697,9 @@ export async function handleTool(
       );
       if (!allowed) {
         throw new Error(
-          `source_path "${args.source_path}" is outside allowed directories. ` +
-          `Allowed: [${wiki.config.allowedSourceDirs.join(", ")}]. ` +
-          `Configure security.allowed_source_dirs in .agent-wiki.yaml to widen access.`
+          `source_path "${args.source_path}" is outside the folders files may be copied from ` +
+          `(${wiki.config.allowedSourceDirs.join(", ")}). Copy the files into one of them, ` +
+          `or add their folder to security.allowed_source_dirs in .agent-wiki.yaml.`
         );
       }
 
@@ -4044,7 +4131,8 @@ export async function handleTool(
         case "export": return handleTool(wiki, "wiki_export", args, opts);
         case "verify": return handleTool(wiki, "wiki_verify", args, opts);
         case "worklist": return handleTool(wiki, "wiki_worklist", args, opts);
-        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | import`);
+        case "status": return handleTool(wiki, "wiki_status", args, opts);
+        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | dispute | import | export | verify | worklist | status`);
       }
     }
 

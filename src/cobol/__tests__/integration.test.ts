@@ -1177,7 +1177,7 @@ describe("COBOL MCP tools integration", () => {
 
   it("code_impact fails clearly when no compiled graph exists", async () => {
     await expect(handleTool(wiki, "code_impact", { node_id: "program:PAYROLL" }))
-      .rejects.toThrow(/Compiled knowledge graph not found/);
+      .rejects.toThrow(/No code graph for COBOL yet/);
   });
 
   it("code_impact does not include diagnostics for prefix-overlapping node ids", async () => {

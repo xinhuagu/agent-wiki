@@ -111,7 +111,7 @@ export function resolveAuth(authEnv: string): string {
         `  - "email:api-token"  (Atlassian Cloud Basic auth — auto-encoded)\n` +
         `  - "Bearer <pat>"     (Server / Data Center, explicit prefix)\n` +
         `  - "<pat>"            (Server / Data Center, bare PAT — Bearer added automatically)\n` +
-        `Pass a different env var name via the tool's authEnv parameter if your deployment uses a custom convention.`
+        `Set it in the environment the server runs in, or pass auth_env with the name of the variable that holds the token.`
     );
   }
   // Already prefixed — pass through verbatim.
@@ -126,12 +126,22 @@ export function resolveAuth(authEnv: string): string {
   return `Bearer ${value}`;
 }
 
+/** What to do about a failed Confluence or Jira request, by its HTTP status. */
+function atlassianHint(status: number, authEnv: string): string {
+  if (status === 401) return `The token in ${authEnv} was not accepted: check that it is current and in the form email:api-token (Cloud) or a personal access token (Server / Data Center).`;
+  if (status === 403) return `The token in ${authEnv} works but may not read this; check the account's permissions on it.`;
+  if (status === 404) return "Nothing at this address, or the account cannot see it. Check the URL.";
+  if (status === 429) return "Too many requests; wait a minute and try again.";
+  if (status >= 500) return "The server failed; try again later.";
+  return "Check the URL and the token.";
+}
+
 export function validateHost(host: string, allowed: string[]): void {
   if (allowed.length === 0) return; // no restriction configured
   if (!allowed.some((h) => host === h || host.endsWith(`.${h}`))) {
     throw new Error(
-      `Host "${host}" is not in the allowed list: [${allowed.join(", ")}]. ` +
-        `Configure atlassian.allowed_hosts in .agent-wiki.yaml.`
+      `${host} is not one of the Atlassian hosts this workspace may read from (${allowed.join(", ")}). ` +
+        `Add it to atlassian.allowed_hosts in .agent-wiki.yaml if it is yours.`
     );
   }
 }
@@ -288,6 +298,7 @@ function buildConfluenceClient(
   host: string,
   deployment: AtlassianDeployment,
   authHeader: string,
+  authEnv = "CONFLUENCE_API_TOKEN",
 ): ConfluenceClient {
   const baseApi =
     deployment === "cloud"
@@ -305,7 +316,7 @@ function buildConfluenceClient(
     if (!resp.ok) {
       const body = await resp.text().catch(() => "");
       throw new Error(
-        `Confluence API ${resp.status} ${resp.statusText} — ${endpoint}\n${body.slice(0, 500)}`
+        `Confluence API ${resp.status} ${resp.statusText} — ${endpoint}. ${atlassianHint(resp.status, authEnv)}\n${body.slice(0, 500)}`
       );
     }
     return resp.json();
@@ -460,7 +471,7 @@ export async function confluenceImport(
 
   const authHeader = resolveAuth(opts.authEnv ?? "CONFLUENCE_API_TOKEN");
   const maxDepth = opts.depth ?? (opts.recursive ? 50 : 0);
-  const client = buildConfluenceClient(host, deployment, authHeader);
+  const client = buildConfluenceClient(host, deployment, authHeader, opts.authEnv ?? "CONFLUENCE_API_TOKEN");
   const files: string[] = [];
   let pageCount = 0;
 
@@ -505,8 +516,8 @@ export async function confluenceImport(
   ): Promise<ConfluencePageNode> {
     if (pageCount >= config.maxPages) {
       throw new Error(
-        `Reached max page limit (${config.maxPages}). ` +
-          `Configure atlassian.max_pages to increase.`
+        `The page tree has more than ${config.maxPages} pages, the limit set by atlassian.max_pages in .agent-wiki.yaml. ` +
+          `Raise it, or import a page lower in the tree.`
       );
     }
 
@@ -661,7 +672,7 @@ export async function jiraImport(
       }
       const body = await resp.text().catch(() => "");
       throw new Error(
-        `Jira API ${resp.status} ${resp.statusText} — ${endpoint}\n${body.slice(0, 500)}`
+        `Jira API ${resp.status} ${resp.statusText} — ${endpoint}. ${atlassianHint(resp.status, opts.authEnv ?? "JIRA_API_TOKEN")}\n${body.slice(0, 500)}`
       );
     }
     return resp.json();

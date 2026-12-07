@@ -12,6 +12,9 @@ wiki:
   raw_path: "raw/"                # raw sources directory name
   schemas_path: "schemas/"        # entity templates directory name
 
+# Tools the MCP server lists (optional — default shown)
+tools: all                        # or core: six tools for the common work, see below
+
 # Lint settings (optional — defaults shown)
 lint:
   check_orphans: true
@@ -40,6 +43,19 @@ security:
   allowed_source_dirs:            # restrict raw_ingest mode:add source_path
     - /home/user/documents        # absolute path
     - ../shared-data              # relative to config root
+```
+
+### `tools`
+
+`all` (the default) lists every tool. `core` lists six: `raw_ingest`, `raw_read`,
+`wiki_read`, `wiki_write`, `wiki_search` and `wiki_admin`, the last with the actions
+`worklist`, `status`, `lint`, `verify`, `reconcile` and `dispute` only. Anything else is
+refused with a message that names this setting. Only the list changes, not what a tool
+does, and the `agent-wiki` CLI is not limited. `AGENT_WIKI_TOOLS=core` or `=all` in the
+server's environment overrides the file, for an MCP client configuration:
+
+```json
+{ "mcpServers": { "agent-wiki": { "command": "agent-wiki", "args": ["serve", "-w", "/path/to/kb"], "env": { "AGENT_WIKI_TOOLS": "core" } } } }
 ```
 
 ### `lint.units`
@@ -79,6 +95,12 @@ export AGENT_WIKI_WORKSPACE="/path/to/data"
 
 Resolution priority: CLI `--workspace` > `AGENT_WIKI_WORKSPACE` env > config file > config root.
 
+### Tool list
+
+```bash
+export AGENT_WIKI_TOOLS=core      # or all; overrides `tools` in .agent-wiki.yaml
+```
+
 ## Workspace Separation
 
 Code and data live in separate directories. The tool is stateless — all state lives in the workspace:
@@ -112,9 +134,14 @@ agent-wiki serve --workspace ./data           # separate data directory
 
 # Knowledge base management
 agent-wiki init ./my-kb                       # initialize new knowledge base
-agent-wiki search "yolo"                      # search wiki
+agent-wiki init ./demo --demo                 # a small invented example, with a newer source in inbox/ to add
+agent-wiki search "yolo"                      # search wiki, with how far to trust the answer
+agent-wiki worklist                           # what is due, most urgent first
+agent-wiki status                             # pages, raw files, what is due, last lint, on one screen
 agent-wiki list                               # list all pages
 agent-wiki list --type concept                # filter by type
+agent-wiki raw-add notes/runbook.md           # add a source; a taken name is added as its next version,
+                                              # and the pages written from the earlier one are listed
 agent-wiki raw-list                           # list raw sources
 agent-wiki raw-verify                         # verify raw file integrity
 agent-wiki lint                               # run health checks
@@ -132,7 +159,7 @@ agent-wiki install claude-code                # install as Claude Code plugin
 
 # JSON output (all subcommands)
 agent-wiki list --json                        # structured JSON output
-agent-wiki search "yolo" --json
+agent-wiki search "yolo" --json              # the wiki_search result: results, evidence, knowledge_gap
 agent-wiki lint --json
 ```
 

@@ -41,7 +41,7 @@ function text(args: Record<string, unknown>, name: string, required: boolean): s
 function loadPage(wiki: Wiki, args: Record<string, unknown>, name: string): WikiPage {
   const given = text(args, name, true);
   const page = wiki.read(given);
-  if (!page) return fail(`no such page "${given}"`);
+  if (!page) return fail(`no such page "${given}". Give the path relative to wiki/, as wiki_search or the worklist shows it.`);
   const path = pageKey(page.path);
   if (isSystemPage(path)) fail(`${path} is a generated page; a dispute is between two pages that state something`);
   if (isReconciliationPage(page) || isDisputePage(page)) {
@@ -70,7 +70,7 @@ function existingDispute(wiki: Wiki, path: string, pair: [string, string]): Wiki
   const sides = isDisputePage(page) ? disputeSides(page) : null;
   const pages = sides?.map((s) => s.page).sort();
   if (!pages || pages[0] !== [...pair].sort()[0] || pages[1] !== [...pair].sort()[1]) {
-    fail(`${path} exists and is not the dispute between ${pair[0]} and ${pair[1]}; not overwriting it`);
+    fail(`${path}, where this dispute would be written, already exists and is about other pages; it was left alone. Rename or move that page, then record the dispute again.`);
   }
   return page;
 }
@@ -153,7 +153,7 @@ export function withdrawDispute(wiki: Wiki, args: Record<string, unknown>): Disp
   const claim = text(args, "claim", false) || DEFAULT_DISPUTE_CLAIM;
   const path = disputePagePath([a.path, b.path], claim);
   const page = existingDispute(wiki, path, [a.path, b.path]);
-  if (!page) fail(`no dispute is recorded between ${a.path} and ${b.path} about "${claim}"`);
+  if (!page) fail(`no dispute is recorded between ${a.path} and ${b.path} about "${claim}". Give the claim it was recorded with (without one: "recorded dispute").`);
   const note = text(args, "note", false);
   const meta = (page!.frontmatter.dispute ?? {}) as Record<string, unknown>;
   const withdrawn = { by, at: new Date().toISOString(), ...(note ? { note } : {}) };

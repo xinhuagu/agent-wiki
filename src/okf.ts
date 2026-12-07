@@ -360,8 +360,8 @@ function buildConformanceIssues(
     issues.push({
       severity: "error",
       path: "raw/",
-      message: `${inventory.raw.integrity.corrupted} raw file(s) failed SHA-256 integrity verification.`,
-      suggestion: "Restore the original raw files or re-ingest them as new immutable versions.",
+      message: `${inventory.raw.integrity.corrupted} raw file(s) were changed after they were added: their content no longer matches the fingerprint (SHA-256) recorded then.`,
+      suggestion: "Lint names them. Put the originals back, or add the new content under a new name with raw_ingest and rewrite the pages that cite it.",
     });
   }
 
@@ -370,8 +370,8 @@ function buildConformanceIssues(
     issues.push({
       severity: requireMetaSidecars ? "error" : "warning",
       path: "raw/",
-      message: `${inventory.raw.integrity.missingMeta} raw file(s) are missing .meta.yaml sidecars.`,
-      suggestion: "Re-ingest these files through raw_ingest so source metadata and hashes are recorded.",
+      message: `${inventory.raw.integrity.missingMeta} raw file(s) have no record of where they came from (no .meta.yaml next to them): they were put into raw/ directly, not with raw_ingest.`,
+      suggestion: "Run lint with apply_fixes: true to record them as they are now, or add them again with raw_ingest to record where they came from.",
     });
   }
 
@@ -379,8 +379,8 @@ function buildConformanceIssues(
     issues.push({
       severity: "warning",
       path: "raw/",
-      message: `${inventory.raw.coverage.uncoveredRaw} primary raw source(s) are not referenced by any wiki page.`,
-      suggestion: "Use raw_coverage to pick the next source to compile into wiki pages.",
+      message: `${inventory.raw.coverage.uncoveredRaw} raw file(s) are cited by no wiki page yet.`,
+      suggestion: "wiki_admin action worklist lists them as ingest items, most useful first; write a page from each and cite it in sources.",
     });
   }
 
@@ -390,8 +390,8 @@ function buildConformanceIssues(
     issues.push({
       severity: policy === "reject" ? "error" : policy === "warn" ? "warning" : "info",
       path: "wiki/",
-      message: `${unsupported} wiki page(s) are marked unsupported.`,
-      suggestion: "Add sources, mark true synthesis pages with synthesis: true, or keep them only if package policy allows unsupported pages.",
+      message: `${unsupported} wiki page(s) name no sources, so nothing in them can be traced back to a raw file.`,
+      suggestion: "Add sources: [raw/...] for the raw files each is written from, or synthesis: true if it only combines other pages. evidence_policy.allow_unsupported_pages in the manifest decides whether this is an error.",
     });
   }
 
@@ -399,8 +399,8 @@ function buildConformanceIssues(
     issues.push({
       severity: "warning",
       path: "wiki/",
-      message: `${inventory.wiki.classes.legacyUnsupported} wiki page(s) are legacy-unsupported.`,
-      suggestion: "Resolve legacy pages by adding sources or marking legitimate synthesis.",
+      message: `${inventory.wiki.classes.legacyUnsupported} wiki page(s) written before sources were required still name no sources.`,
+      suggestion: "Add sources: [raw/...] for the raw files each is written from, or synthesis: true if it only combines other pages.",
     });
   }
 
@@ -408,8 +408,8 @@ function buildConformanceIssues(
     issues.push({
       severity: "warning",
       path: "wiki/",
-      message: `${inventory.wiki.classes.other} wiki page(s) could not be classified as system, grounded, synthesis, unsupported, or legacyUnsupported.`,
-      suggestion: "Add sources, set synthesis: true, or review frontmatter.",
+      message: `${inventory.wiki.classes.other} wiki page(s) name no sources and are not marked as synthesis; they were probably put into wiki/ directly rather than written with wiki_write.`,
+      suggestion: "Add sources: [raw/...] for the raw files each is written from, or synthesis: true if it only combines other pages; lint lists them.",
     });
   }
 
@@ -417,8 +417,8 @@ function buildConformanceIssues(
     issues.push({
       severity: "warning",
       path: "wiki/",
-      message: `${inventory.wiki.stale} wiki page(s) are older than the configured staleness window.`,
-      suggestion: "Review and refresh stale pages or adjust lint.check_stale_days in runtime config.",
+      message: `${inventory.wiki.stale} wiki page(s) have not changed for longer than lint.check_stale_days allows.`,
+      suggestion: "Check them against their sources; if they still hold, nothing needs doing. Lint lists them, and lint.check_stale_days in .agent-wiki.yaml sets the age.",
     });
   }
 
@@ -435,8 +435,8 @@ function buildConformanceIssues(
     issues.push({
       severity: "warning",
       path: "wiki/",
-      message: "One or more generated system pages are missing.",
-      suggestion: "Run wiki_admin action:rebuild to regenerate index.md, timeline.md, and log.md.",
+      message: "index.md, timeline.md or log.md is missing from wiki/; agent-wiki generates them.",
+      suggestion: "Run wiki_admin action rebuild to generate them again.",
     });
   }
 
@@ -444,8 +444,8 @@ function buildConformanceIssues(
     issues.push({
       severity: "info",
       path: "wiki/evidence-report.md",
-      message: "Evidence report has not been generated.",
-      suggestion: "Run wiki_admin action:evidence-report with write:true, or rebuild with evidence_report:true.",
+      message: "wiki/evidence-report.md, the summary of what the pages rest on, has not been written yet.",
+      suggestion: "Run wiki_admin action evidence-report with write: true, or rebuild with evidence_report: true.",
     });
   }
 

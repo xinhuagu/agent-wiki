@@ -7,17 +7,25 @@
  *   npx @agent-wiki/mcp                  # start MCP server (stdio)
  *   npx @agent-wiki/mcp --wiki-path /kb  # custom wiki root
  *   npx @agent-wiki/mcp init ./my-kb     # initialize a new knowledge base
+ *   npx @agent-wiki/mcp init ./demo --demo  # a workspace with something in it
+ *   npx @agent-wiki/mcp raw-add notes.md # add a source file (or its next version)
  */
 
 import { Command } from "commander";
 import { existsSync, mkdirSync, cpSync, readFileSync, writeFileSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { basename, join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
 import { runServer, handleTool } from "./server.js";
 import { VERSION } from "./version.js";
+import { copySkillReferences } from "./skill-install.js";
+import {
+  formatDemoCreated, formatRawAdd, formatSearch, formatStatus, formatWorklist,
+  type RawAddOutput, type SearchOutput, type WorklistOutput,
+} from "./cli-format.js";
+import type { WorkspaceStatus } from "./status.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -47,9 +55,22 @@ program
   .command("init [path]")
   .description("Initialize a new knowledge base")
   .option("--workspace <path>", "Separate workspace directory for data (wiki/, raw/, schemas/)")
-  .action((path: string | undefined, opts: { workspace?: string }) => {
+  .option("--demo", "Fill it with a small invented example in which each kind of worklist item occurs once")
+  .action(async (path: string | undefined, opts: { workspace?: string; demo?: boolean }) => {
     const target = path ?? ".";
     const ws = opts.workspace;
+    if (opts.demo) {
+      try {
+        const { createDemo } = await import("./demo.js");
+        const demo = await createDemo(target, ws);
+        if (program.opts().json) console.log(JSON.stringify({ ok: true, ...demo }));
+        else console.log(formatDemoCreated(target, demo.pages.length, demo.raw.length, demo.inbox, demo.workspace));
+      } catch (err) {
+        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+        process.exit(1);
+      }
+      return;
+    }
     Wiki.init(target, ws);
     if (program.opts().json) {
       console.log(JSON.stringify({ ok: true, configRoot: target, workspace: ws ?? target }));
@@ -74,21 +95,14 @@ program
   .option("-n, --limit <n>", "Max results", "10")
   .action(async (query: string, opts: { wikiPath: string; workspace?: string; limit: string }) => {
     const wiki = new Wiki(opts.wikiPath, opts.workspace);
-    const results = wiki.config.search.hybrid
-      ? await wiki.searchHybrid(query, parseInt(opts.limit))
-      : wiki.search(query, parseInt(opts.limit));
+    // The same search an agent gets: with how far the answer can be trusted, and what to
+    // write when nothing is found.
+    const result = await handleTool(wiki, "wiki_search", { query, limit: parseInt(opts.limit, 10) || 10 });
     if (program.opts().json) {
-      console.log(JSON.stringify({ results, count: results.length }, null, 2));
+      console.log(result);
       return;
     }
-    if (results.length === 0) {
-      console.log("No matches.");
-      return;
-    }
-    for (const r of results) {
-      console.log(`  [${r.score}] ${r.path}`);
-      console.log(`       ${r.snippet}`);
-    }
+    console.log(formatSearch(JSON.parse(result as string) as SearchOutput));
   });
 
 // List wiki pages
@@ -137,6 +151,36 @@ program
     for (const d of docs) {
       const url = d.sourceUrl ? ` (${d.sourceUrl})` : "";
       console.log(`  ${d.path} — ${formatBytes(d.size)}${url}`);
+    }
+  });
+
+// Add a source file
+program
+  .command("raw-add <file>")
+  .description(
+    "Add a source file to raw/. When raw/ already has a file of that name, this one is added as its\n" +
+    "next version (name_v2.md, ...) and the pages written from the earlier one are listed: they are due for a rewrite.",
+  )
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .option("--name <name>", "Name in raw/ (default: the file's own name)")
+  .option("-d, --description <text>", "What the file is")
+  .action(async (file: string, opts: { wikiPath: string; workspace?: string; name?: string; description?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "raw_add", {
+        filename: opts.name ?? basename(file),
+        source_path: resolve(file),
+        description: opts.description,
+        auto_version: true,
+      });
+      // An image comes back with a picture block for the agent; the text block is the result.
+      const text = typeof result === "string" ? result : result.find((b) => b.type === "text")?.text ?? "{}";
+      if (program.opts().json) console.log(text);
+      else console.log(formatRawAdd(JSON.parse(text) as RawAddOutput, opts.name ?? basename(file)));
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
     }
   });
 
@@ -380,6 +424,29 @@ program
   });
 
 program
+  .command("status")
+  .description(
+    "The state of the workspace on one screen: pages and how many cite sources, raw files\n" +
+    "and how many are cited, what is due by kind, when lint last ran, the version."
+  )
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (opts: { wikiPath: string; workspace?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "wiki_admin", { action: "status" });
+      if (program.opts().json) {
+        console.log(result);
+        return;
+      }
+      console.log(formatStatus(JSON.parse(result as string) as WorkspaceStatus));
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  });
+
+program
   .command("worklist")
   .description(
     "List what needs attention, most urgent first:\n" +
@@ -397,28 +464,12 @@ program
     const wiki = new Wiki(opts.wikiPath, opts.workspace);
     try {
       const result = await handleTool(wiki, "wiki_admin", { action: "worklist", kind: opts.kind, limit: parseInt(opts.limit, 10) || 50 });
-      const list = JSON.parse(result as string) as {
-        summary: Record<string, number>; truncated: boolean;
-        items: Array<{ kind: string; page?: string; other_page?: string; raw?: string[]; reason: string; action: string; dependents?: number }>;
-      };
+      const list = JSON.parse(result as string) as WorklistOutput;
       if (program.opts().json) {
         console.log(JSON.stringify(list, null, 2));
         return;
       }
-      const s = list.summary;
-      if (s.total === 0) {
-        console.log("Nothing is due: no drifted sources, no open contradictions, no lapsed reviews, no unread raw files.");
-        return;
-      }
-      console.log(`${s.total} item(s): ${s.rewrite} rewrite, ${s.reconcile} reconcile, ${s.review} review, ${s.ingest} ingest\n`);
-      for (const [i, item] of list.items.entries()) {
-        const subject = item.page ? (item.other_page ? `${item.page} vs ${item.other_page}` : item.page) : `raw/${item.raw?.[0]}`;
-        const rests = item.dependents ? `  (${item.dependents} page(s) rest on it)` : "";
-        console.log(`${String(i + 1).padStart(3)}. ${item.kind.padEnd(9)} ${subject}${rests}`);
-        console.log(`     ${item.reason}`);
-        console.log(`     -> ${item.action}`);
-      }
-      if (list.truncated) console.log(`\n... more items; raise --limit to see them.`);
+      console.log(formatWorklist(list));
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);
@@ -556,10 +607,7 @@ program
       mkdirSync(join(pluginDir, "skills", "agent-wiki", "references"), { recursive: true });
       cpSync(join(srcPlugin, "plugin.json"), join(pluginDir, ".claude-plugin", "plugin.json"));
       installSkill(join(srcSkills, "SKILL.md"), destSkill);
-      const refsDir = join(srcSkills, "references");
-      if (existsSync(join(refsDir, "tools-reference.md"))) {
-        cpSync(join(refsDir, "tools-reference.md"), join(pluginDir, "skills", "agent-wiki", "references", "tools-reference.md"));
-      }
+      copySkillReferences(srcSkills, join(pluginDir, "skills", "agent-wiki"));
 
       console.log(`  ${pluginDir}/`);
       console.log("\nEnable in Claude Code:");

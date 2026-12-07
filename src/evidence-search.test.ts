@@ -147,6 +147,15 @@ describe("downgradeForContradictions", () => {
     expect(env.confidence).toBe("strong"); // the input is not mutated
   });
 
+  it("names a pair once when both of its pages are among the results", () => {
+    const out = downgradeForContradictions(strong(), [
+      { page: "a.md", disputes: [dispute("b.md")] },
+      { page: "b.md", disputes: [dispute("a.md"), dispute("c.md")] },
+    ]);
+    expect(out.rationale).toMatch(/Disputed: wiki\/a\.md conflicts with wiki\/b\.md on "released in year"; wiki\/b\.md conflicts with wiki\/c\.md on "released in year"\./);
+    expect(out.rationale.match(/conflicts with/g)).toHaveLength(2);
+  });
+
   it("keeps weak at weak and does not cite a page twice", () => {
     const env = buildSearchEnvelope([r("a.md", 5), r("b.md", 4)], "q");
     expect(env.confidence).toBe("weak");

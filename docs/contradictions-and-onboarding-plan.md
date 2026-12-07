@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. A0 to A5 below are done; A0 was not part of the original plan.
+Status: done. A0 to A5 and B1 to B5 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -351,7 +351,7 @@ question, see what is due. Everything else stays, but not at the door.
 
 ### Phases
 
-**B1. A workspace with something in it.** *Medium.*
+**B1. A workspace with something in it.** *Medium.* Done.
 
 `agent-wiki init --demo` creates a small workspace in which each of the four
 worklist kinds occurs once: a page whose source has changed, two pages that
@@ -372,7 +372,15 @@ The demo content is also the fixture for an end-to-end test, so it cannot rot.
 Done when the three commands above, run in a fresh demo workspace, give the
 output that the README shows.
 
-**B2. One command for the state of a workspace.** *Small.*
+As built (`src/demo.ts`, tested in `src/__tests__/demo.test.ts`): open decision 3
+was taken as proposed; the subject is the nightly settlement batch of an invented
+payment company. The demo uses `agent-wiki search` rather than `call
+wiki_search`: the CLI search now goes through the same tool an agent calls, so
+it prints how far the answer can be trusted and what to write when nothing
+matches. The test compares the README's example output with what the commands
+print, masking only dates and scores.
+
+**B2. One command for the state of a workspace.** *Small.* Done.
 
 `agent-wiki status` and `wiki_admin` `action: "status"`: pages and how many have
 sources, raw files and how many are cited, what is due by kind, when lint last
@@ -382,7 +390,14 @@ nothing new.
 Done when every number in it can be traced to one of the existing reports and
 agrees with it.
 
-**B3. A short tool list for agents.** *Medium.*
+As built (`src/status.ts`, tested in `src/status.test.ts` against each report):
+pages come from the evidence report's source coverage, raw files from
+`raw_coverage`, what is due from the worklist summary, the last lint from
+`wiki/log.md`. Raw files a page does not cite can outnumber the `ingest` items:
+a newer version of a cited file is listed as the reason to rewrite that page,
+not as something to ingest.
+
+**B3. A short tool list for agents.** *Medium.* Done.
 
 A setting, `tools: core`, under which the server lists six tools: `raw_ingest`,
 `raw_read`, `wiki_read`, `wiki_write`, `wiki_search`, and `wiki_admin` with
@@ -396,7 +411,17 @@ Done when a server started with `tools: core` lists six tools, a call to a tool
 outside the list is refused with a message that names the setting, and the
 skill documentation has a version for the core set.
 
-**B4. Messages that say what to do.** *Medium.*
+As built (tested in `src/tool-set.test.ts` through a real MCP client): `tools:
+core` in `.agent-wiki.yaml`, or `AGENT_WIKI_TOOLS=core` in the server's
+environment, which an MCP client configuration can set without touching the
+file. Under it `wiki_admin` lists only the six actions' lines of its
+description and their parameters. A call to anything else, legacy tool names
+and `batch` included, is refused before it reaches a handler. The `agent-wiki`
+CLI is not limited: the setting is about what an agent is offered. The skill's
+core version is `skills/agent-wiki/references/core-tools.md`, and a test keeps
+its tool and action list equal to the server's.
+
+**B4. Messages that say what to do.** *Medium.* Done.
 
 Go through every lint message and every error the tools return, and bring them
 to the form the worklist uses: what is the matter, in plain words, and what to
@@ -407,7 +432,27 @@ Field names stay available in the structured output for programs.
 Done when no lint message and no error requires knowing an internal term to act
 on it, checked by a list in this document of every message before and after.
 
-**B5. A README that starts with an example.** *Small.* Needs B1.
+As built: the list is [Messages before and after](#messages-before-and-after-b4)
+at the end of this document. Every lint message now names the file, says what
+is wrong and why it matters, and its suggestion is the next step: the tool and
+the arguments to call, or the frontmatter to add. A suggestion mentions
+`apply_fixes` exactly when `apply_fixes` fixes the issue. Two claims of
+`apply_fixes` were not true: an orphan page is no longer marked fixable (nothing
+fixed it), and a raw file without `.meta.yaml` now is fixed: its record is
+written from the file as it is. Programs keep the structured fields (`category`,
+`page`, `autoFixable`, and `otherPage` on a contradiction, which the server used
+to read out of the message text). `src/messages.test.ts` raises one issue of
+each kind and checks the form; the tests of each check pin the wording.
+
+Errors that only name a missing or unknown argument and list the values it
+takes (`"page" is required`, `unknown kind "x". Expected: rewrite | reconcile |
+review | ingest`) already say what to do and are unchanged, as are the OKF
+manifest checks of `format-check`, which name the field and the value to use.
+Not reachable from a tool and left as they are: the COBOL parser's syntax
+error, the field-lineage evaluation harness, and two internal invariants
+(search without a page loader, the evidence trend window).
+
+**B5. A README that starts with an example.** *Small.* Needs B1. Done.
 
 The README opens with the demo: install, `init --demo`, the three commands,
 their output. Then what makes the tool different, in three sentences. The
@@ -459,3 +504,78 @@ is for.
 5. **Precision threshold for A4.** Proposal: no new pattern ships below the
    precision the date detector reaches on the labelled set. A contradiction
    warning that is often wrong teaches people to ignore all of them.
+
+## Messages before and after (B4)
+
+`<page>`, `<file>` and the like stand for the values filled in.
+
+### Lint
+
+| Check | Before | After |
+|-------|--------|-------|
+| No frontmatter | Missing YAML frontmatter. *Add frontmatter with title, type, tags, and sources* | The page has no frontmatter (the block between --- lines at the top), so it has no title, type or sources. *Run lint with apply_fixes: true to add a title, type and tags, then add the raw files it is written from as sources: [raw/...].* |
+| No title | Missing or auto-generated title. *Add a meaningful title in frontmatter* | The page has no title of its own; it is shown under its file name. *Add title: &lt;what the page is about&gt; to its frontmatter and write it again.* |
+| Orphan | Orphan page — no other pages link here. *Add [[&lt;slug&gt;]] to related pages or index.md* (marked fixable; nothing fixed it) | No other page links here, so the page is found only by search. *Link it from a related page with [[&lt;slug&gt;]].* (not marked fixable) |
+| Broken Markdown link | Broken link: /&lt;link&gt;.md. *Create &lt;link&gt;.md or fix the link* | The link to &lt;link&gt;.md leads to no page. *Create &lt;link&gt;.md, or change the link to a page that exists.* |
+| Broken wikilink | Broken link: [[&lt;link&gt;]]. *Did you mean: &lt;pages&gt;? Or create &lt;link&gt;.md* | The link [[&lt;link&gt;]] leads to no page. *If one of &lt;pages&gt; is meant, link that; otherwise create &lt;path&gt;.* |
+| No sources | No sources listed — claims are not traceable to raw documents. *Add sources to frontmatter linking to raw/ files or URLs* | The page names no sources, so nothing in it can be traced back to a raw file. *Add sources: [raw/&lt;file&gt;] to its frontmatter for the raw files it is written from, or synthesis: true if it only combines other pages.* |
+| Synthesis source gone | Synthesis source missing: &lt;page&gt;. *The page this synthesis derives from no longer exists. Review and update.* | &lt;page&gt;, which this page is derived from, no longer exists. *Check what this page took from it: rewrite or remove that part, and take it out of derived_from.* |
+| Stale | Stale content — last modified &lt;n&gt; days ago. *Review and update if needed* | The page has not changed for &lt;n&gt; days. *Check it against its sources. If it still holds, nothing needs doing; lint.check_stale_days (now &lt;d&gt;) sets when this is reported.* |
+| Contradiction | Contradiction with [[&lt;b&gt;]]: &lt;claim&gt; (about "&lt;subject&gt;"). *"&lt;a says&gt;" vs "&lt;b says&gt;" — review and resolve* | Disagrees with &lt;b&gt; about "&lt;subject&gt;" (&lt;claim&gt;): this page says "&lt;a says&gt;", &lt;b&gt; says "&lt;b says&gt;". *Check both against their sources, then settle it with wiki_admin action reconcile, page_a &lt;a&gt;, page_b &lt;b&gt;, and the page that is right as winner.* |
+| Source drift | Cited source &lt;file&gt; has changed since this page was written. *Check the page against the current source, then write it again to re-seal* | &lt;file&gt;, which this page cites, has changed since this page was written. *Read the current source, correct the page and write it again; the write records the source as it is now.* (likewise "has a newer version (&lt;file&gt;) added after this page was written", "no longer exists") |
+| Raw file changed | Raw file corrupted — SHA-256 mismatch. *Re-download the original source* | raw/&lt;file&gt; was changed after it was added: its content no longer matches the fingerprint (SHA-256) recorded then. Pages that cite it may describe what it said before. *Files in raw/ must not change. Put the original back (from version control, or from where it came); to keep the new content instead, add it under a new name with raw_ingest and rewrite the pages that cite it.* |
+| Raw file without record | Raw file has no metadata sidecar (.meta.yaml). *Use raw_add to properly register this file* (marked fixable; nothing fixed it) | raw/&lt;file&gt; has no record of where it came from: it was put into raw/ directly, not with raw_ingest, so its fingerprint and source were never recorded. *Run lint with apply_fixes: true to record it as it is now, or move it out of raw/ and add it with raw_ingest to record where it came from.* (apply_fixes now writes the record) |
+
+### `format-check` findings about the workspace
+
+| Finding | Before | After |
+|---------|--------|-------|
+| Raw files changed | &lt;n&gt; raw file(s) failed SHA-256 integrity verification. *Restore the original raw files or re-ingest them as new immutable versions.* | &lt;n&gt; raw file(s) were changed after they were added: their content no longer matches the fingerprint (SHA-256) recorded then. *Lint names them. Put the originals back, or add the new content under a new name with raw_ingest and rewrite the pages that cite it.* |
+| Raw files without record | &lt;n&gt; raw file(s) are missing .meta.yaml sidecars. *Re-ingest these files through raw_ingest so source metadata and hashes are recorded.* | &lt;n&gt; raw file(s) have no record of where they came from (no .meta.yaml next to them): they were put into raw/ directly, not with raw_ingest. *Run lint with apply_fixes: true to record them as they are now, or add them again with raw_ingest to record where they came from.* |
+| Raw files not cited | &lt;n&gt; primary raw source(s) are not referenced by any wiki page. *Use raw_coverage to pick the next source to compile into wiki pages.* | &lt;n&gt; raw file(s) are cited by no wiki page yet. *wiki_admin action worklist lists them as ingest items, most useful first; write a page from each and cite it in sources.* |
+| Pages without sources | &lt;n&gt; wiki page(s) are marked unsupported. *Add sources, mark true synthesis pages with synthesis: true, or keep them only if package policy allows unsupported pages.* | &lt;n&gt; wiki page(s) name no sources, so nothing in them can be traced back to a raw file. *Add sources: [raw/...] for the raw files each is written from, or synthesis: true if it only combines other pages. evidence_policy.allow_unsupported_pages in the manifest decides whether this is an error.* |
+| Older pages without sources | &lt;n&gt; wiki page(s) are legacy-unsupported. *Resolve legacy pages by adding sources or marking legitimate synthesis.* | &lt;n&gt; wiki page(s) written before sources were required still name no sources. *Add sources: [raw/...] for the raw files each is written from, or synthesis: true if it only combines other pages.* |
+| Pages put in directly | &lt;n&gt; wiki page(s) could not be classified as system, grounded, synthesis, unsupported, or legacyUnsupported. *Add sources, set synthesis: true, or review frontmatter.* | &lt;n&gt; wiki page(s) name no sources and are not marked as synthesis; they were probably put into wiki/ directly rather than written with wiki_write. *Add sources: [raw/...] for the raw files each is written from, or synthesis: true if it only combines other pages; lint lists them.* |
+| Stale pages | &lt;n&gt; wiki page(s) are older than the configured staleness window. *Review and refresh stale pages or adjust lint.check_stale_days in runtime config.* | &lt;n&gt; wiki page(s) have not changed for longer than lint.check_stale_days allows. *Check them against their sources; if they still hold, nothing needs doing. Lint lists them, and lint.check_stale_days in .agent-wiki.yaml sets the age.* |
+| Generated pages missing | One or more generated system pages are missing. *Run wiki_admin action:rebuild to regenerate index.md, timeline.md, and log.md.* | index.md, timeline.md or log.md is missing from wiki/; agent-wiki generates them. *Run wiki_admin action rebuild to generate them again.* |
+| No evidence report | Evidence report has not been generated. *Run wiki_admin action:evidence-report with write:true, or rebuild with evidence_report:true.* | wiki/evidence-report.md, the summary of what the pages rest on, has not been written yet. *Run wiki_admin action evidence-report with write: true, or rebuild with evidence_report: true.* |
+
+### Errors
+
+| Where | Before | After |
+|-------|--------|-------|
+| Any path: empty | Path must be a non-empty string | A path is required, relative to wiki/ or raw/, e.g. "notes/cutoff.md". |
+| Any path: absolute | Absolute paths are not allowed: "&lt;path&gt;" | "&lt;path&gt;" is an absolute path. Give the path relative to wiki/ or raw/, e.g. "notes/cutoff.md". |
+| Any path: null byte | Path contains null bytes | The path contains a null byte. Give a plain path relative to wiki/ or raw/. |
+| Any path: `..` | Path traversal detected: "&lt;path&gt;" escapes the allowed directory | "&lt;path&gt;" leads outside the folder it has to stay in (wiki/ or raw/). Give a path inside it, without "..". |
+| `raw_ingest` add, fetch: name taken | Raw file already exists: &lt;file&gt;. Raw files are immutable. | raw/&lt;file&gt; already exists, and files in raw/ never change. To add a newer copy, call raw_ingest again with auto_version: true (it is stored next to it as a new version); to add a different file, give another filename. |
+| `raw_ingest` add: source_path not allowed | sourcePath "&lt;path&gt;" is outside allowed directories. Allowed: [&lt;dirs&gt;]. Configure security.allowed_source_dirs in .agent-wiki.yaml to widen access. | source_path "&lt;path&gt;" is outside the folders files may be copied from (&lt;dirs&gt;). Copy the file into one of them, or pass its text as content, or add its folder to security.allowed_source_dirs in .agent-wiki.yaml. (the folder import says the same) |
+| `raw_ingest` add: source_path missing | Either content or a valid sourcePath is required | source_path "&lt;path&gt;" does not exist on this machine. Check the path, or pass the text as content. |
+| `raw_ingest` add: neither given | Either content or a valid sourcePath is required | Nothing to add: give content (the text of the file) or source_path (a file on this machine). |
+| `raw_ingest` add: empty folder | No files found in directory "&lt;dir&gt;" matching pattern "&lt;glob&gt;" | No files found in the folder "&lt;dir&gt;" matching "&lt;glob&gt;". Check the path and the pattern. |
+| `raw_ingest` fetch: HTTP error | Download failed: HTTP &lt;status&gt; — &lt;url&gt; | Download failed: &lt;url&gt; answered HTTP &lt;status&gt;. Check the URL; if the site needs a login, download the file yourself and add it with raw_ingest mode add. |
+| `raw_ingest` fetch: no body | Empty response body | &lt;url&gt; sent no content. Try again later, or download the file yourself and add it with raw_ingest mode add. |
+| `raw_ingest` Confluence, Jira: no token | … Pass a different env var name via the tool's authEnv parameter if your deployment uses a custom convention. | … Set it in the environment the server runs in, or pass auth_env with the name of the variable that holds the token. (`authEnv` is not the parameter's name) |
+| `raw_ingest` Confluence, Jira: host | Host "&lt;host&gt;" is not in the allowed list: [&lt;hosts&gt;]. Configure atlassian.allowed_hosts in .agent-wiki.yaml. | &lt;host&gt; is not one of the Atlassian hosts this workspace may read from (&lt;hosts&gt;). Add it to atlassian.allowed_hosts in .agent-wiki.yaml if it is yours. |
+| `raw_ingest` Confluence, Jira: API error | Confluence API &lt;status&gt; — &lt;endpoint&gt; | The same, followed by what to do for the status: 401 the token was not accepted, and the forms it takes; 403 the account may not read this; 404 check the URL; 429 wait a minute; 5xx try again later. |
+| `raw_ingest` Confluence: too many pages | Reached max page limit (&lt;n&gt;). Configure atlassian.max_pages to increase. | The page tree has more than &lt;n&gt; pages, the limit set by atlassian.max_pages in .agent-wiki.yaml. Raise it, or import a page lower in the tree. |
+| `raw_read` | Raw file not found: &lt;file&gt; | raw/&lt;file&gt; does not exist. Give the name relative to raw/, as raw_ingest returned it or a page's sources name it. |
+| `wiki_read`, `wiki_delete`, `batch` | Page not found: &lt;page&gt; | No page &lt;page&gt; in wiki/. Give the path relative to wiki/; wiki_search finds a page by what it is about. |
+| `wiki_write`: folder index | Cannot write to reserved path: &lt;page&gt;. Nested */index.md is auto-generated by wiki_rebuild. | &lt;page&gt; is generated from the pages in its folder and rewritten on every rebuild. Write to another page in that folder; it will be listed there. |
+| `wiki_write`: no sources, refused | wiki_write rejected: \`&lt;page&gt;\` has no \`sources\` and no \`synthesis: true\`. Either add … (Evidence-first phase 2b is enabled — see docs/evidence-envelope.md.) | &lt;page&gt; was not written: this workspace accepts only pages that say what they rest on (evidence.reject_unsupported_writes), and it names no sources. Add sources: [raw/...] for the raw files it is written from, or synthesis: true if it only combines other pages. |
+| `wiki_write`: older page, refused | wiki_write rejected: \`&lt;page&gt;\` is tagged \`legacyUnsupported\` and updating it requires resolving its evidence status. … | &lt;page&gt; was not written: this workspace accepts only pages that say what they rest on, and this page, written before that rule, still names no sources (legacyUnsupported). Add sources: [raw/...] …, or synthesis: true …. Reading the page is unaffected. |
+| `wiki_delete`: generated page | Cannot delete system page: &lt;page&gt; | &lt;page&gt; is generated by agent-wiki (an index, the log or the timeline) and cannot be deleted; it is rewritten from the other pages. |
+| `wiki_admin verify`: no page | verify: page not found: &lt;page&gt; | verify: page not found: &lt;page&gt;. Give the path relative to wiki/, as wiki_search or the worklist shows it. |
+| `wiki_admin verify`: no frontmatter | verify: &lt;page&gt; has no frontmatter to record a review in. | The same, then: Run lint with apply_fixes: true to add one, or write the page with a title and its sources first. |
+| `wiki_admin reconcile`: no page | wiki_admin reconcile: no such page "&lt;page&gt;" | The same, then: Give the path relative to wiki/, as the worklist or lint names it. |
+| `wiki_admin reconcile`: page taken | wiki_admin reconcile: &lt;file&gt; exists and does not belong to &lt;a&gt; / &lt;b&gt;; not overwriting it | wiki_admin reconcile: &lt;file&gt;, where this decision would be written, already exists and is about other pages; it was left alone. Rename or move that page, then reconcile again. |
+| `wiki_admin dispute`: no page | wiki_admin dispute: no such page "&lt;page&gt;" | The same, then: Give the path relative to wiki/, as wiki_search or the worklist shows it. |
+| `wiki_admin dispute`: page taken | wiki_admin dispute: &lt;file&gt; exists and is not the dispute between &lt;a&gt; and &lt;b&gt;; not overwriting it | wiki_admin dispute: &lt;file&gt;, where this dispute would be written, already exists and is about other pages; it was left alone. Rename or move that page, then record the dispute again. |
+| `wiki_admin dispute` withdraw: none | wiki_admin dispute: no dispute is recorded between &lt;a&gt; and &lt;b&gt; about "&lt;claim&gt;" | The same, then: Give the claim it was recorded with (without one: "recorded dispute"). |
+| `code_parse`, `code_query` trace: not in raw/ | Cannot read raw/&lt;file&gt; | raw/&lt;file&gt; does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/. |
+| `code_query`: not parsed | Parsed normalized model not found for "&lt;file&gt;". Run code_parse on that source file first. | &lt;file&gt; has not been parsed yet. Run code_parse on it first. |
+| `code_query`: parsed form unreadable | Failed to parse normalized model for "&lt;file&gt;": &lt;error&gt; | The parsed form of &lt;file&gt; cannot be read (&lt;error&gt;). Run code_parse on it again to rebuild it. (likewise for the field lineage and the code graph) |
+| `code_query` impact: no graph | Compiled knowledge graph not found for "cobol". Run code_parse on one or more COBOL files, or run wiki_rebuild after parsing. | No code graph for COBOL yet: no COBOL file has been parsed. Run code_parse on one or more COBOL files first. |
+| `code_query` impact: unknown node | Node not found in compiled graph: &lt;name&gt; | Nothing named "&lt;name&gt;" in the code graph. Give a program, copybook, dataset, job or step as the source spells it (or its id, such as program:PAYROLL), and run code_parse on the file that defines it if it is new. |
+| `code_query` impact: several nodes | Ambiguous node_id "&lt;id&gt;" matched multiple nodes: &lt;ids&gt; / Logical name "&lt;name&gt;" is ambiguous. Use a canonical node ID or pass kind. Matches: &lt;ids&gt; | node_id "&lt;id&gt;" names more than one thing: &lt;ids&gt;. Pass kind, or one of these ids. / "&lt;name&gt;" names more than one thing: &lt;ids&gt;. Pass kind, or one of these ids as node_id. |
+| `code_query` procedure_flow: unknown | Procedure not found in parsed model: &lt;name&gt; | No section or paragraph named "&lt;name&gt;" in this program. It has: &lt;up to 20 names&gt;. |

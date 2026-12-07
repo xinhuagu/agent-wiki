@@ -171,6 +171,9 @@ export interface EvidenceReport {
   source: SourceCoverage;
   sourceDrift: SourceDriftSection;
   searchTrust: SearchTrust;
+  /** The language plugins the workspace uses (WikiConfig.plugins). The lineage section is
+   *  for COBOL: the Markdown shows it only when the workspace uses cobol or has its lineage. */
+  plugins: string[];
   lineage: {
     callBound?: LineageDiagnosticsSection;
     db2?: LineageDiagnosticsSection;
@@ -191,6 +194,7 @@ export function buildEvidenceReport(
     source: aggregateSourceCoverage(wiki),
     sourceDrift: aggregateSourceDrift(wiki),
     searchTrust,
+    plugins: [...wiki.config.plugins.enabled],
     lineage: aggregateCobolLineage(wiki),
     trend,
     phase2bReadiness: assessPhase2bReadiness(wiki, trend, searchTrust),
@@ -378,7 +382,7 @@ function aggregateSourceDrift(wiki: Wiki): SourceDriftSection {
   };
 }
 
-function aggregateSourceCoverage(wiki: Wiki): SourceCoverage {
+export function aggregateSourceCoverage(wiki: Wiki): SourceCoverage {
   let total = 0;
   let grounded = 0;
   let synthesis = 0;
@@ -637,50 +641,54 @@ export function renderEvidenceReport(report: EvidenceReport): string {
   }
   lines.push("");
 
-  // ── Section 3: Lineage diagnostic surfacing ────────────────────────
-  lines.push(`## Lineage diagnostic surfacing`);
-  lines.push("");
-  if (!report.lineage.callBound && !report.lineage.db2 && !report.lineage.fieldLineage) {
-    lines.push(
-      `_No COBOL lineage artifacts found at \`raw/parsed/cobol/field-lineage.json\`. `
-        + `Run \`wiki_admin --action rebuild\` after ingesting COBOL sources to populate this section._`,
-    );
-  } else {
-    if (report.lineage.fieldLineage) {
-      const fl = report.lineage.fieldLineage;
-      lines.push(`### COBOL field-lineage inputs`);
-      lines.push("");
-      lines.push(`- ${fl.totalDiagnostics} diagnostic(s) surfaced`);
-      for (const [kind, count] of Object.entries(fl.diagnosticsByKind)) {
-        if (count > 0) lines.push(`  - \`${kind}\`: ${count}`);
-      }
-      lines.push("");
-    }
-    if (report.lineage.callBound) {
-      const cb = report.lineage.callBound;
-      lines.push(`### COBOL call-bound`);
-      lines.push("");
-      lines.push(`- ${cb.pairs} field pair(s) across ${cb.callSites} call site(s)`);
-      lines.push(`- ${cb.totalDiagnostics} diagnostic(s) surfaced`);
-      if (cb.totalDiagnostics > 0) {
-        for (const [kind, count] of Object.entries(cb.diagnosticsByKind)) {
+  // ── Section 3: Lineage diagnostic surfacing (COBOL plugin only) ──────
+  // A workspace without the COBOL plugin, and without its lineage, gets no section.
+  const hasLineage = Boolean(report.lineage.callBound || report.lineage.db2 || report.lineage.fieldLineage);
+  if (hasLineage || (report.plugins ?? []).includes("cobol")) {
+    lines.push(`## Lineage diagnostic surfacing`);
+    lines.push("");
+    if (!hasLineage) {
+      lines.push(
+        `_No COBOL lineage artifacts found at \`raw/parsed/cobol/field-lineage.json\`. `
+          + `Run \`wiki_admin --action rebuild\` after ingesting COBOL sources to populate this section._`,
+      );
+    } else {
+      if (report.lineage.fieldLineage) {
+        const fl = report.lineage.fieldLineage;
+        lines.push(`### COBOL field-lineage inputs`);
+        lines.push("");
+        lines.push(`- ${fl.totalDiagnostics} diagnostic(s) surfaced`);
+        for (const [kind, count] of Object.entries(fl.diagnosticsByKind)) {
           if (count > 0) lines.push(`  - \`${kind}\`: ${count}`);
         }
+        lines.push("");
       }
-      lines.push("");
-    }
-    if (report.lineage.db2) {
-      const d = report.lineage.db2;
-      lines.push(`### COBOL DB2`);
-      lines.push("");
-      lines.push(`- ${d.pairs} writer→reader pair(s) across ${d.sharedTables} shared table(s)`);
-      lines.push(`- ${d.totalDiagnostics} diagnostic(s) surfaced`);
-      if (d.totalDiagnostics > 0) {
-        for (const [kind, count] of Object.entries(d.diagnosticsByKind)) {
-          if (count > 0) lines.push(`  - \`${kind}\`: ${count}`);
+      if (report.lineage.callBound) {
+        const cb = report.lineage.callBound;
+        lines.push(`### COBOL call-bound`);
+        lines.push("");
+        lines.push(`- ${cb.pairs} field pair(s) across ${cb.callSites} call site(s)`);
+        lines.push(`- ${cb.totalDiagnostics} diagnostic(s) surfaced`);
+        if (cb.totalDiagnostics > 0) {
+          for (const [kind, count] of Object.entries(cb.diagnosticsByKind)) {
+            if (count > 0) lines.push(`  - \`${kind}\`: ${count}`);
+          }
         }
+        lines.push("");
       }
-      lines.push("");
+      if (report.lineage.db2) {
+        const d = report.lineage.db2;
+        lines.push(`### COBOL DB2`);
+        lines.push("");
+        lines.push(`- ${d.pairs} writer→reader pair(s) across ${d.sharedTables} shared table(s)`);
+        lines.push(`- ${d.totalDiagnostics} diagnostic(s) surfaced`);
+        if (d.totalDiagnostics > 0) {
+          for (const [kind, count] of Object.entries(d.diagnosticsByKind)) {
+            if (count > 0) lines.push(`  - \`${kind}\`: ${count}`);
+          }
+        }
+        lines.push("");
+      }
     }
   }
 

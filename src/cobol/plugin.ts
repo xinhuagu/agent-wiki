@@ -14,6 +14,7 @@ import { combineFieldLineage, buildFieldLineage, generateFieldLineagePage } from
 import { buildCallBoundLineage } from "./call-boundary-lineage.js";
 import { buildDb2TableLineage } from "./db2-table-lineage.js";
 import { generateProgramPage, generateCopybookPage, generateCallGraphPage } from "./wiki-gen.js";
+import { fieldLineageQuery } from "./lineage-query.js";
 import type { CobolAST, DataItemNode } from "./types.js";
 import type { CobolCodeModel } from "./extractors.js";
 import {
@@ -88,6 +89,8 @@ export function migrateLoadedModel(raw: unknown): CobolCodeModel {
   if (!Array.isArray(m.dataItems)) m.dataItems = [];
   if (!Array.isArray(m.linkageItems)) m.linkageItems = [];
   if (!Array.isArray(m.fileDefinitions)) m.fileDefinitions = [];
+  // FILE-CONTROL was not read before JCL support; older artifacts have none.
+  if (!Array.isArray(m.fileControl)) m.fileControl = [];
   if (!Array.isArray(m.db2References)) m.db2References = [];
   if (!Array.isArray(m.cicsReferences)) m.cicsReferences = [];
   if (!Array.isArray(m.fileAccesses)) m.fileAccesses = [];
@@ -296,6 +299,7 @@ export const cobolPlugin: CodeAnalysisPlugin = {
   id: "cobol",
   languages: ["COBOL"],
   extensions: [".cbl", ".cob", ".cpy"],
+  queries: { field_lineage: fieldLineageQuery },
 
   parse(source: string, filename: string): CobolAST {
     return parse(source, filename);

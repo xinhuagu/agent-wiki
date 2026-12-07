@@ -211,7 +211,7 @@ describe("rawAdd", () => {
     const wiki = freshWiki();
     wiki.rawAdd("once.txt", { content: "first" });
     expect(() => wiki.rawAdd("once.txt", { content: "second" }))
-      .toThrow(/immutable/i);
+      .toThrow(/already exists, and files in raw\/ never change/);
   });
 
   it("requires content or sourcePath", () => {
@@ -272,7 +272,7 @@ describe("rawAdd with autoVersion", () => {
   it("still rejects duplicates without autoVersion", () => {
     const wiki = freshWiki();
     wiki.rawAdd("once.txt", { content: "first" });
-    expect(() => wiki.rawAdd("once.txt", { content: "second" })).toThrow(/immutable/i);
+    expect(() => wiki.rawAdd("once.txt", { content: "second" })).toThrow(/already exists, and files in raw\/ never change/);
   });
 });
 
@@ -416,7 +416,7 @@ describe("rawAdd with directory", () => {
 
     try {
       expect(() => wiki.rawAdd("stolen", { sourcePath: outsideDir }))
-        .toThrow(/outside allowed directories/i);
+        .toThrow(/is outside the folders files may be copied from/);
     } finally {
       rmSync(outsideDir, { recursive: true, force: true });
     }
@@ -1096,7 +1096,7 @@ This is a test.
       const wiki = rejectWiki();
       expect(() =>
         wiki.write("blocked.md", "---\ntitle: B\n---\nNo sources."),
-      ).toThrow(/wiki_write rejected/);
+      ).toThrow(/blocked\.md was not written: .*names no sources/);
       expect(wiki.read("blocked.md")).toBeNull();
     });
 
@@ -1480,16 +1480,18 @@ describe("wiki.search", () => {
     expect(results[0]!.snippet.toLowerCase()).toContain("fox");
   });
 
-  it("rebuild invalidates search cache so new pages are found", () => {
+  it("leaves the generated pages out: index, log and timeline are never hits", () => {
     const wiki = freshWiki();
     wiki.write("concept-a.md", "---\ntitle: Alpha Concept\ntype: concept\n---\nAlpha.");
-    // Warm the search cache
-    wiki.search("Alpha");
-    // Rebuild writes index.md which should invalidate the cache
+    wiki.search("Alpha"); // warm the cache
     wiki.rebuildIndex();
-    // Now search for content in the rebuilt index
-    const results = wiki.search("Knowledge Base Index");
-    expect(results.some((r) => r.path === "index.md")).toBe(true);
+    wiki.rebuildTimeline();
+    // All three name the page; only the page itself is a hit.
+    for (const generated of ["index.md", "log.md", "timeline.md"]) {
+      expect(readFileSync(join(wiki.config.wikiDir, generated), "utf-8")).toMatch(/concept-a|Alpha Concept/);
+    }
+    expect(wiki.search("Alpha Concept").map((r) => r.path)).toEqual(["concept-a.md"]);
+    expect(wiki.search("Knowledge Base Index")).toEqual([]);
   });
 
   it("write invalidates search cache", () => {
@@ -1558,7 +1560,7 @@ describe("wiki.lint", () => {
     writeFileSync(join(wiki.config.rawDir, "integrity.txt"), "tampered");
     const report = wiki.lint();
     const corruption = report.issues.find(
-      i => i.category === "integrity" && i.message.includes("corrupted")
+      i => i.category === "integrity" && i.message.includes("was changed after it was added")
     );
     expect(corruption).toBeDefined();
   });
@@ -1653,7 +1655,7 @@ describe("wiki.lint", () => {
     const report = wiki.lint();
     expect(report.contradictions).toHaveLength(1);
     expect(report.contradictions[0]).toMatchObject({ claim: "released in year", subject: "yolo" });
-    expect(report.issues.find((i) => i.category === "contradiction")!.message).toContain('(about "yolo")');
+    expect(report.issues.find((i) => i.category === "contradiction")!.message).toBe('Disagrees with b.md about "yolo" (released in year): this page says "released in 2015", b.md says "released in 2018".');
   });
 
   it("reads 'it' as the subject named before it on the same page", () => {
@@ -1853,7 +1855,7 @@ describe("wiki.lint — integrity cache", () => {
     writeFileSync(join(wiki.config.rawDir, "will-corrupt.txt"), "tampered");
     const report = wiki.lint();
     const corruption = report.issues.find(
-      i => i.category === "integrity" && i.message.includes("corrupted"),
+      i => i.category === "integrity" && i.message.includes("was changed after it was added"),
     );
     expect(corruption).toBeDefined();
   });
@@ -1868,7 +1870,7 @@ describe("wiki.lint — integrity cache", () => {
     writeFileSync(metaPath, metaContent.replace(/sha256: [a-f0-9]+/, "sha256: 0000000000000000000000000000000000000000000000000000000000000000"));
     const report = wiki.lint();
     const corruption = report.issues.find(
-      i => i.category === "integrity" && i.message.includes("corrupted"),
+      i => i.category === "integrity" && i.message.includes("was changed after it was added"),
     );
     expect(corruption).toBeDefined();
   });
@@ -1995,6 +1997,35 @@ describe("wiki.autoLink", () => {
     const { content: out, linksAdded } = wiki.autoLink(content, "survey.md");
     expect(out).toContain("[[concept-yolo|YOLO Object Detection]]");
     expect(linksAdded).toBe(1);
+  });
+
+  it("still links a title written with letters that case-fold to it (ſ, K)", () => {
+    const wiki = freshWiki();
+    wiki.write("sale-plan.md", "---\ntitle: Sale Plan\n---\nBody.");
+    wiki.write("kelvin-scale.md", "---\ntitle: Kelvin Scale\n---\nBody.");
+    const content = "---\ntitle: Survey\n---\nSee the ſale plan and the Kelvin scale.";
+    const { content: out, linksAdded } = wiki.autoLink(content, "survey.md");
+    expect(out).toContain("[[sale-plan|ſale plan]]");
+    expect(out).toContain("[[kelvin-scale|Kelvin scale]]");
+    expect(linksAdded).toBe(2);
+  });
+
+  it("links a title written with both in one occurrence", () => {
+    const wiki = freshWiki();
+    wiki.write("sale-kelvin.md", "---\ntitle: Sale Kelvin\n---\nBody.");
+    const content = "---\ntitle: Survey\n---\nSee the ſale Kelvin figures.";
+    const { content: out, linksAdded } = wiki.autoLink(content, "survey.md");
+    expect(out).toContain("[[sale-kelvin|ſale Kelvin]]");
+    expect(linksAdded).toBe(1);
+  });
+
+  it("links the same way across many pages, of which few occur in the text", () => {
+    const wiki = freshWiki();
+    for (let i = 0; i < 300; i++) wiki.write(`topic-${i}.md`, `---\ntitle: Topic Number ${i}\n---\nBody.`);
+    const content = "---\ntitle: Survey\n---\nTopic Number 12 and topic number 250, not Topic Number 3000.";
+    const { content: out, linksAdded } = wiki.autoLink(content, "survey.md");
+    expect(out).toContain("[[topic-12|Topic Number 12]] and [[topic-250|topic number 250]], not Topic Number 3000.");
+    expect(linksAdded).toBe(2);
   });
 
   it("returns unchanged content when no titles match", () => {
@@ -2338,8 +2369,8 @@ describe("wiki.rebuildIndex", () => {
     expect(existsSync(join(wiki.config.wikiDir, "a/b/c/index.md"))).toBe(true);
 
     // Nested indexes are system pages — cannot be deleted or written to
-    expect(() => wiki.delete("a/b/index.md")).toThrow("Cannot delete system page");
-    expect(() => wiki.write("a/b/index.md", "---\ntitle: X\n---\nX")).toThrow("Cannot write to reserved path");
+    expect(() => wiki.delete("a/b/index.md")).toThrow("a/b/index.md is generated by agent-wiki");
+    expect(() => wiki.write("a/b/index.md", "---\ntitle: X\n---\nX")).toThrow("a/b/index.md is generated from the pages in its folder");
   });
 
   it("overwrites pre-existing user-authored nested index.md on rebuild", () => {
@@ -2576,15 +2607,15 @@ describe("safePath", () => {
   });
 
   it("rejects parent traversal (../)", () => {
-    expect(() => safePath("/base/dir", "../etc/passwd")).toThrow(/traversal/i);
+    expect(() => safePath("/base/dir", "../etc/passwd")).toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("rejects deep traversal (../../)", () => {
-    expect(() => safePath("/base/dir", "../../etc/shadow")).toThrow(/traversal/i);
+    expect(() => safePath("/base/dir", "../../etc/shadow")).toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("rejects traversal disguised in subpath", () => {
-    expect(() => safePath("/base/dir", "sub/../../etc/passwd")).toThrow(/traversal/i);
+    expect(() => safePath("/base/dir", "sub/../../etc/passwd")).toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("rejects absolute paths", () => {
@@ -2606,27 +2637,27 @@ describe("path traversal via wiki methods", () => {
 
   it("rawAdd rejects traversal", () => {
     const wiki = freshWiki();
-    expect(() => wiki.rawAdd("../escape.txt", { content: "evil" })).toThrow(/traversal/i);
+    expect(() => wiki.rawAdd("../escape.txt", { content: "evil" })).toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("rawRead rejects traversal", async () => {
     const wiki = freshWiki();
-    await expect(wiki.rawRead("../../etc/passwd")).rejects.toThrow(/traversal/i);
+    await expect(wiki.rawRead("../../etc/passwd")).rejects.toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("wiki.read rejects traversal", () => {
     const wiki = freshWiki();
-    expect(() => wiki.read("../../../etc/passwd")).toThrow(/traversal/i);
+    expect(() => wiki.read("../../../etc/passwd")).toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("wiki.write rejects traversal", () => {
     const wiki = freshWiki();
-    expect(() => wiki.write("../../.bashrc", "---\ntitle: Evil\n---\nHacked")).toThrow(/traversal/i);
+    expect(() => wiki.write("../../.bashrc", "---\ntitle: Evil\n---\nHacked")).toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("wiki.delete rejects traversal", () => {
     const wiki = freshWiki();
-    expect(() => wiki.delete("../important.conf")).toThrow(/traversal/i);
+    expect(() => wiki.delete("../important.conf")).toThrow(/leads outside the folder it has to stay in/);
   });
 
   it("allows legitimate subdirectory paths", () => {
@@ -2661,7 +2692,7 @@ describe("sourcePath allowed directory restriction", () => {
     writeFileSync(outsideFile, "secret");
     try {
       expect(() => wiki.rawAdd("stolen.txt", { sourcePath: outsideFile }))
-        .toThrow(/outside allowed directories/i);
+        .toThrow(/is outside the folders files may be copied from/);
     } finally {
       rmSync(outsideFile, { force: true });
     }
@@ -2671,7 +2702,7 @@ describe("sourcePath allowed directory restriction", () => {
     const wiki = freshWiki();
     // Even if file exists, ../../../etc/passwd must be blocked
     expect(() => wiki.rawAdd("etc.txt", { sourcePath: join(TEST_ROOT, "../../../etc/passwd") }))
-      .toThrow(/outside allowed directories/i);
+      .toThrow(/is outside the folders files may be copied from/);
   });
 
   it("respects custom allowedSourceDirs from config", () => {
@@ -2811,8 +2842,8 @@ describe("resolveAuth", () => {
     expect(() => resolveAuth("DEFINITELY_NOT_SET_VAR")).toThrow(/Server.*Data Center/);
   });
 
-  it("error message points to authEnv as the customization escape hatch", () => {
-    expect(() => resolveAuth("DEFINITELY_NOT_SET_VAR")).toThrow(/authEnv/);
+  it("error message points to auth_env as the customization escape hatch", () => {
+    expect(() => resolveAuth("DEFINITELY_NOT_SET_VAR")).toThrow(/pass auth_env/);
   });
 });
 
@@ -2826,7 +2857,7 @@ describe("validateHost", () => {
   });
 
   it("rejects host not in allowlist", () => {
-    expect(() => validateHost("evil.com", ["acme.atlassian.net"])).toThrow(/not in the allowed/);
+    expect(() => validateHost("evil.com", ["acme.atlassian.net"])).toThrow(/evil\.com is not one of the Atlassian hosts this workspace may read from/);
   });
 });
 

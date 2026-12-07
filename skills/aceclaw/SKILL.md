@@ -77,7 +77,7 @@ agent-wiki call raw_add '{"filename": "doc.txt", "content": "file content here"}
 agent-wiki call raw_add '{"filename": "code.cbl", "source_path": "/path/to/file.cbl"}'
 ```
 
-**IMPORTANT:** When adding COBOL files (.cbl, .cob, .cpy), ALWAYS follow up with `code_parse` immediately to auto-generate AST, normalized model, and wiki pages:
+**IMPORTANT:** In a workspace that uses the `cobol` plugin (`plugins: [cobol]` in `.agent-wiki.yaml`), when adding COBOL files (.cbl, .cob, .cpy), ALWAYS follow up with `code_parse` immediately to auto-generate AST, normalized model, and wiki pages:
 ```bash
 agent-wiki call raw_add '{"filename": "PAYROLL.cbl", "source_path": "/path/to/PAYROLL.cbl"}'
 agent-wiki call code_parse '{"path": "PAYROLL.cbl"}'
@@ -108,6 +108,7 @@ agent-wiki call raw_import_jira '{"url": "https://company.atlassian.net/browse/P
 ## Code Analysis
 
 ### Import and parse COBOL source
+Needs the `cobol` plugin: `plugins: [cobol]` in `.agent-wiki.yaml` (or `AGENT_WIKI_PLUGINS=cobol`). Without it, `code_parse` says which line to add.
 ```bash
 # Step 1: Add the source file
 agent-wiki call raw_add '{"filename": "PAYROLL.cbl", "source_path": "/path/to/PAYROLL.cbl"}'
@@ -165,7 +166,7 @@ Based on $ARGUMENTS:
 4. If user asks to list pages or files: use `wiki_list` or `raw_list`
 5. If user asks to import from Confluence/Jira: use `raw_import_confluence` or `raw_import_jira`
 6. If user asks to import a directory of files: use `knowledge_ingest_batch`
-7. **When adding ANY COBOL file (.cbl, .cob, .cpy) via `raw_add`: ALWAYS run `code_parse` immediately after.** This is mandatory — never add a COBOL file without parsing it.
+7. **When the workspace uses the `cobol` plugin and you add ANY COBOL file (.cbl, .cob, .cpy) via `raw_add`: ALWAYS run `code_parse` immediately after.** This is mandatory — never add a COBOL file without parsing it.
 8. If user asks about code analysis or variables: use `code_parse`, then `code_query` with the appropriate `query_type` (`trace_variable`, `impact`, `procedure_flow`, `field_lineage`, `dataflow_edges`)
 9. If user asks to check health: use `wiki_lint`
 10. **When performing multiple operations, ALWAYS use `batch` to combine them into a single call.**

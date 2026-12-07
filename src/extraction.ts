@@ -84,6 +84,8 @@ export function guessMime(filename: string): string {
     ".cob": "text/x-cobol",
     ".cpy": "text/x-cobol",
     ".jcl": "text/plain",
+    ".proc": "text/plain",
+    ".prc": "text/plain",
     ".pli": "text/plain",
     // Documents
     ".pdf": "application/pdf",

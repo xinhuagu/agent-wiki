@@ -247,7 +247,7 @@ describe("exporting a workspace as an OKF v0.3 bundle", () => {
 
     // ... and the page whose evidence had changed is still flagged, until someone rewrites it.
     const driftIssues = lint.issues.filter((i: { category?: string }) => i.category === "source-drift");
-    expect(driftIssues).toEqual([expect.objectContaining({ page: "quarterly-numbers.md", message: expect.stringContaining("/references/raw/report.md.txt has changed") })]);
+    expect(driftIssues).toEqual([expect.objectContaining({ page: "quarterly-numbers.md", message: expect.stringContaining("/references/raw/report.md.txt, which this page cites, has changed") })]);
     const hit = JSON.parse(await handleTool(second, "wiki_search", { query: "revenue summary" }) as string);
     expect(hit.results[0].path).toBe("quarterly-numbers.md");
     expect(hit.evidence.rationale).toMatch(/drift|changed/i);

@@ -207,17 +207,23 @@ export function downgradeForContradictions(
   const notes: string[] = [];
   const provenance = [...envelope.provenance];
   const cited = new Set(provenance.map((p) => p.wikiPage));
+  // When both pages of a pair are among the results, the pair is named once.
+  const named = new Set<string>();
+  const pairKey = (a: string, b: string) => [a, b].sort().join("\u0000");
   for (const d of open) {
-    const allCounterPages = [...new Set(d.disputes.map((x) => x.page))];
+    const disputes = d.disputes.filter((x) => !named.has(pairKey(d.page, x.page)));
+    if (disputes.length === 0) continue;
+    const allCounterPages = [...new Set(disputes.map((x) => x.page))];
     const counterPages = allCounterPages.slice(0, MAX_COUNTER_PAGES_NAMED);
     const unnamed = allCounterPages.length - counterPages.length;
-    const claim = d.disputes[0]!.claim;
+    const claim = disputes[0]!.claim;
     notes.push(
       `wiki/${d.page} conflicts with ${counterPages.map((p) => `wiki/${p}`).join(", ")}` +
         (unnamed > 0 ? ` and ${unnamed} more page(s)` : "") +
         ` on "${claim}"` +
-        (d.disputes.length > 1 ? ` and ${d.disputes.length - 1} more claim(s)` : ""),
+        (disputes.length > 1 ? ` and ${disputes.length - 1} more claim(s)` : ""),
     );
+    for (const p of counterPages) named.add(pairKey(d.page, p));
     for (const p of counterPages) {
       if (!cited.has(`wiki/${p}`)) {
         cited.add(`wiki/${p}`);

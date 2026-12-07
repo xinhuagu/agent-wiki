@@ -1,0 +1,478 @@
+# Labelled page pairs for the contradiction detector (plan A1).
+#
+# Each case is two pages, a and b, and the truth about them:
+#
+#   label: date | number | negation | attribute   the pages contradict each other, and how
+#   label: none                                    they do not, though a pattern may think so
+#
+# The label is what a careful reader would say, not what the detector says today. Cases the
+# detector gets wrong belong here: they are what later phases (A4) are measured on.
+#
+# A page has a title and a body, and optionally tags (default: [topic], so that every pair
+# is related and the question is only whether the two statements disagree) and extra
+# frontmatter. A case may add a reconciliation page that settles the listed claims.
+#
+# Pages are written as <id>/a.md and <id>/b.md, so a body can link the other page as [[b]].
+
+# ── Contradictions: dates ────────────────────────────────────────
+
+- id: date-release-year
+  label: date
+  why: The same product, two release years.
+  a: { title: Product X, body: "Product X was released in 2019." }
+  b: { title: Product X Release Notes, body: "Product X was released in 2021." }
+
+- id: date-founded
+  label: date
+  why: The same company, two founding years.
+  a: { title: Acme Corp, body: "Acme Corp was founded in 1998 in Rotterdam." }
+  b: { title: Acme Corp Timeline, body: "Acme Corp was founded in 2001." }
+
+- id: date-pronoun
+  label: date
+  why: '"It" in a is YOLO, the subject of the sentence before.'
+  a: { title: YOLO, body: "YOLO is a real-time object detector. It was introduced in 2015." }
+  b: { title: Object Detection History, body: "YOLO was introduced in 2016, after Faster R-CNN." }
+
+- id: date-month-year
+  label: date
+  why: The same release, a month in two different years.
+  a: { title: Kafka 3.0, body: "Kafka 3.0 was released in September 2021." }
+  b: { title: Kafka Releases, body: "Kafka 3.0 was released in September 2022." }
+
+- id: date-iso
+  label: date
+  why: Two ISO dates in different years for the same publication.
+  a: { title: Standard S, body: "Standard S was published on 2019-04-01." }
+  b: { title: Standard S Revisions, body: "Standard S was published on 2020-04-01." }
+
+- id: date-born
+  label: date
+  why: The same person, two birth years.
+  a: { title: Ada Lovelace, body: "Ada Lovelace was born in 1815 in London." }
+  b: { title: Computing Pioneers, body: "Ada Lovelace was born in 1816." }
+
+- id: date-linked-not-tagged
+  label: date
+  why: Related by a link instead of a tag.
+  a: { title: Merger, tags: [], body: "The merger was announced in 2017. See [[b]]." }
+  b: { title: Merger Coverage, tags: [], body: "The merger was announced in 2018." }
+
+- id: date-same-year-iso
+  label: date
+  why: Two different days in the same year. The detector compares years only (A4, item 1).
+  a: { title: Version 2, body: "Version 2 was launched on 2021-03-01." }
+  b: { title: Version 2 Launch, body: "Version 2 was launched on 2021-11-30." }
+
+- id: date-subject-left-out
+  label: date
+  why: Both pages leave the subject out and have different titles; both are about YOLO. A0 gave this up.
+  a: { title: YOLO Origin, body: "Released in 2015." }
+  b: { title: YOLO History, body: "Released in 2018." }
+
+- id: date-name-variant
+  label: date
+  why: '"Turing" and "Alan Turing" are the same person.'
+  a: { title: Alan Turing, body: "Alan Turing died in 1954." }
+  b: { title: Codebreakers, body: "Turing died in 1955, two years after his conviction." }
+
+# ── Contradictions: numbers ──────────────────────────────────────
+
+- id: number-latency
+  label: number
+  why: The same service, two response times.
+  a: { title: Service A, body: "Service A responds in 120 ms." }
+  b: { title: Service A Benchmarks, body: "Service A responds in 180 ms." }
+
+- id: number-accuracy
+  label: number
+  why: The same model and test set, two accuracies.
+  a: { title: Model M, body: "Model M reaches 91.2% accuracy on the test set." }
+  b: { title: Model M Evaluation, body: "Model M reaches 88.5% accuracy on the test set." }
+
+- id: number-units-differ
+  label: number
+  why: 2 s and 2500 ms are different times.
+  a: { title: Tool T, body: "The cold start of Tool T takes 2 s." }
+  b: { title: Tool T Profiling, body: "The cold start of Tool T takes 2500 ms." }
+
+- id: number-parameters
+  label: number
+  why: The same model, two parameter counts.
+  a: { title: Model L, body: "Model L has 7 billion parameters." }
+  b: { title: Model L Card, body: "Model L has 13 billion parameters." }
+
+- id: number-fps
+  label: number
+  why: The same detector on the same GPU, two frame rates.
+  a: { title: Detector D, body: "Detector D runs at 45 fps on a V100." }
+  b: { title: Detector D Deployment, body: "Detector D runs at 30 fps on a V100." }
+
+- id: number-users
+  label: number
+  why: The same product, two user counts.
+  a: { title: Product Y, body: "Product Y has 2 million users." }
+  b: { title: Product Y Adoption, body: "Product Y has 3 million users." }
+
+- id: number-thousands
+  label: number
+  why: The same index, two sizes.
+  a: { title: Search Index, body: "The Search Index holds 500k documents." }
+  b: { title: Search Index Sizing, body: "The Search Index holds 800k documents." }
+
+- id: number-name-not-title
+  label: number
+  why: Both are about YOLOv3, which is neither page's title. A0 gave this up (A4, item 6).
+  a: { title: Detector Survey, body: "YOLOv3 achieves 57.9% mAP on COCO." }
+  b: { title: Detector Benchmarks, body: "YOLOv3 achieves 55.3% mAP on COCO." }
+
+- id: number-currency
+  label: number
+  why: The same plan, two prices. Currencies are not a unit the detector knows (A4, item 2).
+  a: { title: Pricing, body: "The Pro plan costs €49 per month." }
+  b: { title: Pro Plan, body: "The Pro plan costs €59 per month." }
+
+- id: number-days
+  label: number
+  why: The same policy, two time limits. Days are not a unit the detector knows (A4, item 2).
+  a: { title: Refund Policy, body: "Refunds are processed within 14 days." }
+  b: { title: Refund Policy FAQ, body: "Refunds are processed within 30 days." }
+
+# ── Contradictions: negation ─────────────────────────────────────
+
+- id: negation-supports
+  label: negation
+  why: One page says the feature exists, the other that it does not (A4, item 4).
+  a: { title: Tool T Features, body: "Tool T supports batch mode." }
+  b: { title: Tool T Limitations, body: "Tool T does not support batch mode." }
+
+- id: negation-rate-limit
+  label: negation
+  why: The same API, rate limited and not.
+  a: { title: Public API, body: "The public API is rate limited." }
+  b: { title: Public API Guide, body: "The public API is not rate limited." }
+
+- id: negation-antonym
+  label: negation
+  why: Enabled and disabled by default, for the same setting.
+  a: { title: Storage Security, body: "Encryption at rest is enabled by default." }
+  b: { title: Storage Defaults, body: "Encryption at rest is disabled by default." }
+
+- id: negation-compatible
+  label: negation
+  why: Compatible and not compatible, between the same two versions.
+  a: { title: Version 3, body: "Version 3 is backward compatible with version 2." }
+  b: { title: Upgrade Guide, body: "Version 3 is not backward compatible with version 2." }
+
+- id: negation-can
+  label: negation
+  why: Can and cannot, for the same capability.
+  a: { title: Plugin P, body: "Plugin P can run offline." }
+  b: { title: Plugin P FAQ, body: "Plugin P cannot run offline." }
+
+# ── Contradictions: attributes ───────────────────────────────────
+
+- id: attribute-owner
+  label: attribute
+  why: The same service, two owners.
+  a: { title: Payments, body: "Payments is owned by Team A." }
+  b: { title: Team B, body: "Payments is owned by Team B." }
+
+- id: attribute-region
+  label: attribute
+  why: The same setting, two values.
+  a: { title: Deployment, body: "The default region is eu-west-1." }
+  b: { title: Deployment Checklist, body: "The default region is us-east-1." }
+
+- id: attribute-version
+  label: attribute
+  why: The same service, two required Java versions (A4, item 3).
+  a: { title: Service Z, body: "Service Z requires Java 17." }
+  b: { title: Service Z Setup, body: "Service Z requires Java 21." }
+
+- id: attribute-language
+  label: attribute
+  why: The same component, two implementation languages.
+  a: { title: Indexer, body: "The indexer is written in Go." }
+  b: { title: Indexer Internals, body: "The indexer is written in Rust." }
+
+- id: attribute-frontmatter
+  label: attribute
+  why: Two pages about the same service give different owners in frontmatter (A4, item 5).
+  a: { title: Billing Service, frontmatter: { type: entity, owner: team-a }, body: "Billing Service sends invoices." }
+  b: { title: Billing Service, frontmatter: { type: entity, owner: team-b }, body: "Billing Service charges cards." }
+
+# ── Not contradictions: sibling pages ────────────────────────────
+
+- id: none-sibling-release
+  label: none
+  why: Two products, each with its own release year. The A0 case.
+  a: { title: Product 3, tags: [release], body: "Product 3 was released in 2019." }
+  b: { title: Product 4, tags: [release], body: "Product 4 was released in 2021." }
+
+- id: none-sibling-subject-left-out
+  label: none
+  why: Each page states its own release year without naming itself.
+  a: { title: Product 5, tags: [release], body: "Released in 2019." }
+  b: { title: Product 6, tags: [release], body: "Released in 2021." }
+
+- id: none-sibling-numbers
+  label: none
+  why: Each product's own startup time.
+  a: { title: Product 7, tags: [release], body: "Startup takes 103 ms." }
+  b: { title: Product 8, tags: [release], body: "Startup takes 140 ms." }
+
+- id: none-sibling-pronoun
+  label: none
+  why: '"It" is a different library on each page.'
+  a: { title: Library A, body: "Library A is a parser. It was released in 2012." }
+  b: { title: Library B, body: "Library B is a parser. It was released in 2016." }
+
+- id: none-sibling-linked
+  label: none
+  why: Related by a link, but each states its own year.
+  a: { title: Product 9, tags: [], body: "Product 9 was released in 2019. See also [[b]]." }
+  b: { title: Product 10, tags: [], body: "Product 10 was released in 2021." }
+
+- id: none-pronoun-different-things
+  label: none
+  why: '"It" is Kafka on one page and Kafka Streams on the other.'
+  a: { title: Kafka, body: "Kafka is a message broker. It was released in 2011." }
+  b: { title: Kafka Streams, body: "Kafka Streams is a library on top of Kafka. It was released in 2016." }
+
+# ── Not contradictions: the same number words about different things ──
+
+- id: none-different-detectors
+  label: none
+  why: Two detectors on the same GPU.
+  a: { title: YOLOv3, body: "YOLOv3 runs at 45 fps on a Titan X." }
+  b: { title: SSD, body: "SSD runs at 59 fps on a Titan X." }
+
+- id: none-comparison-page
+  label: none
+  why: The comparison page gives SSD's number and agrees with YOLOv3's.
+  a: { title: YOLOv3, body: "YOLOv3 runs at 45 fps." }
+  b: { title: Detector Comparison, body: "SSD runs at 59 fps, and YOLOv3 runs at 45 fps." }
+
+- id: none-different-dataset-far
+  label: none
+  why: Two test sets, named more than 30 characters after the number.
+  a: { title: Model N, body: "Model N reaches 91.2% top-1 accuracy, measured on the ImageNet validation set." }
+  b: { title: Model N Evaluation, body: "Model N reaches 78.4% top-1 accuracy, measured on the ObjectNet test set." }
+
+- id: none-condition-in-heading
+  label: none
+  why: Cold and warm cache, given in the heading above each number.
+  a: { title: Tool U, body: "## Measured with a cold cache and no connection pool\n\nAfter a restart, Tool U responds in 900 ms." }
+  b: { title: Tool U Benchmarks, body: "## Measured with a warm cache\n\nAfter a restart, Tool U responds in 120 ms." }
+
+- id: none-different-years
+  label: none
+  why: Growth in two different years.
+  a: { title: Acme Group, body: "Acme Group revenue grew 12% in 2023." }
+  b: { title: Acme Group Results, body: "Acme Group revenue grew 8% in 2022." }
+
+- id: none-maximum-vs-tested
+  label: none
+  why: A limit and a test load are different quantities.
+  a: { title: Gateway, body: "The gateway supports up to 10k concurrent connections." }
+  b: { title: Gateway Load Test, body: "The gateway was tested with 2k concurrent connections." }
+
+- id: none-different-events
+  label: none
+  why: The paper and the tutorial are different publications.
+  a: { title: Detector R, body: "Detector R is a two-stage detector. The paper was published in 2016." }
+  b: { title: Detector R Tutorial, body: "The tutorial was published in 2020." }
+
+- id: none-announced-vs-released
+  label: none
+  why: Announced and released are different events.
+  a: { title: Product Z, body: "Product Z was announced in 2018 and released in 2019." }
+  b: { title: Product Z Notes, body: "Product Z was released in 2019." }
+
+- id: none-two-versions-one-sentence
+  label: none
+  why: Each year belongs to its own version, and they agree with page b.
+  a: { title: Python Releases, body: "Python 2 was released in 2000 and Python 3 was released in 2008." }
+  b: { title: Python 3, body: "Python 3 was released in 2008." }
+
+- id: none-first-release-then-version
+  label: none
+  why: The product's first release and a later version, the first agreeing with page b.
+  a: { title: Product Q, body: "Product Q was first released in 2015 as a beta. Version 2 was released in 2019." }
+  b: { title: Product Q Overview, body: "Product Q was released in 2015." }
+
+- id: none-different-people
+  label: none
+  why: Two people.
+  a: { title: Ada Lovelace, body: "Ada Lovelace was born in 1815." }
+  b: { title: Lord Byron, body: "Lord Byron was born in 1788. His daughter was Ada Lovelace." }
+
+# ── Not contradictions: the same fact written differently ────────
+
+- id: none-ms-and-s
+  label: none
+  why: 1.5 s and 1500 ms are the same time.
+  a: { title: Tool V, body: "Tool V starts in 1.5 s." }
+  b: { title: Tool V Profiling, body: "Tool V starts in 1500 ms." }
+
+- id: none-million-and-billion
+  label: none
+  why: 7 billion and 7000 million are the same count.
+  a: { title: Model K, body: "Model K has 7 billion parameters." }
+  b: { title: Model K Card, body: "Model K has 7000 million parameters." }
+
+- id: none-rounded
+  label: none
+  why: About 91% is 91.2%, rounded.
+  a: { title: Model J, body: "Model J reaches 91.2% accuracy." }
+  b: { title: Model J Summary, body: "Model J reaches about 91% accuracy." }
+
+- id: none-iso-and-year
+  label: none
+  why: A full date and its year.
+  a: { title: Standard T, body: "Standard T was published on 2019-04-01." }
+  b: { title: Standard T Overview, body: "Standard T was published in 2019." }
+
+# ── Not contradictions: settled, corrected, or changed over time ─
+
+- id: none-reconciled
+  label: none
+  why: A reconciliation page settles this claim between the two pages.
+  a: { title: Product W, body: "Product W was released in 2019." }
+  b: { title: Product W History, body: "Product W was released in 2020." }
+  reconciliation: { claims: ["released in year"] }
+
+- id: none-correction-on-page
+  label: none
+  why: Page a corrects an older statement and agrees with page b.
+  a: { title: Product V, body: "Product V was released in 2019. An earlier version of this page gave the year as 2018." }
+  b: { title: Product V Notes, body: "Product V was released in 2019." }
+
+- id: none-ownership-changed
+  label: none
+  why: Ownership changed; both statements are true.
+  a: { title: Search, body: "Search was owned by Team A until 2022." }
+  b: { title: Search Runbook, body: "Search is owned by Team B." }
+
+- id: none-feature-added-later
+  label: none
+  why: Not supported before version 2, supported now.
+  a: { title: Tool W History, body: "Batch mode was not supported before version 2." }
+  b: { title: Tool W, body: "Tool W supports batch mode." }
+
+# ── Not contradictions: different predicates or scopes ───────────
+
+- id: none-different-feature
+  label: none
+  why: Batch mode and streaming mode are different features.
+  a: { title: Tool X Features, body: "Tool X supports batch mode." }
+  b: { title: Tool X Limitations, body: "Tool X does not support streaming mode." }
+
+- id: none-different-callers
+  label: none
+  why: Internal and external callers are treated differently.
+  a: { title: Internal API, body: "The API is not rate limited for internal callers." }
+  b: { title: External API, body: "The API is rate limited for external callers." }
+
+- id: none-region-per-market
+  label: none
+  why: One default per market.
+  a: { title: EU Deployment, body: "The default region for EU customers is eu-west-1." }
+  b: { title: US Deployment, body: "The default region for US customers is us-east-1." }
+
+- id: none-java-per-version
+  label: none
+  why: Each version has its own requirement.
+  a: { title: Service Y v1, body: "Version 1 of Service Y requires Java 8." }
+  b: { title: Service Y v2, body: "Version 2 of Service Y requires Java 17." }
+
+- id: none-frontmatter-different-things
+  label: none
+  why: The service and its runbook are different things with different owners.
+  a: { title: Ledger Service, frontmatter: { type: entity, owner: team-a }, body: "Ledger Service records entries." }
+  b: { title: Ledger Service Runbook, frontmatter: { type: guide, owner: sre }, body: "How to restart Ledger Service." }
+
+# ── Added with A4: cases for the rules it added ──────────────────
+#
+# Written after the version, negation and frontmatter rules, so that their precision is
+# measured on more than the cases they were built from: pages that look alike but are about
+# different things, and a few contradictions worded in ways the rules were not shaped on.
+
+- id: negation-list-items
+  label: negation
+  why: Two list items about the same tool, one denying the other.
+  a: { title: Tool R Features, body: "- Supports single sign-on.\n- Exports to CSV." }
+  b: { title: Tool R Limitations, body: "- Does not support single sign-on." }
+
+- id: negation-pronoun
+  label: negation
+  why: '"It" in b is Tool Q.'
+  a: { title: Tool Q, body: "Tool Q runs on Windows." }
+  b: { title: Tool Q Platforms, body: "Tool Q is a command-line tool. It does not run on Windows." }
+
+- id: version-dotted-name
+  label: attribute
+  why: The same CLI, two required Node.js versions.
+  a: { title: CLI Tool, body: "The CLI requires Node.js 18." }
+  b: { title: CLI Tool Setup, body: "The CLI requires Node.js 20." }
+
+- id: number-weeks-and-days
+  label: number
+  why: Two weeks is not ten days.
+  a: { title: Returns, body: "Returns are accepted within 2 weeks of delivery." }
+  b: { title: Returns FAQ, body: "Returns are accepted within 10 days of delivery." }
+
+- id: none-sibling-negation
+  label: none
+  why: Each product's own cache setting.
+  a: { title: Product 11, tags: [release], body: "The cache is enabled by default." }
+  b: { title: Product 12, tags: [release], body: "The cache is disabled by default." }
+
+- id: none-sibling-version
+  label: none
+  why: Each service's own requirement, the subject left out.
+  a: { title: Service 1, tags: [services], body: "Requires Java 17." }
+  b: { title: Service 2, tags: [services], body: "Requires Java 21." }
+
+- id: none-generic-subject-number
+  label: none
+  why: '"The API" is each page''s own API.'
+  a: { title: Payments Service, tags: [services], body: "The API responds in 120 ms." }
+  b: { title: Search Service, tags: [services], body: "The API responds in 180 ms." }
+
+- id: none-metric-name-siblings
+  label: none
+  why: p99 is a measure, not a thing; each service has its own.
+  a: { title: Service Q, tags: [services], body: "p99 latency is 120 ms." }
+  b: { title: Service R, tags: [services], body: "p99 latency is 300 ms." }
+
+- id: none-negation-then-and-now
+  label: none
+  why: Did not, then; does, now.
+  a: { title: Tool Y History, body: "Tool Y did not support batch mode." }
+  b: { title: Tool Y, body: "Tool Y supports batch mode." }
+
+- id: none-negation-condition-clause
+  label: none
+  why: The negation holds for version 1 only.
+  a: { title: Tool Z Limitations, body: "In version 1, Tool Z does not support batch mode." }
+  b: { title: Tool Z, body: "Tool Z supports batch mode." }
+
+- id: none-same-span-other-unit
+  label: none
+  why: Two weeks and 14 days are the same time.
+  a: { title: Refunds, body: "Refunds are processed within 2 weeks." }
+  b: { title: Refunds FAQ, body: "Refunds are processed within 14 days." }
+
+- id: none-other-currency
+  label: none
+  why: A price in euros and one in dollars, for two markets.
+  a: { title: Pricing EU, tags: [pricing], body: "The Pro plan costs €49 per month." }
+  b: { title: Pricing US, tags: [pricing], body: "The Pro plan costs $55 per month." }
+
+- id: none-generic-title-frontmatter
+  label: none
+  why: Two projects' overview pages; the same title, different things.
+  a: { title: Overview, tags: [project], frontmatter: { type: summary, owner: alice }, body: "What project Alpha does." }
+  b: { title: Overview, tags: [project], frontmatter: { type: summary, owner: bob }, body: "What project Beta does." }

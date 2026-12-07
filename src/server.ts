@@ -31,31 +31,29 @@ import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from 
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname } from "node:path";
 import { createHash } from "node:crypto";
-import { Wiki, describeSourceDrift, isSystemPage, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type WikiPage } from "./wiki.js";
+import { Wiki, type ToolSet, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
 import { VERSION } from "./version.js";
 import { RequestQueue } from "./queue.js";
-import { registerPlugin, getPlugin, getPluginForFile, listPlugins, summarizeModel } from "./code-analysis.js";
-import { cobolPlugin } from "./cobol/plugin.js";
-import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf } from "./cobol/graph.js";
+import { PluginSet, summarizeModel, type CodeAnalysisPlugin, type CodeQuery } from "./code-analysis.js";
+import { loadWorkspacePlugins, noPluginFor, noPluginsEnabled, pluginNote, workspacePlugins } from "./plugins.js";
+import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf, mergeGraphs } from "./code-graph.js";
 import type { CodeProcedure, CodeRelation, NormalizedCodeModel } from "./code-analysis.js";
-import type { SerializedFieldLineage, SerializedInferredFieldLineageEntry } from "./cobol/field-lineage.js";
-import type { SerializedCallBoundLineageEntry } from "./cobol/call-boundary-lineage.js";
-import type { SerializedDb2LineageEntry } from "./cobol/db2-table-lineage.js";
-import { normalizeLoadedFieldLineage } from "./cobol/field-lineage.js";
-import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./cobol/graph.js";
+import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./code-graph.js";
+import { recordDispute, withdrawDispute } from "./disputes.js";
+import { disputeCandidates } from "./dispute-candidates.js";
+import { buildStatus, pagesWithoutSources } from "./status.js";
 import { embeddingStatus } from "./embeddings.js";
 
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
 
-// Register built-in plugins
-registerPlugin(cobolPlugin);
-
 export function createServer(wikiPath?: string, workspace?: string): Server {
   const wiki = new Wiki(wikiPath, workspace);
+  const note = pluginNote(wiki.config);
+  if (note) console.error(`[agent-wiki] ${note}`);
   const server = new Server(
     { name: "agent-wiki", version: VERSION },
     { capabilities: { tools: {} } }
@@ -63,8 +61,134 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
 
   // ── List Tools ──────────────────────────────────────────────
 
+  // The code tools are listed only when the workspace uses a language plugin (src/plugins.ts).
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [
+    tools: listedTools(wiki.config.tools, await loadWorkspacePlugins(wiki)),
+  }));
+
+  // ── Call Tool (with concurrency control) ────────────────────
+
+  const queue = new RequestQueue();
+
+  // Tools that mutate state — serialized through the write queue
+  const WRITE_TOOLS = new Set([
+    // Consolidated public tools
+    "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
+    "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
+    "knowledge_ingest", // batch/digest_write both mutate state
+    // Public tools retained from the original surface (write classification unchanged)
+    "wiki_write", "wiki_delete",
+    // Legacy aliases (not in public surface but remain functional for backward compatibility)
+    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira",
+    "wiki_init", "wiki_rebuild",
+    "wiki_lint", // writes .lint-cache.json + log.md
+    "code_parse", // writes parsed artifacts under raw/parsed/
+    "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
+    "knowledge_digest_write", // writes to wiki/
+  ]);
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args = {} } = request.params;
+    const params = args as Record<string, unknown>;
+
+    // batch: route dynamically — write queue only if any op mutates state
+    let isWrite: boolean;
+    if (name === "batch") {
+      const ops = params.operations;
+      // Malformed args → route through read queue; handleTool will return validation error
+      isWrite = Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
+    } else {
+      isWrite = WRITE_TOOLS.has(name);
+    }
+
+    const refused = notListed(wiki.config.tools, name, params);
+    if (refused) return { content: [{ type: "text" as const, text: `Error: ${refused}` }], isError: true };
+
+    const run = async () => {
+      try {
+        const result = await handleTool(wiki, name, params);
+        if (typeof result === "string") {
+          return { content: [{ type: "text" as const, text: result }] };
+        }
+        return { content: result };
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          content: [{ type: "text" as const, text: `Error: ${msg}` }],
+          isError: true,
+        };
+      }
+    };
+
+    return isWrite ? queue.write(run) : queue.read(run);
+  });
+
+  return server;
+}
+
+// ── Tool list ─────────────────────────────────────────────────
+
+/** The tools `tools: core` lists (plan B3): enough to put material in, ask a question
+ *  and see what is due. The handlers are the same; only what is listed changes. */
+export const CORE_TOOLS: readonly string[] = ["raw_ingest", "raw_read", "wiki_read", "wiki_write", "wiki_search", "wiki_admin"];
+/** The wiki_admin actions `tools: core` offers. */
+export const CORE_ADMIN_ACTIONS: readonly string[] = ["worklist", "status", "lint", "verify", "reconcile", "dispute"];
+
+const CORE_SETTING = "tools: core in .agent-wiki.yaml, or AGENT_WIKI_TOOLS=core";
+
+/** The tools a server lists under a tool set. Under `core`, wiki_admin shows only its core
+ *  actions and their parameters. */
+export function listedTools(set: ToolSet, plugins: PluginSet = new PluginSet()): ToolDefinition[] {
+  const all = toolDefinitions(plugins);
+  if (set !== "core") return all;
+  return all.filter((t) => CORE_TOOLS.includes(t.name)).map((t) => (t.name === "wiki_admin" ? coreAdmin(t) : t));
+}
+
+/** wiki_admin as `tools: core` lists it: the description lines and parameters of the core
+ *  actions only. A parameter belongs to the actions its description names in brackets. */
+function coreAdmin(tool: ToolDefinition): ToolDefinition {
+  const [intro, ...lines] = tool.description.split("\n");
+  const description = [intro, ...lines.filter((l) => CORE_ADMIN_ACTIONS.includes(/^- `([^`]+)`/.exec(l)?.[1] ?? ""))].join("\n");
+  const properties: ToolDefinition["inputSchema"]["properties"] = {};
+  for (const [key, prop] of Object.entries(tool.inputSchema.properties)) {
+    if (key === "action") {
+      properties[key] = { ...prop, enum: [...CORE_ADMIN_ACTIONS] };
+      continue;
+    }
+    const actions = [...(prop.description ?? "").matchAll(/\[([a-z, -]+)\]/g)].flatMap((m) => m[1]!.split(",").map((a) => a.trim()));
+    if (actions.some((a) => CORE_ADMIN_ACTIONS.includes(a))) properties[key] = prop;
+  }
+  return { ...tool, description, inputSchema: { ...tool.inputSchema, properties } };
+}
+
+/**
+ * Why a call is refused under the tool set, or null when it is allowed: under `core`, a
+ * tool or a wiki_admin action that is not listed. The message names the setting, so whoever
+ * reads it knows where the limit comes from.
+ */
+export function notListed(set: ToolSet, name: string, args: Record<string, unknown>): string | null {
+  if (set !== "core") return null;
+  if (!CORE_TOOLS.includes(name)) {
+    return `${name} is not available on this server: it lists the core tools only (${CORE_SETTING}). ` +
+      `Use ${CORE_TOOLS.join(", ")}, or set tools: all to list every tool.`;
+  }
+  if (name === "wiki_admin" && typeof args.action === "string" && !CORE_ADMIN_ACTIONS.includes(args.action)) {
+    return `wiki_admin action "${args.action}" is not available on this server: it lists the core actions only (${CORE_SETTING}). ` +
+      `Use ${CORE_ADMIN_ACTIONS.join(", ")}, or set tools: all for every action.`;
+  }
+  return null;
+}
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: { type: "object"; properties: Record<string, { description?: string; enum?: string[] } & Record<string, unknown>>; required?: string[] };
+}
+
+/** Every tool the server offers, as `tools: all` lists them. The code tools come with the
+ *  workspace's language plugins: without one, they are not listed. */
+export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefinition[] {
+  const tools: ToolDefinition[] = [
       // ═══════════════════════════════════════════════════════
       //  RAW LAYER — Immutable source documents
       // ═══════════════════════════════════════════════════════
@@ -275,7 +399,8 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
         name: "wiki_write",
         description:
           "Create or update a wiki page. Content should include YAML frontmatter (title, type, tags, sources) and Markdown body. Timestamps (created/updated) are auto-managed. Auto-routes root-level pages to matching topic subdirectories (via frontmatter `topic` field or tag matching). Auto-links: scans body for mentions of existing page titles and injects [[slug|text]] links automatically (skips code blocks, existing links, URLs). Wiki pages are MUTABLE — they represent compiled knowledge that improves over time. " +
-          "Set `return_content: true` to include the final written content in the response — eliminates the follow-up wiki_read call in write-then-reference workflows.",
+          "Set `return_content: true` to include the final written content in the response — eliminates the follow-up wiki_read call in write-then-reference workflows. " +
+          "When the page states a date, number, required version, negation or frontmatter value that a related page (shared tag or link) states differently, or a recorded dispute names it, the response lists them in `possible_conflicts` with both excerpts. The write is never refused for it.",
         inputSchema: {
           type: "object" as const,
           properties: {
@@ -469,13 +594,19 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "- `lint`: Run comprehensive health checks: contradictions, orphan pages, broken links, raw file integrity (SHA-256), synthesis page integrity. Set apply_fixes=true to auto-repair fixable issues.\n" +
           "- `evidence-report`: Aggregate evidence-first telemetry into a corpus-level Markdown report (source coverage, lineage diagnostics, 4-week write trend, Phase 2b readiness gates). Set write=true to also persist the report to wiki/evidence-report.md.\n" +
           "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
+          "- `dispute`: Record that two pages disagree when lint does not see it (\"keeps its index in Postgres\" against \"keeps its index in S3\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
+          "- `dispute-candidates`: Pairs of passages from related pages that are likely to be about the same thing, for you to judge: lint finds only the disagreements its patterns know. Each pair has both passages in full, its `id`, and the words they share; best first, `limit` pairs (default 10), optionally only those with `page`. Nothing is judged for you. If a pair disagrees, record it with `dispute`; if not, pass its id in `no_conflict` with `by`, and it is not proposed again until one of its passages changes.\n" +
+          "- `worklist`: What needs attention, most urgent first: pages to rewrite because a cited source changed, pairs of pages to reconcile, reviews that lapsed, raw files no page cites. Each item says why and what to do. Filter with `kind`, cap with `limit`.\n" +
+          "- `status`: The state of the workspace in one answer: pages and how many cite sources, raw files and how many are cited, what is due by kind, when lint last ran, the version. Start here in an unfamiliar workspace.\n" +
+          "- `verify`: Record that `by` (an OKF actor such as human:ana) checked `page` against its sources.\n" +
+          "- `export`: Write the wiki as an OKF v0.3 bundle to `out`.\n" +
           "- `import`: Import an Open Knowledge Format (OKF) v0.3 bundle from `path` (a directory or a .zip) into wiki/. The bundle is checked first and refused, with the rule it breaks, when it is not conformant; nothing is converted. Refuses to replace existing files unless `overwrite` is true. Set `dry_run` to check and list what would be copied without writing.",
         inputSchema: {
           type: "object" as const,
           properties: {
             action: {
               type: "string",
-              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "import", "export", "verify", "worklist"],
+              enum: ["init", "config", "format-check", "rebuild", "lint", "evidence-report", "reconcile", "dispute", "dispute-candidates", "import", "export", "verify", "worklist", "status"],
               description: "Administration action to perform",
             },
             path: {
@@ -526,23 +657,39 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             },
             limit: {
               type: "number",
-              description: "[worklist] Max items to return. Default: 50.",
+              description: "[worklist] Max items to return. Default: 50. [dispute-candidates] Max pairs to return. Default: 10, at most 50.",
             },
             page: {
               type: "string",
-              description: "[verify] The page that was reviewed, relative to wiki/",
+              description: "[verify] The page that was reviewed, relative to wiki/. [dispute-candidates] Only pairs with this page.",
             },
             by: {
               type: "string",
-              description: "[verify] Who confirmed the page against its sources, as an OKF actor: human:<id> for a person, process:<id> for an automated check, <producer>/<version> for an agent. Only human: gives the human-reviewed tier.",
+              description: "[verify, dispute, dispute-candidates] Who confirmed the page against its sources, who records the dispute, or who judged the pairs in no_conflict, as an OKF actor: human:<id> for a person, process:<id> for an automated check, <producer>/<version> for an agent. Only human: gives the human-reviewed tier.",
             },
             page_a: {
               type: "string",
-              description: "[reconcile] First page of the contradicting pair, relative to wiki/",
+              description: "[reconcile, dispute] First page of the contradicting pair, relative to wiki/",
             },
             page_b: {
               type: "string",
-              description: "[reconcile] Second page of the contradicting pair, relative to wiki/",
+              description: "[reconcile, dispute] Second page of the contradicting pair, relative to wiki/",
+            },
+            excerpt_a: {
+              type: "string",
+              description: "[dispute] The passage of page_a that the other page contradicts, copied word for word",
+            },
+            excerpt_b: {
+              type: "string",
+              description: "[dispute] The passage of page_b that contradicts it, copied word for word",
+            },
+            claim: {
+              type: "string",
+              description: "[dispute] A short label for what is disputed, e.g. \"owner\". Default: \"recorded dispute\". One dispute per pair and claim; recording the same again replaces it.",
+            },
+            withdraw: {
+              type: "boolean",
+              description: "[dispute] Withdraw the dispute between page_a and page_b about claim, when it was recorded by mistake. The dispute page stays, marked withdrawn.",
             },
             winner: {
               type: "string",
@@ -550,7 +697,16 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
             },
             note: {
               type: "string",
-              description: "[reconcile] Why that page wins; recorded in the reconciliation page. Recommended whenever winner is set.",
+              description: "[reconcile, dispute, dispute-candidates] Why that page wins, recorded in the reconciliation page; why the pages disagree, recorded in the dispute page; or why the pairs in no_conflict do not.",
+            },
+            no_conflict: {
+              type: "array",
+              items: { type: "string" },
+              description: "[dispute-candidates] Ids of pairs you judged not to disagree, as a previous call returned them; needs by. They are not proposed again until one of their passages changes.",
+            },
+            max_chars: {
+              type: "number",
+              description: "[dispute-candidates] Longest passage returned, in characters; a longer one is cut at a sentence and marked truncated. Default: 1000.",
             },
           },
           required: ["action"],
@@ -570,7 +726,7 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
           "Execute multiple tool calls in a single request. Reduces tool-call count for LLM subscriptions " +
           "that bill per-request (e.g. GitHub Copilot). Supports ANY combination of tools — " +
           "e.g. read 5 wiki pages, write 3 pages, add 2 raw files, search, all in one call. " +
-          "Wiki index rebuild is automatically deduplicated (runs once at the end, not per-write). " +
+          "Writes rebuild the wiki index once at the end, not per write; rebuild ops are merged and run before the next op that reads, so a search after one sees it. " +
           "Each operation is independent — one failure does not abort the batch. Nested batch calls are not allowed.",
         inputSchema: {
           type: "object" as const,
@@ -699,174 +855,128 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
       },
       // knowledge_ingest_batch, knowledge_digest_write folded into knowledge_ingest
 
-      // ═══════════════════════════════════════════════════════
-      //  CODE ANALYSIS — Parse source files into structured knowledge
-      // ═══════════════════════════════════════════════════════
-      {
-        name: "code_parse",
-        description:
-          "Parse a source file from raw/ into structured code knowledge (AST, normalized model, summary). Currently supports COBOL (.cbl, .cob, .cpy). Persists artifacts under raw/parsed/cobol/. Optionally traces all references to a variable.",
-        inputSchema: {
-          type: "object" as const,
-          properties: {
-            path: {
-              type: "string",
-              description: "Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
-            },
-            trace_variable: {
-              type: "string",
-              description: "Optional: variable name to trace (e.g. 'WS-TOTAL-SALARY')",
-            },
-          },
-          required: ["path"],
-        },
-      },
-      {
-        name: "code_query",
-        description:
-          "Query parsed code knowledge. Select `query_type` to control behavior:\n" +
-          "- `trace_variable`: Trace all references to a variable in a parsed source file — shows where it is read, written, or passed, grouped by section/paragraph.\n" +
-          "- `impact`: Query the compiled knowledge graph for downstream impact — returns affected programs, copybooks, or datasets grouped by dependency depth, with evidence and uncertainty markers.\n" +
-          "- `procedure_flow`: Query parsed procedure/section PERFORM flow for one source file — returns section-level and paragraph-level flow, optionally focused on one procedure.\n" +
-          "- `field_lineage`: Query compiled field-lineage artifacts — returns deterministic and inferred matches for one field, optionally narrowed to a copybook or qualified name.\n" +
-          "- `dataflow_edges`: Query field-level dataflow edges — MOVE/COMPUTE/ADD assignment, EXEC SQL host-variable, and CALL USING parameter edges. Filter by `from`/`to`, or set `field`+`transitive: true` to follow chains across the full graph.",
-        inputSchema: {
-          type: "object" as const,
-          properties: {
-            query_type: {
-              type: "string",
-              enum: ["trace_variable", "impact", "procedure_flow", "field_lineage", "dataflow_edges"],
-              description: "Query type: trace_variable, impact, procedure_flow, field_lineage, or dataflow_edges",
-            },
-            path: {
-              type: "string",
-              description: "[trace_variable/procedure_flow/dataflow_edges] Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
-            },
-            variable: {
-              type: "string",
-              description: "[trace_variable] Variable name to trace (e.g. 'WS-TOTAL-SALARY')",
-            },
-            node_id: {
-              type: "string",
-              description: "[impact] Canonical node ID or logical name (e.g. 'copybook:DATE-UTILS' or 'DATE-UTILS')",
-            },
-            kind: {
-              type: "string",
-              description: "[impact] Optional node kind: program, copybook, dataset, job, or step",
-            },
-            max_depth: {
-              type: "number",
-              description: "[impact/dataflow_edges] Maximum traversal depth (default: 10)",
-            },
-            language: {
-              type: "string",
-              description: "[impact/field_lineage] Compiled language artifact set to read (default: 'cobol')",
-            },
-            procedure: {
-              type: "string",
-              description: "[procedure_flow] Optional procedure/section/paragraph name to focus traversal from (e.g. 'A100-INIT')",
-            },
-            procedure_kind: {
-              type: "string",
-              description: "[procedure_flow] Optional procedure kind filter: section or paragraph",
-            },
-            field_name: {
-              type: "string",
-              description: "[field_lineage] Field name to query (e.g. 'CUSTOMER-ID')",
-            },
-            qualified_name: {
-              type: "string",
-              description: "[field_lineage] Optional qualified field path (e.g. 'CUSTOMER-REC.CUSTOMER-ID')",
-            },
-            copybook: {
-              type: "string",
-              description: "[field_lineage] Optional copybook canonical id or logical name (e.g. 'copybook:CUSTOMER-A' or 'CUSTOMER-A')",
-            },
-            from: {
-              type: "string",
-              description: "[dataflow_edges] Filter: only edges whose source field matches (e.g. 'EMP-SALARY')",
-            },
-            to: {
-              type: "string",
-              description: "[dataflow_edges] Filter: only edges whose target field matches (e.g. 'WS-TOTAL-SALARY')",
-            },
-            field: {
-              type: "string",
-              description: "[dataflow_edges] Starting field for transitive traversal (requires transitive: true)",
-            },
-            transitive: {
-              type: "boolean",
-              description: "[dataflow_edges] Follow edges transitively from `field` (default: false)",
-            },
-            direction: {
-              type: "string",
-              enum: ["downstream", "upstream", "both"],
-              description: "[dataflow_edges] Traversal direction when transitive: true — downstream (default), upstream, or both",
-            },
-          },
-          required: ["query_type"],
-        },
-      },
-      // code_trace_variable, code_impact folded into code_query
-    ],
-  }));
-
-  // ── Call Tool (with concurrency control) ────────────────────
-
-  const queue = new RequestQueue();
-
-  // Tools that mutate state — serialized through the write queue
-  const WRITE_TOOLS = new Set([
-    // Consolidated public tools
-    "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
-    "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
-    "knowledge_ingest", // batch/digest_write both mutate state
-    // Public tools retained from the original surface (write classification unchanged)
-    "wiki_write", "wiki_delete",
-    // Legacy aliases (not in public surface but remain functional for backward compatibility)
-    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira",
-    "wiki_init", "wiki_rebuild",
-    "wiki_lint", // writes .lint-cache.json + log.md
-    "code_parse", // writes parsed artifacts under raw/parsed/
-    "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
-    "knowledge_digest_write", // writes to wiki/
-  ]);
-
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args = {} } = request.params;
-    const params = args as Record<string, unknown>;
-
-    // batch: route dynamically — write queue only if any op mutates state
-    let isWrite: boolean;
-    if (name === "batch") {
-      const ops = params.operations;
-      // Malformed args → route through read queue; handleTool will return validation error
-      isWrite = Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
-    } else {
-      isWrite = WRITE_TOOLS.has(name);
-    }
-
-    const run = async () => {
-      try {
-        const result = await handleTool(wiki, name, params);
-        if (typeof result === "string") {
-          return { content: [{ type: "text" as const, text: result }] };
-        }
-        return { content: result };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        return {
-          content: [{ type: "text" as const, text: `Error: ${msg}` }],
-          isError: true,
-        };
-      }
-    };
-
-    return isWrite ? queue.write(run) : queue.read(run);
-  });
-
-  return server;
+  ];
+  return [...tools, ...codeToolDefinitions(plugins)];
 }
+
+/**
+ * code_parse and code_query for the workspace's language plugins: the languages they
+ * read, and the query types and parameters a plugin adds (COBOL: field_lineage). A
+ * workspace with no plugin gets neither.
+ */
+function codeToolDefinitions(plugins: PluginSet): ToolDefinition[] {
+  const list = plugins.list();
+  if (list.length === 0) return [];
+  const languages = list.map((p) => `${p.languages.join("/")} (${p.extensions.join(", ")})`).join(" and ");
+  const pluginQueries: Array<[string, CodeQuery]> = [];
+  for (const plugin of list) {
+    for (const [type, query] of Object.entries(plugin.queries ?? {})) {
+      if (!CORE_QUERY_TYPES.includes(type) && !pluginQueries.some(([t]) => t === type)) pluginQueries.push([type, query]);
+    }
+  }
+  const queryTypes = [...CORE_QUERY_TYPES, ...pluginQueries.map(([type]) => type)];
+  const pluginParameters: Record<string, { type: string; description: string; enum?: string[] }> = {};
+  for (const [, query] of pluginQueries) Object.assign(pluginParameters, query.parameters ?? {});
+  return [
+    {
+      name: "code_parse",
+      description:
+        `Parse a source file from raw/ into structured code knowledge (AST, normalized model, summary). This workspace's language plugins read ${languages}. Persists artifacts under raw/parsed/<language>/ and writes wiki pages for what it parses. Optionally traces all references to a variable.`,
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          path: {
+            type: "string",
+            description: "Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
+          },
+          trace_variable: {
+            type: "string",
+            description: "Optional: variable name to trace (e.g. 'WS-TOTAL-SALARY')",
+          },
+        },
+        required: ["path"],
+      },
+    },
+    {
+      name: "code_query",
+      description:
+        "Query parsed code knowledge. Select `query_type` to control behavior:\n" +
+        "- `trace_variable`: Trace all references to a variable in a parsed source file — shows where it is read, written, or passed, grouped by section/paragraph.\n" +
+        "- `impact`: Query the compiled knowledge graph for downstream impact — returns affected programs, copybooks, or datasets grouped by dependency depth, with evidence and uncertainty markers.\n" +
+        "- `procedure_flow`: Query parsed procedure/section PERFORM flow for one source file — returns section-level and paragraph-level flow, optionally focused on one procedure.\n" +
+        "- `dataflow_edges`: Query field-level dataflow edges — MOVE/COMPUTE/ADD assignment, EXEC SQL host-variable, and CALL USING parameter edges. Filter by `from`/`to`, or set `field`+`transitive: true` to follow chains across the full graph." +
+        pluginQueries.map(([type, query]) => `\n- \`${type}\`: ${query.description}`).join(""),
+      inputSchema: {
+        type: "object" as const,
+        properties: {
+          query_type: {
+            type: "string",
+            enum: queryTypes,
+            description: `Query type: ${queryTypes.join(", ")}`,
+          },
+          path: {
+            type: "string",
+            description: "[trace_variable/procedure_flow/dataflow_edges] Path to source file in raw/ (e.g. 'PAYROLL.cbl')",
+          },
+          variable: {
+            type: "string",
+            description: "[trace_variable] Variable name to trace (e.g. 'WS-TOTAL-SALARY')",
+          },
+          node_id: {
+            type: "string",
+            description: "[impact] Canonical node ID or logical name (e.g. 'copybook:DATE-UTILS' or 'DATE-UTILS')",
+          },
+          kind: {
+            type: "string",
+            description: "[impact] Optional node kind: program, copybook, dataset, job, or step",
+          },
+          max_depth: {
+            type: "number",
+            description: "[impact/dataflow_edges] Maximum traversal depth (default: 10)",
+          },
+          language: {
+            type: "string",
+            description: `[${["impact", ...pluginQueries.map(([type]) => type)].join("/")}] Language plugin whose compiled artifacts to read: ${list.map((p) => `'${p.id}'`).join(" or ")}. Impact without it reads every parsed language's graph together, so a program's impact reaches the steps and jobs that run it; a plugin's own query type is answered by the plugin that has it`,
+          },
+          procedure: {
+            type: "string",
+            description: "[procedure_flow] Optional procedure/section/paragraph name to focus traversal from (e.g. 'A100-INIT')",
+          },
+          procedure_kind: {
+            type: "string",
+            description: "[procedure_flow] Optional procedure kind filter: section or paragraph",
+          },
+          from: {
+            type: "string",
+            description: "[dataflow_edges] Filter: only edges whose source field matches (e.g. 'EMP-SALARY')",
+          },
+          to: {
+            type: "string",
+            description: "[dataflow_edges] Filter: only edges whose target field matches (e.g. 'WS-TOTAL-SALARY')",
+          },
+          field: {
+            type: "string",
+            description: "[dataflow_edges] Starting field for transitive traversal (requires transitive: true)",
+          },
+          transitive: {
+            type: "boolean",
+            description: "[dataflow_edges] Follow edges transitively from `field` (default: false)",
+          },
+          direction: {
+            type: "string",
+            enum: ["downstream", "upstream", "both"],
+            description: "[dataflow_edges] Traversal direction when transitive: true — downstream (default), upstream, or both",
+          },
+          ...pluginParameters,
+        },
+        required: ["query_type"],
+      },
+    },
+  ];
+}
+
+/** The code_query types the core answers for every plugin; a plugin adds its own (CodeAnalysisPlugin.queries). */
+const CORE_QUERY_TYPES: readonly string[] = ["trace_variable", "impact", "procedure_flow", "dataflow_edges"];
 
 export type ContentBlock =
   | { type: "text"; text: string }
@@ -936,45 +1046,23 @@ function normalizeProcedureKind(raw?: string): "section" | "paragraph" | undefin
   throw new Error(`Unsupported procedure_kind: ${raw}. Expected one of: section, paragraph.`);
 }
 
-function parsedArtifactStem(filePath: string): string {
-  return filePath.replace(/\.[^.]+$/, "");
+/** The name a source file's parsed artifacts are saved under: the plugin's, else the path
+ *  without its extension. */
+function parsedArtifactStem(plugin: CodeAnalysisPlugin, filePath: string): string {
+  return plugin.artifactStem ? plugin.artifactStem(filePath) : filePath.replace(/\.[^.]+$/, "");
 }
 
 async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<NormalizedCodeModel> {
-  const plugin = getPluginForFile(filePath);
-  if (!plugin) {
-    const supported = listPlugins().flatMap((p) => p.extensions).join(", ");
-    throw new Error(`Unsupported file type: ${filePath}. Supported extensions: ${supported}`);
-  }
-  const rawResult = await wiki.rawRead(`parsed/${plugin.id}/${parsedArtifactStem(filePath)}.normalized.json`);
+  const plugin = workspacePlugins(wiki).forFile(filePath);
+  if (!plugin) throw new Error(noPluginFor(wiki.config, workspacePlugins(wiki), filePath));
+  const rawResult = await wiki.rawRead(`parsed/${plugin.id}/${parsedArtifactStem(plugin, filePath)}.normalized.json`);
   if (!rawResult || rawResult.content === null) {
-    throw new Error(`Parsed normalized model not found for "${filePath}". Run code_parse on that source file first.`);
+    throw new Error(`${filePath} has not been parsed yet. Run code_parse on it first.`);
   }
   try {
     return JSON.parse(rawResult.content) as NormalizedCodeModel;
   } catch (err) {
-    throw new Error(`Failed to parse normalized model for "${filePath}": ${err instanceof Error ? err.message : String(err)}`);
-  }
-}
-
-async function loadFieldLineageArtifact(wiki: Wiki, language: string): Promise<SerializedFieldLineage> {
-  const plugin = getPlugin(language);
-  if (!plugin) {
-    const available = listPlugins().map((p) => p.id).join(", ");
-    throw new Error(`Unknown code-analysis plugin: ${language}. Available plugins: ${available}`);
-  }
-  const rawResult = await wiki.rawRead(`parsed/${plugin.id}/field-lineage.json`);
-  if (!rawResult || rawResult.content === null) {
-    throw new Error(
-      `Compiled field lineage not found for "${plugin.id}". Run code_parse on both ${plugin.id.toUpperCase()} program files (.cbl/.cob) AND copybook files (.cpy) — field lineage requires data from both to build the cross-file index.`
-    );
-  }
-  try {
-    // Normalize pre-#30 artifacts that lack summary.diagnosticsByKind /
-    // diagnostics so the rest of the codebase can trust the typed shape.
-    return normalizeLoadedFieldLineage(JSON.parse(rawResult.content) as SerializedFieldLineage);
-  } catch (err) {
-    throw new Error(`Failed to parse compiled field lineage for "${plugin.id}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The parsed form of ${filePath} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on it again to rebuild it.`);
   }
 }
 
@@ -1012,7 +1100,9 @@ function resolveProcedure(
       `Procedure "${requested}" is ambiguous. Use procedure_kind to narrow it. Matches: ${matches.map((p) => `${p.kind}:${p.name}`).join(", ")}`
     );
   }
-  throw new Error(`Procedure not found in parsed model: ${requested}`);
+  const names = procedures.filter((p) => !kind || p.kind === kind).map((p) => p.name);
+  const shown = names.slice(0, 20).join(", ") + (names.length > 20 ? `, and ${names.length - 20} more` : "");
+  throw new Error(`No ${kind ?? "section or paragraph"} named "${requested}" in this program. ${names.length ? `It has: ${shown}.` : "It has none."}`);
 }
 
 function buildProcedureFlowResponse(
@@ -1199,395 +1289,103 @@ function buildProcedureFlowResponse(
   return response;
 }
 
-function normalizeLineageCopybookQuery(raw?: string): string | undefined {
-  if (!raw) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) throw new Error("copybook must not be empty");
-  return (trimmed.includes(":") ? trimmed : canonicalNodeId("Copybook", trimmed)).toUpperCase();
-}
-
-function copybookMatches(copybook: { id: string }, requestedCopybook?: string): boolean {
-  if (!requestedCopybook) return true;
-  const canonical = copybook.id.toUpperCase();
-  if (canonical === requestedCopybook) return true;
-  return displayLabel(copybook.id).toUpperCase() === displayLabel(requestedCopybook).toUpperCase();
-}
-
-function qualifiedNameMatches(candidate: string | undefined, requested?: string): boolean {
-  if (!requested) return true;
-  if (!candidate) return false;
-  return candidate.trim().toUpperCase() === requested.trim().toUpperCase();
-}
-
-function leafFieldName(qualified: string | undefined): string {
-  if (!qualified) return "";
-  const parts = qualified.split(".");
-  return parts[parts.length - 1] ?? "";
-}
-
-function inferredEntryMatches(
-  entry: SerializedInferredFieldLineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-  requestedCopybook?: string,
-): boolean {
-  // Each side of the pair must satisfy ALL filters together. A pre-#44
-  // Codex review caught that the prior implementation checked field_name
-  // and qualified_name independently — that lets a `field_name=CUST-ID +
-  // qualified_name=CUSTOMER-REC.ADDRESS.CUSTOMER-ID` query match a
-  // semantic rename pair `CUSTOMER-ID ↔ CUST-ID` because field_name
-  // hits the right side's leaf while qualified_name hits the left side's
-  // qualified path. Neither endpoint actually satisfies both filters.
-  // Closing that gap means walking sides explicitly.
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const matchesSide = (side: { qualifiedName: string; copybook: { id: string } }): boolean => {
-    if (fnUpper && leafFieldName(side.qualifiedName).toUpperCase() !== fnUpper) return false;
-    if (!copybookMatches(side.copybook, requestedCopybook)) return false;
-    if (!qualifiedNameMatches(side.qualifiedName, requestedQualifiedName)) return false;
-    return true;
-  };
-  return matchesSide(entry.left) || matchesSide(entry.right);
-}
-
-/**
- * Match a CALL boundary entry against the query. The copybook filter
- * doesn't apply — CALL boundary pairs are caller/callee program data
- * items, not copybook-anchored.
- *
- * Walks caller and callee as complete endpoints: each must satisfy ALL
- * filters together (Codex review #3 on #45). The pre-fix split-check
- * let `field_name=WS-REC + qualified_name=LK-REC` match a `WS-REC ↔
- * LK-REC` pair because field_name hit the caller and qualified_name
- * hit the callee, even though neither endpoint individually satisfied
- * both — the same cross-side bug already fixed for inferred and DB2.
- */
-function callBoundEntryMatches(
-  entry: SerializedCallBoundLineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-): boolean {
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const matchesEndpoint = (endpoint: { fieldName: string; qualifiedName: string }): boolean => {
-    if (fnUpper !== undefined && endpoint.fieldName.toUpperCase() !== fnUpper) return false;
-    if (!qualifiedNameMatches(endpoint.qualifiedName, requestedQualifiedName)) return false;
-    return true;
-  };
-  return matchesEndpoint(entry.caller) || matchesEndpoint(entry.callee);
-}
-
-/**
- * Match a DB2 entry against the query. DB2 host vars don't carry full
- * qualified paths, so qualified_name matching falls back to comparing
- * the leaf segment against the resolved `dataItem.name` on any of the
- * writer / reader host vars. The response surfaces this fallback as a
- * `notes` entry so the consumer knows precision is reduced here.
- * Copybook filter doesn't apply directly (DB2 host vars are program-
- * declared) — left out by design.
- */
-function db2EntryMatches(
-  entry: SerializedDb2LineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-): boolean {
-  if (!requestedFieldName && !requestedQualifiedName) return true;
-  // Same-host-var constraint (Codex review #3 on #45): both filters must
-  // satisfy on the *same* host var, not on different ones across writer
-  // and reader. The pre-fix split-check let `field_name=WR-ID +
-  // qualified_name=ANY.RD-NAME` match a CUSTOMERS entry where WR-ID
-  // and RD-NAME lived on separate host vars — a false positive
-  // mirroring the earlier semantic-side bug.
-  const allHostVars = [...entry.writer.hostVars, ...entry.reader.hostVars];
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const qnLeaf = requestedQualifiedName
-    ? leafFieldName(requestedQualifiedName).toUpperCase()
-    : undefined;
-  return allHostVars.some((hv) => {
-    const hvName = hv.name.toUpperCase();
-    const dataItemName = hv.dataItem?.name.toUpperCase();
-    if (fnUpper !== undefined && hvName !== fnUpper && dataItemName !== fnUpper) return false;
-    // qualified_name leaf must match symmetrically with field_name — both
-    // hv.name (the SQL-visible name) and dataItem.name (the resolved
-    // copybook field) qualify. REPLACING-aliased host vars carry the SQL
-    // name in `hv.name` and the original in `dataItem.name`; a query
-    // for `qualified_name=ANY.CLIENT-ID` (the alias) was rejected when
-    // only dataItem.name was checked (Codex review #4 on #45).
-    if (qnLeaf !== undefined && hvName !== qnLeaf && dataItemName !== qnLeaf) return false;
-    return true;
-  });
-}
-
-/**
- * Compute the set of host-var **names** in a DB2 entry that satisfied the
- * query — by direct name match, by resolved `dataItem.name` (so REPLACING
- * aliases like `:CLIENT-ID` carrying `dataItem.name = CUSTOMER-ID` still
- * count), or by `qualified_name` leaf fallback against `dataItem.name`.
- *
- * Returned set is keyed on the host-var's serialized `name` so the column-
- * pair filter (whose payload only carries `writerHostVar` / `readerHostVar`
- * names) can decide membership by set lookup. Codex caught that the prior
- * pair filter only compared against raw host-var names and silently
- * dropped pairs the parent entry matched via `dataItem.name`.
- */
-function matchingDb2HostVarNames(
-  entry: SerializedDb2LineageEntry,
-  requestedFieldName?: string,
-  requestedQualifiedName?: string,
-): Set<string> {
-  const allHostVars = [...entry.writer.hostVars, ...entry.reader.hostVars];
-  if (!requestedFieldName && !requestedQualifiedName) {
-    return new Set(allHostVars.map((hv) => hv.name));
-  }
-  // Same-host-var constraint mirrors db2EntryMatches: each filter must
-  // satisfy on the same host var, otherwise the column-pair filter
-  // surface drifts wider than the entry surface and lets pairs through
-  // for host vars no one actually queried.
-  const fnUpper = requestedFieldName?.toUpperCase();
-  const qnLeaf = requestedQualifiedName
-    ? leafFieldName(requestedQualifiedName).toUpperCase()
-    : undefined;
-  const matched = new Set<string>();
-  for (const hv of allHostVars) {
-    const hvName = hv.name.toUpperCase();
-    const dataItemName = hv.dataItem?.name.toUpperCase();
-    if (fnUpper !== undefined && hvName !== fnUpper && dataItemName !== fnUpper) continue;
-    // Match qualified_name leaf against both hv.name and dataItem.name,
-    // symmetric with the field_name check above. See db2EntryMatches.
-    if (qnLeaf !== undefined && hvName !== qnLeaf && dataItemName !== qnLeaf) continue;
-    matched.add(hv.name);
-  }
-  return matched;
-}
-
-function buildFieldLineageResponse(
-  lineage: SerializedFieldLineage,
-  query: {
-    language: string;
-    fieldName?: string;
-    qualifiedName?: string;
-    copybook?: string;
-  },
-): Record<string, unknown> {
-  const fieldName = query.fieldName?.trim();
-  const qualifiedName = query.qualifiedName?.trim();
-  const copybook = normalizeLineageCopybookQuery(query.copybook);
-  if (!fieldName && !qualifiedName) {
-    throw new Error("field_lineage requires field_name or qualified_name");
-  }
-
-  // ── Copybook families ──────────────────────────────────────────────
-  const deterministic = lineage.deterministic.filter((entry) => {
-    if (fieldName && entry.fieldName.toUpperCase() !== fieldName.toUpperCase()) return false;
-    if (qualifiedName && !entry.qualifiedNames.some((name) => qualifiedNameMatches(name, qualifiedName))) return false;
-    if (copybook && !entry.copybooks.some((item) => copybookMatches(item, copybook))) return false;
-    return true;
-  });
-  const inferredHighConfidence = lineage.inferredHighConfidence.filter((entry) =>
-    inferredEntryMatches(entry, fieldName, qualifiedName, copybook)
-  );
-  const inferredAmbiguous = lineage.inferredAmbiguous.filter((entry) =>
-    inferredEntryMatches(entry, fieldName, qualifiedName, copybook)
-  );
-  // #35 semantic tier — shape-keyed; either side's leaf can match. The
-  // same `inferredEntryMatches` widening (#44 added leaf checks) handles
-  // it, so the filter call shape matches high/ambiguous.
-  const inferredSemantic = (lineage.inferredSemantic ?? []).filter((entry) =>
-    inferredEntryMatches(entry, fieldName, qualifiedName, copybook)
-  );
-
-  // ── CALL boundary (#44) ────────────────────────────────────────────
-  // Copybook filter intentionally not applied — CALL boundary entries
-  // pair caller and callee data items by position, not by copybook
-  // identity. A `copybook=...` query implicitly looks for copybook-
-  // family lineage and shouldn't produce false CALL-boundary results.
-  const callBoundAll = lineage.callBoundLineage?.entries ?? [];
-  const callBound = copybook
-    ? []
-    : callBoundAll.filter((entry) => callBoundEntryMatches(entry, fieldName, qualifiedName));
-
-  // ── DB2 (#44) ──────────────────────────────────────────────────────
-  // Same reasoning for copybook filter: DB2 host vars are program-
-  // declared, not copybook-anchored.
-  const db2All = lineage.db2Lineage?.entries ?? [];
-  const db2 = copybook
-    ? []
-    : db2All.filter((entry) => db2EntryMatches(entry, fieldName, qualifiedName));
-  // Column-pair matches are a flat list across all matching DB2 entries.
-  // Each pair carries enough context (table + programs) to be standalone.
-  // Pair-filter set covers both raw host-var names AND dataItem aliases
-  // (e.g., a `:CLIENT-ID` host var whose `dataItem.name` is `CUSTOMER-ID`
-  // qualifies via the alias), so the pair surface stays consistent with
-  // the entry-level match.
-  const db2ColumnPairs = db2.flatMap((entry) => {
-    const matchingNames = matchingDb2HostVarNames(entry, fieldName, qualifiedName);
-    // `?? []` guards pre-Phase-B artifacts on disk (Codex review #4 on
-    // #45): older `field-lineage.json` files have DB2 entries without a
-    // `columnPairs` field. The renderer already defaults it; the query
-    // path must too, otherwise `.filter(...)` throws a TypeError.
-    return (entry.columnPairs ?? [])
-      .filter((pair) =>
-        matchingNames.has(pair.writerHostVar) || matchingNames.has(pair.readerHostVar))
-      .map((pair) => ({
-        table: entry.table,
-        writerProgramId: entry.writer.programId,
-        readerProgramId: entry.reader.programId,
-        ...pair,
-      }));
-  });
-
-  // ── Cross-family evidence envelope (#44) ───────────────────────────
-  // Strongest evidence across ALL families wins. Pre-#44 this only
-  // considered the copybook tiers and silently abstained when only
-  // CALL boundary or DB2 matches existed.
-  const callBoundDeterministic = callBound.filter((e) => e.confidence === "deterministic").length;
-  const callBoundHigh = callBound.filter((e) => e.confidence === "high").length;
-  const evidence = buildLineageEnvelope({
-    deterministicCopybook: deterministic.length,
-    callBoundDeterministic,
-    db2: db2.length,
-    inferredHigh: inferredHighConfidence.length,
-    callBoundHigh,
-    semantic: inferredSemantic.length,
-    ambiguous: inferredAmbiguous.length,
-  });
-
-  // ── Family availability — distinguishes "no artifact for family"
-  // from "family exists but query didn't match it" so empty-result
-  // consumers can give actionable feedback to the user.
-  const familyAvailability = {
-    copybook: lineage.deterministic.length > 0
-      || lineage.inferredHighConfidence.length > 0
-      || lineage.inferredAmbiguous.length > 0
-      || (lineage.inferredSemantic ?? []).length > 0,
-    callBound: !!lineage.callBoundLineage && callBoundAll.length > 0,
-    db2: !!lineage.db2Lineage && db2All.length > 0,
-  };
-
-  // Notes surface limitations the consumer should know about — currently
-  // just the DB2 qualified_name fallback. Empty array (not omitted) so
-  // clients can rely on the field being present.
-  const notes: string[] = [];
-  if (qualifiedName && db2All.length > 0) {
-    notes.push(
-      "DB2 host vars do not carry a full qualified path — qualified_name matching falls back to comparing the leaf segment against host-var dataItem.name. DB2 matches may include refs where the parent qualified path differs but the leaf agrees.",
-    );
-  }
-
-  return {
-    query: {
-      type: "field_lineage",
-      language: query.language,
-      field_name: fieldName ?? null,
-      qualified_name: qualifiedName ?? null,
-      copybook: copybook ?? null,
-    },
-    summary: {
-      deterministicMatches: deterministic.length,
-      inferredHighConfidenceMatches: inferredHighConfidence.length,
-      inferredAmbiguousMatches: inferredAmbiguous.length,
-      inferredSemanticMatches: inferredSemantic.length,
-      callBoundMatches: callBound.length,
-      db2Matches: db2.length,
-      db2ColumnPairMatches: db2ColumnPairs.length,
-      familyAvailability,
-    },
-    evidence,
-    deterministic,
-    inferredHighConfidence,
-    inferredAmbiguous,
-    inferredSemantic,
-    callBound: { entries: callBound },
-    db2: { entries: db2, columnPairs: db2ColumnPairs },
-    notes,
-  };
-}
-
-/**
- * Compute the top-level evidence envelope from per-family match counts
- * (#44). Strong wins when any deterministic-tier family hits; weak wins
- * when only inferred families hit; absent + abstain when only ambiguous
- * or no matches exist. The rationale text enumerates which families
- * contributed so an LLM consumer can read off the source without
- * walking the per-family arrays.
- */
-function buildLineageEnvelope(counts: {
-  deterministicCopybook: number;
-  callBoundDeterministic: number;
-  db2: number;
-  inferredHigh: number;
-  callBoundHigh: number;
-  semantic: number;
-  ambiguous: number;
-}): EvidenceEnvelope {
-  const det = counts.deterministicCopybook + counts.callBoundDeterministic + counts.db2;
-  const weak = counts.inferredHigh + counts.callBoundHigh + counts.semantic;
-  if (det > 0) {
-    const parts: string[] = [];
-    if (counts.deterministicCopybook > 0) parts.push(`${counts.deterministicCopybook} deterministic copybook`);
-    if (counts.callBoundDeterministic > 0) parts.push(`${counts.callBoundDeterministic} CALL boundary`);
-    if (counts.db2 > 0) parts.push(`${counts.db2} DB2 table`);
-    return {
-      confidence: "strong",
-      basis: "deterministic",
-      abstain: false,
-      rationale: `${det} deterministic match(es): ${parts.join(", ")}.`,
-      provenance: [],
-    };
-  }
-  if (weak > 0) {
-    const parts: string[] = [];
-    if (counts.inferredHigh > 0) parts.push(`${counts.inferredHigh} inferred high-confidence`);
-    if (counts.callBoundHigh > 0) parts.push(`${counts.callBoundHigh} CALL boundary high`);
-    if (counts.semantic > 0) parts.push(`${counts.semantic} semantic-inferred`);
-    return {
-      confidence: "weak",
-      basis: "inferred",
-      abstain: false,
-      rationale: `${weak} inferred match(es): ${parts.join(", ")}; no deterministic matches.`,
-      provenance: [],
-    };
-  }
-  if (counts.ambiguous > 0) {
-    return {
-      confidence: "absent",
-      basis: "inferred",
-      abstain: true,
-      rationale: `${counts.ambiguous} ambiguous match(es) only; lineage cannot be determined with confidence.`,
-      provenance: [],
-    };
-  }
-  return {
-    confidence: "absent",
-    basis: "inferred",
-    abstain: true,
-    rationale: "No matches found for the requested field.",
-    provenance: [],
-  };
-}
-
-function codeQueryConsumesCompiledArtifacts(args: Record<string, unknown>): boolean {
+function codeQueryConsumesCompiledArtifacts(wiki: Wiki, args: Record<string, unknown>): boolean {
   const queryType = args.query_type as string | undefined;
-  return queryType === "impact" || queryType === "field_lineage";
+  if (queryType === "impact") return true;
+  return queryType !== undefined && workspacePlugins(wiki).answering(queryType).some((p) => p.queries![queryType]!.readsCompiledArtifacts === true);
 }
 
-async function loadCompiledGraph(wiki: Wiki, language: string): Promise<KnowledgeGraph> {
-  const plugin = getPlugin(language);
-  if (!plugin) {
-    const available = listPlugins().map((p) => p.id).join(", ");
-    throw new Error(`Unknown code-analysis plugin: ${language}. Available plugins: ${available}`);
+/** The message for a `language` that is not a plugin of this workspace. */
+function unknownLanguage(wiki: Wiki, language: string): string {
+  const have = workspacePlugins(wiki).list().map((p) => p.id);
+  return `${language} is not a language plugin of this workspace, which uses ${have.join(", ")}. ` +
+    `Use one of those, or leave language out.`;
+}
+
+/**
+ * A code_query type a plugin answers (CodeAnalysisPlugin.queries): the plugin `language`
+ * names, else the first that has it.
+ */
+async function runPluginQuery(wiki: Wiki, queryType: string | undefined, args: Record<string, unknown>): Promise<unknown> {
+  const plugins = workspacePlugins(wiki);
+  const answering = queryType ? plugins.answering(queryType) : [];
+  if (answering.length === 0) {
+    const types = [...CORE_QUERY_TYPES, ...plugins.list().flatMap((p) => Object.keys(p.queries ?? {}))];
+    throw new Error(`Unknown code_query query_type: "${queryType}". Expected: ${[...new Set(types)].join(" | ")}`);
   }
+  const language = (args.language as string | undefined)?.trim().toLowerCase() || undefined;
+  let plugin = answering[0]!;
+  if (language) {
+    const named = plugins.get(language);
+    if (!named) throw new Error(unknownLanguage(wiki, language));
+    if (!named.queries?.[queryType!]) {
+      throw new Error(`The ${named.id} plugin does not answer ${queryType}; ${answering.map((p) => p.id).join(", ")} does. Leave language out, or name that plugin.`);
+    }
+    plugin = named;
+  }
+  return plugin.queries![queryType!]!.run(args, {
+    pluginId: plugin.id,
+    // The file's text whatever its extension: a plugin reads its own artifacts and sources.
+    readRaw: async (path) => {
+      const full = safePath(wiki.config.rawDir, path);
+      return existsSync(full) && statSync(full).isFile() ? readFileSync(full, "utf-8") : null;
+    },
+  });
+}
+
+/**
+ * The code graph for impact queries. With a language, that plugin's graph;
+ * without one, every plugin's graph merged into one, so impact crosses from
+ * COBOL programs to the JCL steps and jobs that run them.
+ */
+async function loadCompiledGraph(wiki: Wiki, language?: string): Promise<KnowledgeGraph> {
+  if (language) {
+    const plugin = workspacePlugins(wiki).get(language);
+    if (!plugin) throw new Error(unknownLanguage(wiki, language));
+    const graph = await readCompiledGraph(wiki, plugin);
+    if (!graph) {
+      throw new Error(
+        `No code graph for ${plugin.id.toUpperCase()} yet: no ${plugin.id.toUpperCase()} file has been parsed. Run code_parse on one or more ${plugin.id.toUpperCase()} files first.`
+      );
+    }
+    return deserializeGraph(graph);
+  }
+  const graphs: SerializedGraph[] = [];
+  for (const plugin of workspacePlugins(wiki).inGraphOrder()) {
+    if (!plugin.buildKnowledgeGraph) continue;
+    const graph = await readCompiledGraph(wiki, plugin);
+    if (graph) graphs.push(graph);
+  }
+  if (graphs.length === 0) {
+    const languages = workspacePlugins(wiki).list().filter((p) => p.buildKnowledgeGraph).flatMap((p) => p.languages).join(" or ");
+    throw new Error(`No code graph yet: no source file has been parsed. Run code_parse on ${languages} files first.`);
+  }
+  return graphs.length === 1 ? deserializeGraph(graphs[0]!) : mergeGraphs(graphs);
+}
+
+async function readCompiledGraph(wiki: Wiki, plugin: CodeAnalysisPlugin): Promise<SerializedGraph | null> {
   const rawResult = await wiki.rawRead(`parsed/${plugin.id}/knowledge-graph.json`);
-  if (!rawResult || rawResult.content === null) {
-    throw new Error(
-      `Compiled knowledge graph not found for "${plugin.id}". Run code_parse on one or more ${plugin.id.toUpperCase()} files, or run wiki_rebuild after parsing.`
-    );
-  }
-  let parsed: SerializedGraph;
+  if (!rawResult || rawResult.content === null) return null;
   try {
-    parsed = JSON.parse(rawResult.content) as SerializedGraph;
+    return JSON.parse(rawResult.content) as SerializedGraph;
   } catch (err) {
-    throw new Error(`Failed to parse compiled knowledge graph for "${plugin.id}": ${err instanceof Error ? err.message : String(err)}`);
+    throw new Error(`The code graph built for ${plugin.id.toUpperCase()} cannot be read (${err instanceof Error ? err.message : String(err)}). Run code_parse on the files again to rebuild it.`);
   }
-  return deserializeGraph(parsed);
+}
+
+/** The compiled graphs a plugin's graph reads (its graphInputs), as they are on disk now. */
+function graphInputsFor(wiki: Wiki, plugin: CodeAnalysisPlugin): { graphs: Record<string, unknown> } {
+  const graphs: Record<string, unknown> = {};
+  for (const id of plugin.graphInputs ?? []) {
+    const file = join(wiki.config.rawDir, "parsed", id, "knowledge-graph.json");
+    if (!existsSync(file)) continue;
+    try {
+      graphs[id] = JSON.parse(readFileSync(file, "utf-8"));
+    } catch {
+      // Left out: the input's next rebuild writes it again and rebuilds this graph.
+    }
+  }
+  return { graphs };
 }
 
 function removeParsedArtifactIfExists(wiki: Wiki, relativePath: string): void {
@@ -1643,11 +1441,11 @@ function applyDerivedArtifacts(
  */
 function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
   const paths = new Set<string>();
-  for (const plugin of listPlugins()) {
+  for (const plugin of workspacePlugins(wiki).inGraphOrder()) {
     const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
     try {
       for (const page of plugin.rebuildAggregatePages?.(parsedDir) ?? []) paths.add(page.path);
-      for (const page of plugin.buildKnowledgeGraph?.(parsedDir)?.wikiPages ?? []) paths.add(page.path);
+      for (const page of plugin.buildKnowledgeGraph?.(parsedDir, graphInputsFor(wiki, plugin))?.wikiPages ?? []) paths.add(page.path);
       const derived = plugin.buildDerivedArtifacts?.(parsedDir, { config: wiki.config });
       for (const page of derived?.wikiPages ?? []) paths.add(page.path);
       for (const stale of derived?.staleWikiPages ?? []) paths.add(stale);
@@ -1656,33 +1454,89 @@ function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
   return paths;
 }
 
-function rebuildDeferredGraphs(wiki: Wiki): void {
-  for (const plugin of listPlugins()) {
-    const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
-    if (plugin.rebuildAggregatePages) {
-      for (const page of plugin.rebuildAggregatePages(parsedDir)) {
-        wiki.write(page.path, page.content);
-      }
-    }
-    if (plugin.buildKnowledgeGraph) {
-      const graphResult = plugin.buildKnowledgeGraph(parsedDir);
-      if (graphResult) {
-        wiki.rawAddParsedArtifact(
-          `parsed/${plugin.id}/knowledge-graph.json`,
-          JSON.stringify(graphResult.serialized, null, 2),
-        );
-        for (const page of graphResult.wikiPages) {
-          wiki.write(page.path, page.content);
-        }
-      }
-    }
-    if (plugin.buildDerivedArtifacts) {
-      const derived = plugin.buildDerivedArtifacts(parsedDir, { config: wiki.config });
-      if (derived) {
-        applyDerivedArtifacts(wiki, plugin.id, derived);
-      }
+/**
+ * Rebuild a plugin's aggregate pages, knowledge graph and derived artifacts from
+ * everything parsed for it. With graphOnly, just the graph and its pages (what a
+ * change in an input graph can change). Returns the wiki pages written.
+ */
+function rebuildPluginGraph(
+  wiki: Wiki,
+  plugin: CodeAnalysisPlugin,
+  opts: { graphOnly?: boolean; onGraph?: (size: { nodes: number; edges: number }) => void } = {},
+): string[] {
+  const written: string[] = [];
+  // A graph rebuilt because an input changed rewrites only the pages that came out different:
+  // parsing one COBOL program must not rewrite (and log) every JCL job page.
+  const write = (path: string, content: string): void => {
+    if (opts.graphOnly && generatedPageUnchanged(wiki, path, content)) return;
+    wiki.write(path, content);
+    written.push(path);
+  };
+  const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
+  if (plugin.rebuildAggregatePages && !opts.graphOnly) {
+    for (const page of plugin.rebuildAggregatePages(parsedDir)) {
+      wiki.write(page.path, page.content);
+      written.push(page.path);
     }
   }
+  if (plugin.buildKnowledgeGraph) {
+    const graphResult = plugin.buildKnowledgeGraph(parsedDir, graphInputsFor(wiki, plugin));
+    if (graphResult) {
+      wiki.rawAddParsedArtifact(
+        `parsed/${plugin.id}/knowledge-graph.json`,
+        JSON.stringify(graphResult.serialized, null, 2),
+      );
+      for (const page of graphResult.wikiPages) write(page.path, page.content);
+      const serialized = graphResult.serialized as { nodes?: unknown[]; edges?: unknown[] };
+      opts.onGraph?.({ nodes: serialized.nodes?.length ?? 0, edges: serialized.edges?.length ?? 0 });
+    }
+  }
+  if (plugin.buildDerivedArtifacts && !opts.graphOnly) {
+    const derived = plugin.buildDerivedArtifacts(parsedDir, { config: wiki.config });
+    if (derived) {
+      applyDerivedArtifacts(wiki, plugin.id, derived);
+      written.push(...derived.wikiPages.map((page) => page.path));
+    }
+  }
+  return written;
+}
+
+/**
+ * True when the page exists with this body and these sources, word for word, sealed against
+ * the sources as they are now. A source added again with other content changes no word of a
+ * page built from it, but the page must be sealed against it again, or it reads as drifted.
+ */
+function generatedPageUnchanged(wiki: Wiki, path: string, content: string): boolean {
+  const existing = wiki.read(path);
+  if (!existing) return false;
+  const next = matter(content);
+  const sources = (value: unknown): string => (Array.isArray(value) ? value.map(String).sort().join("\n") : "");
+  const seals = (value: unknown): string => {
+    const map = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    return Object.keys(map).sort().map((key) => `${key}=${String(map[key])}`).join("\n");
+  };
+  return existing.content.trim() === next.content.trim()
+    && sources(existing.frontmatter.sources) === sources(next.data.sources)
+    && seals(existing.frontmatter.sources_sha) === seals(wiki.sourceSeals(next.data.sources));
+}
+
+/** After plugin `id`'s graph changed: rebuild the graphs that read it, if anything is parsed for them. */
+function rebuildGraphsReading(wiki: Wiki, id: string): string[] {
+  const written: string[] = [];
+  for (const plugin of workspacePlugins(wiki).readingGraph(id)) {
+    if (!existsSync(join(wiki.config.rawDir, "parsed", plugin.id))) continue;
+    written.push(...rebuildPluginGraph(wiki, plugin, { graphOnly: true }));
+  }
+  return written;
+}
+
+/** Every plugin's graph, aggregate pages and derived artifacts, in graph order. Returns the size of each graph built. */
+function rebuildDeferredGraphs(wiki: Wiki): Array<{ id: string; nodes: number; edges: number }> {
+  const graphs: Array<{ id: string; nodes: number; edges: number }> = [];
+  for (const plugin of workspacePlugins(wiki).inGraphOrder()) {
+    rebuildPluginGraph(wiki, plugin, { onGraph: (size) => graphs.push({ id: plugin.id, ...size }) });
+  }
+  return graphs;
 }
 
 function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: NodeKind): GraphNode {
@@ -1691,34 +1545,37 @@ function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: Node
     throw new Error("node_id must not be empty");
   }
   const needle = trimmed.toLowerCase();
+  const nodes = Array.from(graph.nodes.values()).filter((node) => !kind || node.kind === kind);
+  // Names match without regard to case, but where that finds several (a UNIX file is
+  // case-sensitive: /u/app/Data and /u/app/data are two), the one spelled exactly wins.
+  const pick = (matches: GraphNode[], exact: (node: GraphNode) => boolean): GraphNode | GraphNode[] | null => {
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length === 0) return null;
+    const same = matches.filter(exact);
+    return same.length === 1 ? same[0]! : matches;
+  };
 
-  const exactMatches = Array.from(graph.nodes.values()).filter((node) => {
-    if (kind && node.kind !== kind) return false;
-    return node.id.toLowerCase() === needle;
-  });
-  if (exactMatches.length === 1) return exactMatches[0]!;
-  if (exactMatches.length > 1) {
-    throw new Error(`Ambiguous node_id "${requested}" matched multiple nodes: ${exactMatches.map((n) => n.id).join(", ")}`);
+  const byId = pick(nodes.filter((node) => node.id.toLowerCase() === needle), (node) => node.id === trimmed);
+  if (Array.isArray(byId)) {
+    throw new Error(`node_id "${requested}" names more than one thing: ${byId.map((n) => n.id).join(", ")}. Pass kind, or one of these ids.`);
   }
+  if (byId) return byId;
 
-  const labelMatches = Array.from(graph.nodes.values()).filter((node) => {
-    if (kind && node.kind !== kind) return false;
-    return displayLabel(node.id).toLowerCase() === needle;
-  });
-  if (labelMatches.length === 1) return labelMatches[0]!;
-  if (labelMatches.length > 1) {
+  const byLabel = pick(nodes.filter((node) => displayLabel(node.id).toLowerCase() === needle), (node) => displayLabel(node.id) === trimmed);
+  if (Array.isArray(byLabel)) {
     throw new Error(
-      `Logical name "${requested}" is ambiguous. Use a canonical node ID or pass kind. Matches: ${labelMatches.map((n) => n.id).join(", ")}`
+      `"${requested}" names more than one thing: ${byLabel.map((n) => n.id).join(", ")}. Pass kind, or one of these ids as node_id.`
     );
   }
+  if (byLabel) return byLabel;
 
   if (kind) {
     const canonical = canonicalNodeId(kind, trimmed);
-    const canonicalMatch = Array.from(graph.nodes.values()).find((node) => node.id.toLowerCase() === canonical.toLowerCase());
+    const canonicalMatch = graph.nodes.get(canonical) ?? Array.from(graph.nodes.values()).find((node) => node.id.toLowerCase() === canonical.toLowerCase());
     if (canonicalMatch) return canonicalMatch;
   }
 
-  throw new Error(`Node not found in compiled graph: ${requested}`);
+  throw new Error(`Nothing named "${requested}" in the code graph. Give a program, copybook, dataset, job or step as the source spells it (or its id, such as program:PAYROLL), and run code_parse on the file that defines it if it is new.`);
 }
 
 function summarizeEvidence(edge: GraphEdge): Record<string, unknown> {
@@ -1954,6 +1811,19 @@ function reconcileSide(page: WikiPage, excerpt: string): Record<string, unknown>
   };
 }
 
+/** The error for a page that is not there. */
+function pageNotFound(pagePath: string): string {
+  return `No page ${pagePath} in wiki/. Give the path relative to wiki/; wiki_search finds a page by what it is about.`;
+}
+
+/** How a set of contradictions came to be known, for a rationale. */
+function howFound(list: Array<{ kind?: string }>): string {
+  const recorded = list.filter((c) => c.kind === "recorded").length;
+  if (recorded === 0) return "found by pattern matching on dates, numbers, versions, negations and frontmatter";
+  if (recorded === list.length) return "recorded with wiki_admin action:dispute";
+  return "found by pattern matching on dates, numbers, versions, negations and frontmatter, or recorded with wiki_admin action:dispute";
+}
+
 /**
  * `wiki_admin action:reconcile`. Without `winner`: show both claims and where each page
  * says its claim comes from. With `winner`: write a reconciliation page that records the
@@ -1971,7 +1841,7 @@ function reconcilePages(
   };
   const load = (name: string): WikiPage => {
     const page = wiki.read(need(name));
-    if (!page) throw new Error(`wiki_admin reconcile: no such page "${args[name]}"`);
+    if (!page) throw new Error(`wiki_admin reconcile: no such page "${args[name]}". Give the path relative to wiki/, as the worklist or lint names it.`);
     return { ...page, path: page.path.replace(/\\/g, "/") };
   };
   const a = load("page_a");
@@ -2032,8 +1902,8 @@ function reconcilePages(
           basis: "inferred",
           abstain: false,
           rationale:
-            `${open.length} open contradiction(s) between ${a.path} and ${b.path}, found by pattern matching on ` +
-            `numbers and dates. Which page is right is not decided here.`,
+            `${open.length} open contradiction(s) between ${a.path} and ${b.path}, ${howFound(open)}. ` +
+            `Which page is right is not decided here.`,
           provenance,
         } satisfies EvidenceEnvelope,
       },
@@ -2061,6 +1931,9 @@ function reconcilePages(
   // each claim keeps its own winner, quoted evidence and reason.
   type Decision = {
     claim: string;
+    /** What the claim is about, when it names a thing: one label can stand for claims about
+     *  two ("requires java ?" for Service A and for Service B); the decision settles one. */
+    subject?: string;
     winner: string;
     superseded: string;
     kept_excerpt: string;
@@ -2076,7 +1949,7 @@ function reconcilePages(
       : [];
     if (earlierPair.length !== 2 || earlierPair[0] !== pair[0] || earlierPair[1] !== pair[1]) {
       throw new Error(
-        `wiki_admin reconcile: ${resolutionPath} exists and does not belong to ${pair[0]} / ${pair[1]}; not overwriting it`,
+        `wiki_admin reconcile: ${resolutionPath}, where this decision would be written, already exists and is about other pages; it was left alone. Rename or move that page, then reconcile again.`,
       );
     }
     if (Array.isArray(earlier.frontmatter.decisions)) {
@@ -2084,6 +1957,7 @@ function reconcilePages(
         .filter((d) => d && typeof d.claim === "string")
         .map((d) => ({
           claim: String(d.claim),
+          ...(typeof d.subject === "string" && d.subject !== "" ? { subject: d.subject } : {}),
           winner: String(d.winner ?? ""),
           superseded: String(d.superseded ?? ""),
           kept_excerpt: String(d.kept_excerpt ?? ""),
@@ -2097,6 +1971,7 @@ function reconcilePages(
   const decidedAt = new Date().toISOString();
   const newDecisions: Decision[] = open.map((c) => ({
     claim: c.claim,
+    ...(c.subject ? { subject: c.subject } : {}),
     winner: winner.path,
     superseded: loser.path,
     kept_excerpt: excerptOf(c, winner),
@@ -2104,8 +1979,9 @@ function reconcilePages(
     note,
     decided_at: decidedAt,
   }));
-  const newClaims = new Set(newDecisions.map((d) => d.claim));
-  const decisions = [...earlierDecisions.filter((d) => !newClaims.has(d.claim)), ...newDecisions];
+  const decisionKey = (d: Decision) => `${d.claim}\u0000${d.subject ?? ""}`;
+  const newClaims = new Set(newDecisions.map(decisionKey));
+  const decisions = [...earlierDecisions.filter((d) => !newClaims.has(decisionKey(d))), ...newDecisions];
   const sourcesLine = (p: WikiPage) => (p.sources.length > 0 ? p.sources.join(", ") : "none listed");
 
   const frontmatter = {
@@ -2113,7 +1989,7 @@ function reconcilePages(
     type: "synthesis",
     synthesis: true,
     reconciles: pair,
-    reconciled_claims: decisions.map((d) => d.claim),
+    reconciled_claims: [...new Set(decisions.map((d) => d.claim))],
     decisions,
     derived_from: pair,
     sources: [...new Set([...a.sources, ...b.sources])],
@@ -2128,7 +2004,7 @@ function reconcilePages(
     "## Decisions",
     "",
     ...decisions.flatMap((d) => [
-      `### ${d.claim}`,
+      `### ${d.claim}${d.subject ? ` (${d.subject})` : ""}`,
       "",
       `- Kept — [[${slugOf(d.winner)}]]: "${d.kept_excerpt}"`,
       `- Superseded — [[${slugOf(d.superseded)}]]: "${d.superseded_excerpt}"`,
@@ -2169,11 +2045,64 @@ function reconcilePages(
   };
 }
 
+function isDecisionPage(page: WikiPage | null): boolean {
+  return page !== null && (isReconciliationPage(page) || isDisputePage(page));
+}
+
+/** Most conflicts a wiki_write result lists; the rest are counted. */
+const MAX_WRITE_CONFLICTS = 20;
+
+/**
+ * The `possible_conflicts` of a wiki_write result: each statement of the written page that
+ * a related page states differently, or that a recorded dispute names, with both excerpts.
+ * Errors (far apart) first.
+ */
+function possibleConflicts(pagePath: string, found: Contradiction[]): Record<string, unknown> {
+  const self = pageKey(pagePath);
+  const rank = (c: Contradiction) => (c.severity === "error" ? 0 : 1);
+  const listed = [...found].sort((a, b) => rank(a) - rank(b)).slice(0, MAX_WRITE_CONFLICTS).map((c) => {
+    const mine = c.pageA === self;
+    return {
+      page: mine ? c.pageB : c.pageA,
+      claim: c.claim,
+      ...(c.kind ? { kind: c.kind } : {}),
+      ...(c.subject ? { subject: c.subject } : {}),
+      excerpt: mine ? c.excerptA : c.excerptB,
+      counter_excerpt: mine ? c.excerptB : c.excerptA,
+      severity: c.severity,
+    };
+  });
+  const others = new Set(found.map((c) => (c.pageA === self ? c.pageB : c.pageA))).size;
+  return {
+    possible_conflicts: listed,
+    ...(found.length > listed.length ? { possible_conflicts_total: found.length } : {}),
+    next: `The page was written. It disagrees with ${others} other page(s) on ${found.length} point(s). ` +
+      "Check each against its sources: correct the page that is wrong, or record which one is right with wiki_admin action:reconcile (page_a, page_b, winner, note).",
+  };
+}
+
 export interface HandleToolOpts {
   /** When true, wiki_write/wiki_delete skip rebuildIndex (batch rebuilds once at end). */
   skipRebuild?: boolean;
   /** When true, code_parse skips aggregate + graph rebuild (batch rebuilds once at end). */
   skipGraphRebuild?: boolean;
+  /** A batch's map of the wiki's pages, read at its first write and kept current by its
+   *  wiki_write and wiki_delete operations, so that each write's conflict check does not
+   *  read the whole wiki again. `current` is null until read, and after an operation that
+   *  may change pages some other way. */
+  batchPages?: { current: Map<string, WikiPage> | null };
+}
+
+/** The wiki's pages after `changed` was written or deleted: the batch's map brought up to
+ *  date for that one page, or a fresh read. */
+function pagesAfterChange(wiki: Wiki, changed: string, shared?: { current: Map<string, WikiPage> | null }): Map<string, WikiPage> {
+  if (!shared) return wiki.buildPageCache();
+  if (!shared.current) return (shared.current = wiki.buildPageCache());
+  const key = pageKey(changed);
+  const page = key.endsWith(".md") && !isSystemPage(key) ? wiki.read(key) : null;
+  if (page) shared.current.set(key, page);
+  else shared.current.delete(key);
+  return shared.current;
 }
 
 /**
@@ -2231,7 +2160,7 @@ function readPagesContent(
   for (const pagePath of paths) {
     try {
       const page = wiki.read(pagePath);
-      if (!page) throw new Error(`Page not found: ${pagePath}`);
+      if (!page) throw new Error(pageNotFound(pagePath));
       const fullPath = join(wiki.config.wikiDir, page.path);
       const raw = readFileSync(fullPath, "utf-8");
 
@@ -2330,8 +2259,8 @@ function regenerateOkfReport(
 
 /**
  * Single source of truth for the post-rebuild evidence / OKF bookkeeping that
- * both `wiki_admin action:rebuild` (inline) and the end-of-batch rebuild
- * path execute: (1) one-shot migration of pre-existing pages, (2) weekly
+ * the full rebuild (fullRebuild) and a batch's end-of-batch index rebuild
+ * execute: (1) one-shot migration of pre-existing pages, (2) weekly
  * digest line into wiki/log.md, (3) optional opt-in evidence-report regen,
  * (4) optional OKF package report regen.
  *
@@ -2358,7 +2287,7 @@ function runPostRebuildEvidence(
 
   let migration: ReturnType<typeof migrateExistingPagesForEvidence> | null = null;
   try {
-    const pluginIds = listPlugins().map((p) => p.id);
+    const pluginIds = workspacePlugins(wiki).list().map((p) => p.id);
     migration = migrateExistingPagesForEvidence(wiki, pluginIds);
   } catch { /* never fails the rebuild */ }
   if (migration && !migration.alreadyMigrated && migration.totalPages > 0) {
@@ -2394,12 +2323,59 @@ function runPostRebuildEvidence(
   return { parts, evidence, okf };
 }
 
+/**
+ * The full rebuild: what wiki_rebuild runs, and what a batch runs for its rebuild ops.
+ * Graph pages come first, so the index and timeline built after them include them; then
+ * the contradiction and source-drift indexes that search reads to downgrade its evidence,
+ * the vector index, and the evidence bookkeeping. Both callers use this one function, so
+ * a rebuild inside a batch leaves the wiki as a standalone rebuild does.
+ */
+async function fullRebuild(
+  wiki: Wiki,
+  opts: { regenerateReport: boolean; regenerateOkfReport: boolean },
+): Promise<{ message: string; bookkeeping: ReturnType<typeof runPostRebuildEvidence> }> {
+  const graphs = rebuildDeferredGraphs(wiki);
+  const pageCache = wiki.buildPageCache();
+  wiki.rebuildIndex(pageCache);
+  // Yield to the event loop so the MCP transport can answer client pings between rebuilds.
+  await new Promise((r) => setImmediate(r));
+  wiki.rebuildTimeline(pageCache);
+  if (wiki.config.lint.checkContradictions) wiki.refreshContradictionIndex(pageCache);
+  wiki.refreshSourceDriftIndex(pageCache);
+  const vectorStats = wiki.config.search.hybrid ? await wiki.rebuildVectorIndex().catch(() => undefined) : undefined;
+
+  const parts: string[] = ["Index and timeline rebuilt"];
+  if (graphs.length > 0) {
+    parts.push(`Knowledge graph: ${graphs.map((g) => `${g.id.toUpperCase()} ${g.nodes} nodes, ${g.edges} edges`).join("; ")}`);
+  }
+  if (vectorStats?.unavailable) {
+    parts.push(`Vector index not rebuilt: ${vectorStats.unavailable}`);
+  } else if (vectorStats) {
+    parts.push(`Vector index: ${vectorStats.pagesProcessed} pages embedded${vectorStats.errors > 0 ? `, ${vectorStats.errors} errors` : ""}`);
+  }
+  const bookkeeping = runPostRebuildEvidence(wiki, opts);
+  parts.push(...bookkeeping.parts);
+  if (bookkeeping.evidence) {
+    parts.push(bookkeeping.evidence.ok
+      ? `Evidence report written to ${bookkeeping.evidence.writtenTo}`
+      : `Evidence report regeneration failed: ${bookkeeping.evidence.error}`);
+  }
+  if (bookkeeping.okf) {
+    parts.push(bookkeeping.okf.ok
+      ? `OKF report written to ${bookkeeping.okf.writtenTo}`
+      : `OKF report regeneration failed: ${bookkeeping.okf.error}`);
+  }
+  return { message: parts.join(". ") + ".", bookkeeping };
+}
+
 export async function handleTool(
   wiki: Wiki,
   name: string,
   args: Record<string, unknown>,
   opts?: HandleToolOpts,
 ): Promise<string | ContentBlock[]> {
+  const plugins = await loadWorkspacePlugins(wiki);
+  if (name.startsWith("code_") && plugins.size === 0) throw new Error(noPluginsEnabled(wiki.config));
   switch (name) {
     // ═══ RAW LAYER ═══
 
@@ -2472,7 +2448,7 @@ export async function handleTool(
         offset: args.offset as number | undefined,
         limit: args.limit as number | undefined,
       });
-      if (!result) throw new Error(`Raw file not found: ${args.filename}`);
+      if (!result) throw new Error(`raw/${String(args.filename).replace(/^raw\//, "")} does not exist. Give the name relative to raw/, as raw_ingest returned it or a page's sources name it.`);
       // Round-trippable file read: strong + deterministic across every shape
       // (text, paginated text, binary metadata, image with content block).
       const evidence = strongDeterministic(
@@ -2590,13 +2566,13 @@ export async function handleTool(
       // ── Single-page read (original behaviour) ───────────────
       if (!args.page) throw new Error("wiki_read requires 'page' or 'pages'");
       const page = wiki.read(args.page as string);
-      if (!page) throw new Error(`Page not found: ${args.page}`);
+      if (!page) throw new Error(pageNotFound(String(args.page)));
       const fullPath = join(wiki.config.wikiDir, page.path);
       let raw: string;
       try {
         raw = readFileSync(fullPath, "utf-8");
       } catch {
-        throw new Error(`Page not found: ${args.page}`);
+        throw new Error(pageNotFound(String(args.page)));
       }
 
       // ── Section-based read ──────────────────────────────────
@@ -2660,14 +2636,25 @@ export async function handleTool(
         : { content: enrichedContent, linksAdded: 0 };
       // Auto-route to matching topic subdirectory
       const resolvedPage = wiki.resolvePagePath(args.page as string, linkedContent);
+      const checkConflicts = wiki.config.lint.checkContradictions;
+      // A page whose frontmatter cannot be read is not a decision page; the write replaces it.
+      let wasDecision = false;
+      if (checkConflicts) {
+        try { wasDecision = isDecisionPage(wiki.read(resolvedPage)); } catch { /* unreadable: overwritten below */ }
+      }
       const writtenContent = wiki.write(
         resolvedPage,
         linkedContent,
         args.source as string | undefined,
         typeof args.actor === "string" && args.actor.trim() !== "" ? { actor: args.actor.trim() } : undefined,
       );
+      // One read of the wiki serves the index rebuild and the conflict check; a batch keeps
+      // one page map for all its writes.
+      const pageCache = checkConflicts ? pagesAfterChange(wiki, resolvedPage, opts?.batchPages) : undefined;
       // Auto-rebuild indexes (skipped when called from batch — batch rebuilds once at end)
-      if (!opts?.skipRebuild) wiki.rebuildIndex();
+      if (!opts?.skipRebuild) wiki.rebuildIndex(pageCache);
+      // What the page now contradicts; the contradiction index follows, so search sees it.
+      const conflicts = pageCache ? wiki.contradictionsAfterChange(resolvedPage, { pages: pageCache, wasDecision }) : [];
       // Update vector embedding if hybrid search is enabled
       if (wiki.config.search.hybrid) {
         await wiki.updatePageVector(resolvedPage).catch(() => { /* non-fatal */ });
@@ -2680,6 +2667,7 @@ export async function handleTool(
         autoClassified: { type: classification.type, tags: classification.tags, confidence: classification.confidence },
         autoLinked: linksAdded,
       };
+      if (conflicts.length > 0) Object.assign(writeResult, possibleConflicts(resolvedPage, conflicts));
       if (args.return_content) {
         // Return the content actually written to disk (includes injected timestamps)
         writeResult.content = writtenContent;
@@ -2688,8 +2676,18 @@ export async function handleTool(
     }
 
     case "wiki_delete": {
+      // A page whose frontmatter cannot be read is not a decision page; it is deleted all the same.
+      let wasDecision = false;
+      if (!isSystemPage(args.page as string)) {
+        try { wasDecision = isDecisionPage(wiki.read(args.page as string)); } catch { /* unreadable */ }
+      }
       const existed = wiki.delete(args.page as string);
       if (existed && !opts?.skipRebuild) wiki.rebuildIndex();
+      // A deleted page no longer disputes anything; search must stop citing it.
+      if (existed && wiki.config.lint.checkContradictions) {
+        const pages = opts?.batchPages?.current ? pagesAfterChange(wiki, args.page as string, opts.batchPages) : undefined;
+        wiki.contradictionsAfterChange(args.page as string, { pages, wasDecision });
+      }
       // Remove vector embedding if hybrid search is enabled
       if (existed && wiki.config.search.hybrid) {
         wiki.removePageVector(args.page as string);
@@ -2936,7 +2934,7 @@ export async function handleTool(
       if (total > MAX_LINT_CONTRADICTIONS_LISTED) {
         let kept = 0;
         const issues = report.issues.filter((i) =>
-          i.category !== "contradiction" || !i.message.startsWith("Contradiction with ") || kept++ < MAX_LINT_CONTRADICTIONS_LISTED);
+          i.category !== "contradiction" || i.otherPage === undefined || kept++ < MAX_LINT_CONTRADICTIONS_LISTED);
         return JSON.stringify({
           ...report,
           issues,
@@ -2961,6 +2959,15 @@ export async function handleTool(
         `Worklist from the current state of wiki/ and raw/: ${s.rewrite} to rewrite, ${s.reconcile} to reconcile, ${s.review} to review, ${s.ingest} to ingest.`,
       );
       return JSON.stringify({ ...list, evidence }, null, 2);
+    }
+
+    case "wiki_status": {
+      const st = buildStatus(wiki);
+      const evidence = strongDeterministic(
+        `${st.pages.total} page(s), ${pagesWithoutSources(st.pages)} without sources; ${st.raw.total} raw file(s), ${st.raw.uncited} not cited; ` +
+          `${st.due.total} item(s) due; lint ${st.lastLint ? `last ran ${st.lastLint.at}` : "has not run"}.`,
+      );
+      return JSON.stringify({ ...st, evidence }, null, 2);
     }
 
     case "wiki_verify": {
@@ -2996,7 +3003,7 @@ export async function handleTool(
         // settle the pages that are here now, so the rebuild after the import does not
         // take the imported files for legacy pages and rewrite them.
         try {
-          migrateExistingPagesForEvidence(wiki, listPlugins().map((p) => p.id));
+          migrateExistingPagesForEvidence(wiki, workspacePlugins(wiki).list().map((p) => p.id));
         } catch { /* the rebuild below reports migration problems */ }
         report = importOkfBundle(wiki, source, importOpts);
       }
@@ -3011,6 +3018,16 @@ export async function handleTool(
       const result = reconcilePages(wiki, args);
       if (result.written && !opts?.skipRebuild) wiki.rebuildIndex();
       return JSON.stringify(result.response, null, 2);
+    }
+
+    case "wiki_dispute": {
+      const result = args.withdraw === true ? withdrawDispute(wiki, args) : recordDispute(wiki, args);
+      if (!opts?.skipRebuild) wiki.rebuildIndex();
+      return JSON.stringify(result, null, 2);
+    }
+
+    case "wiki_dispute_candidates": {
+      return JSON.stringify(disputeCandidates(wiki, args), null, 2);
     }
 
     case "wiki_evidence_report": {
@@ -3067,111 +3084,19 @@ export async function handleTool(
     // wiki_schemas removed — merged into wiki_config
 
     case "wiki_rebuild": {
-      // Rebuild code knowledge graphs for all registered plugins FIRST,
-      // so that generated pages (system-map.md, call-graph.md) are included
-      // in the index and timeline built afterwards.  This matches the batch
-      // handler ordering (graph pages → index/timeline).
-      let graphStats: { plugins: number; nodes: number; edges: number } | undefined;
-      for (const plugin of listPlugins()) {
-        const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
-        if (plugin.rebuildAggregatePages) {
-          for (const page of plugin.rebuildAggregatePages(parsedDir)) {
-            wiki.write(page.path, page.content);
-          }
-        }
-        if (plugin.buildKnowledgeGraph) {
-          const graphResult = plugin.buildKnowledgeGraph(parsedDir);
-          if (graphResult) {
-            wiki.rawAddParsedArtifact(
-              `parsed/${plugin.id}/knowledge-graph.json`,
-              JSON.stringify(graphResult.serialized, null, 2),
-            );
-            for (const page of graphResult.wikiPages) {
-              wiki.write(page.path, page.content);
-            }
-            const ser = graphResult.serialized as {
-              nodes?: unknown[];
-              edges?: unknown[];
-            };
-            graphStats = {
-              plugins: (graphStats?.plugins ?? 0) + 1,
-              nodes: ser.nodes?.length ?? 0,
-              edges: ser.edges?.length ?? 0,
-            };
-          }
-        }
-        if (plugin.buildDerivedArtifacts) {
-          const derived = plugin.buildDerivedArtifacts(parsedDir, { config: wiki.config });
-          if (derived) {
-            applyDerivedArtifacts(wiki, plugin.id, derived);
-          }
-        }
-      }
-
-      // Now build page cache AFTER graph pages are written, so they are
-      // included in the index and timeline.
-      const pageCache = wiki.buildPageCache();
-      wiki.rebuildIndex(pageCache);
-      // Yield event loop so MCP transport can respond to client pings.
-      await new Promise((r) => setImmediate(r));
-      wiki.rebuildTimeline(pageCache);
-      // Refresh the page → counter-pages index that search reads to flag disputed hits.
-      if (wiki.config.lint.checkContradictions) wiki.refreshContradictionIndex(pageCache);
-      // Likewise the page → drifted-sources index.
-      wiki.refreshSourceDriftIndex(pageCache);
-
-      // Rebuild vector index if hybrid search is enabled
-      let vectorStats: { pagesProcessed: number; errors: number; unavailable?: string } | undefined;
-      if (wiki.config.search.hybrid) {
-        vectorStats = await wiki.rebuildVectorIndex().catch(() => undefined);
-      }
-
-      const parts: string[] = ["Index and timeline rebuilt"];
-      if (graphStats) {
-        parts.push(`Knowledge graph: ${graphStats.nodes} nodes, ${graphStats.edges} edges`);
-      }
-      if (vectorStats?.unavailable) {
-        parts.push(`Vector index not rebuilt: ${vectorStats.unavailable}`);
-      } else if (vectorStats) {
-        parts.push(`Vector index: ${vectorStats.pagesProcessed} pages embedded${vectorStats.errors > 0 ? `, ${vectorStats.errors} errors` : ""}`);
-      }
-
-      // Single source of truth for post-rebuild evidence bookkeeping;
-      // batch's end-of-batch path invokes the same helper for parity.
-      const regenerateReport = (args.evidence_report as boolean) ?? false;
-      const regenerateOkf = (args.okf_report as boolean) ?? false;
-      const bookkeeping = runPostRebuildEvidence(wiki, { regenerateReport, regenerateOkfReport: regenerateOkf });
-      parts.push(...bookkeeping.parts);
-      if (bookkeeping.evidence) {
-        parts.push(bookkeeping.evidence.ok
-          ? `Evidence report written to ${bookkeeping.evidence.writtenTo}`
-          : `Evidence report regeneration failed: ${bookkeeping.evidence.error}`);
-      }
-      if (bookkeeping.okf) {
-        parts.push(bookkeeping.okf.ok
-          ? `OKF report written to ${bookkeeping.okf.writtenTo}`
-          : `OKF report regeneration failed: ${bookkeeping.okf.error}`);
-      }
-
-      // On regen failure, surface a structured field alongside ok:true so
-      // programmatic callers can detect partial-success without sniffing
-      // the message string. Matches the batch handler's deferred-entry
-      // shape (`evidenceReport: { ok: false, error }`).
-      const response: Record<string, unknown> = {
-        ok: true,
-        message: parts.join(". ") + ".",
-      };
+      const { message, bookkeeping } = await fullRebuild(wiki, {
+        regenerateReport: (args.evidence_report as boolean) ?? false,
+        regenerateOkfReport: (args.okf_report as boolean) ?? false,
+      });
+      // On regen failure, a structured field next to ok:true, so callers can detect the
+      // partial success without reading the message. A batch puts the same field on its
+      // deferred rebuild entries.
+      const response: Record<string, unknown> = { ok: true, message };
       if (bookkeeping.evidence && !bookkeeping.evidence.ok) {
-        response.evidenceReport = {
-          ok: false,
-          error: bookkeeping.evidence.error,
-        };
+        response.evidenceReport = { ok: false, error: bookkeeping.evidence.error };
       }
       if (bookkeeping.okf && !bookkeeping.okf.ok) {
-        response.okfReport = {
-          ok: false,
-          error: bookkeeping.okf.error,
-        };
+        response.okfReport = { ok: false, error: bookkeeping.okf.error };
       }
       return JSON.stringify(response);
     }
@@ -3181,14 +3106,11 @@ export async function handleTool(
 
     case "code_parse": {
       const filePath = args.path as string;
-      const plugin = getPluginForFile(filePath);
-      if (!plugin) {
-        const supported = listPlugins().flatMap((p) => p.extensions).join(", ");
-        throw new Error(`Unsupported file type: ${filePath}. Supported extensions: ${supported}`);
-      }
+      const plugin = workspacePlugins(wiki).forFile(filePath);
+      if (!plugin) throw new Error(noPluginFor(wiki.config, workspacePlugins(wiki), filePath));
       const rawResult = await wiki.rawRead(filePath);
       if (!rawResult || rawResult.content === null) {
-        throw new Error(`Cannot read raw/${filePath}`);
+        throw new Error(`raw/${filePath} does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/.`);
       }
 
       // All dispatch goes through the plugin interface
@@ -3198,7 +3120,7 @@ export async function handleTool(
       const wikiPages = plugin.generateWikiPages(normalized, filePath, ast);
 
       // Persist parsed artifacts
-      const stem = filePath.replace(/\.[^.]+$/, "");
+      const stem = parsedArtifactStem(plugin, filePath);
       const lang = plugin.id;
       wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.ast.json`, JSON.stringify(ast, null, 2));
       wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.normalized.json`, JSON.stringify(normalized, null, 2));
@@ -3249,7 +3171,7 @@ export async function handleTool(
       let graphSummary: Record<string, unknown> | undefined;
       if (plugin.buildKnowledgeGraph && !opts?.skipGraphRebuild) {
         const parsedDir = join(wiki.config.rawDir, "parsed", lang);
-        const graphResult = plugin.buildKnowledgeGraph(parsedDir);
+        const graphResult = plugin.buildKnowledgeGraph(parsedDir, graphInputsFor(wiki, plugin));
         if (graphResult) {
           wiki.rawAddParsedArtifact(
             `parsed/${lang}/knowledge-graph.json`,
@@ -3270,6 +3192,10 @@ export async function handleTool(
             edges: ser.edges?.length ?? 0,
             diagnostics: ser.diagnostics?.length ?? 0,
           };
+        }
+        // Graphs that read this one (JCL reads COBOL) are rebuilt with it.
+        for (const page of rebuildGraphsReading(wiki, lang)) {
+          if (!writtenPages.includes(page)) writtenPages.push(page);
         }
       }
       if (plugin.buildDerivedArtifacts && !opts?.skipGraphRebuild) {
@@ -3301,7 +3227,8 @@ export async function handleTool(
           relations: normalized.relations.length,
         },
         artifacts,
-        wikiPages: writtenPages,
+        // A page the file's own pass wrote can be written again by the graph (a JCL job page): list it once.
+        wikiPages: [...new Set(writtenPages)],
         evidence,
       };
       if (variableTrace) {
@@ -3318,17 +3245,14 @@ export async function handleTool(
       const varName = args.variable as string;
       if (!filePath) throw new Error("code_trace_variable requires 'path'");
       if (!varName) throw new Error("code_trace_variable requires 'variable'");
-      const plugin = getPluginForFile(filePath);
-      if (!plugin) {
-        const supported = listPlugins().flatMap((p) => p.extensions).join(", ");
-        throw new Error(`Unsupported file type: ${filePath}. Supported extensions: ${supported}`);
-      }
+      const plugin = workspacePlugins(wiki).forFile(filePath);
+      if (!plugin) throw new Error(noPluginFor(wiki.config, workspacePlugins(wiki), filePath));
       if (!plugin.traceVariable) {
         throw new Error(`Plugin "${plugin.id}" does not support variable tracing`);
       }
       const rawResult = await wiki.rawRead(filePath);
       if (!rawResult || rawResult.content === null) {
-        throw new Error(`Cannot read raw/${filePath}`);
+        throw new Error(`raw/${filePath} does not exist or is not a text file. Add the source with raw_ingest first; the code tools read it from raw/.`);
       }
       const ast = plugin.parse(rawResult.content, filePath);
       const refs = plugin.traceVariable(ast, varName);
@@ -3351,7 +3275,8 @@ export async function handleTool(
     }
 
     case "code_impact": {
-      const language = ((args.language as string | undefined) ?? "cobol").trim().toLowerCase();
+      // No language: every parsed language's graph, merged (COBOL programs → JCL steps and jobs).
+      const language = (args.language as string | undefined)?.trim().toLowerCase() || undefined;
       const requestedNode = args.node_id as string;
       if (!requestedNode) throw new Error("code_impact requires 'node_id'");
       const kind = normalizeImpactKind(args.kind as string | undefined);
@@ -3388,20 +3313,8 @@ export async function handleTool(
       return JSON.stringify({ ...response, evidence }, null, 2);
     }
 
-    case "code_field_lineage": {
-      const language = ((args.language as string | undefined) ?? "cobol").trim().toLowerCase();
-      const fieldName = args.field_name as string | undefined;
-      const qualifiedName = args.qualified_name as string | undefined;
-      const copybook = args.copybook as string | undefined;
-      const lineage = await loadFieldLineageArtifact(wiki, language);
-      const response = buildFieldLineageResponse(lineage, {
-        language,
-        fieldName,
-        qualifiedName,
-        copybook,
-      });
-      return JSON.stringify(response, null, 2);
-    }
+    case "code_field_lineage":
+      return JSON.stringify(await runPluginQuery(wiki, "field_lineage", args), null, 2);
 
     case "code_dataflow_edges": {
       const filePath = args.path as string;
@@ -3527,9 +3440,9 @@ export async function handleTool(
       );
       if (!allowed) {
         throw new Error(
-          `source_path "${args.source_path}" is outside allowed directories. ` +
-          `Allowed: [${wiki.config.allowedSourceDirs.join(", ")}]. ` +
-          `Configure security.allowed_source_dirs in .agent-wiki.yaml to widen access.`
+          `source_path "${args.source_path}" is outside the folders files may be copied from ` +
+          `(${wiki.config.allowedSourceDirs.join(", ")}). Copy the files into one of them, ` +
+          `or add their folder to security.allowed_source_dirs in .agent-wiki.yaml.`
         );
       }
 
@@ -3783,20 +3696,62 @@ export async function handleTool(
       const REBUILD_TOOLS = new Set(["wiki_write", "wiki_delete"]);
       // Tools whose per-call graph/aggregate rebuild should be deferred
       const GRAPH_REBUILD_TOOLS = new Set(["code_parse"]);
+      // Tools that leave wiki pages as they are; any other tool may change them, and the
+      // page map the batch's writes share is read again after it.
+      const PAGE_READ_ONLY_TOOLS = new Set(["wiki_read", "wiki_search", "wiki_list", "wiki_graph", "raw_read", "raw_list", "raw_coverage"]);
+      const batchPages: { current: Map<string, WikiPage> | null } = { current: null };
       let needsRebuild = false;
       let needsTimeline = false;
       let needsGraphRebuild = false;
-      // Carries through any `wiki_admin action:rebuild evidence_report:true`
-      // op from this batch — the end-of-batch rebuild block below regenerates
-      // the report once so the opt-in flag survives dedup.
-      let needsEvidenceReport = false;
-      let needsOkfReport = false;
-      // Deferred entries from rebuild ops that asked for evidence_report:true.
-      // Held by reference so we can mutate them in place on regen failure —
-      // keeps the 1-op→1-result invariant and the established `{ tool, result }`
-      // shape rather than introducing a sibling entry on failure.
-      const rebuildEntriesAwaitingEvidence: Array<Record<string, unknown>> = [];
-      const rebuildEntriesAwaitingOkf: Array<Record<string, unknown>> = [];
+      // wiki_rebuild / wiki_admin action:rebuild ops are held and merged into one full rebuild
+      // (fullRebuild, the one a standalone rebuild runs). It runs before the first later op that
+      // reads the wiki, so that op sees what it would see outside a batch, or at the end. Writes,
+      // deletes and parses can run before it: the rebuild covers what they change.
+      const RUNS_BEFORE_PENDING_REBUILD = new Set([...REBUILD_TOOLS, ...GRAPH_REBUILD_TOOLS]);
+      let pendingRebuild: {
+        entries: Array<Record<string, unknown>>;
+        // Opt-in report flags from any merged op, and the entries that asked for each, so a
+        // regen failure is reported on them in place: one op, one result, same shape.
+        evidenceReport: Array<Record<string, unknown>>;
+        okfReport: Array<Record<string, unknown>>;
+      } | null = null;
+      const runPendingRebuild = async (): Promise<void> => {
+        if (!pendingRebuild) return;
+        const pending = pendingRebuild;
+        pendingRebuild = null;
+        let rebuilt: Awaited<ReturnType<typeof fullRebuild>>;
+        try {
+          rebuilt = await fullRebuild(wiki, {
+            regenerateReport: pending.evidenceReport.length > 0,
+            regenerateOkfReport: pending.okfReport.length > 0,
+          });
+        } catch (err) {
+          // Reported on the rebuild ops, like any failed op; the rest of the batch goes on.
+          const error = err instanceof Error ? err.message : String(err);
+          for (const entry of pending.entries) {
+            delete entry.result;
+            entry.error = error;
+          }
+          return;
+        }
+        const { message, bookkeeping } = rebuilt;
+        for (const entry of pending.entries) entry.result = { ...(entry.result as Record<string, unknown>), message };
+        if (bookkeeping.evidence && !bookkeeping.evidence.ok) {
+          for (const entry of pending.evidenceReport) {
+            entry.result = { ...(entry.result as Record<string, unknown>), evidenceReport: { ok: false, error: bookkeeping.evidence.error } };
+          }
+        }
+        if (bookkeeping.okf && !bookkeeping.okf.ok) {
+          for (const entry of pending.okfReport) {
+            entry.result = { ...(entry.result as Record<string, unknown>), okfReport: { ok: false, error: bookkeeping.okf.error } };
+          }
+        }
+        // The full rebuild covered every change before it.
+        needsRebuild = false;
+        needsTimeline = false;
+        needsGraphRebuild = false;
+        batchPages.current = null;
+      };
 
       const results: Array<Record<string, unknown>> = [];
       for (const op of ops) {
@@ -3804,36 +3759,27 @@ export async function handleTool(
           results.push({ tool: op.tool, error: "Cannot nest batch operations" });
           continue;
         }
-        // Deduplicate wiki_rebuild / wiki_admin action:rebuild — defer to end-of-batch full rebuild
         const isRebuild = op.tool === "wiki_rebuild" ||
           (op.tool === "wiki_admin" && (op.args?.action === "rebuild"));
         if (isRebuild) {
-          needsRebuild = true;
-          needsTimeline = true;
           const entry: Record<string, unknown> = {
             tool: op.tool,
-            result: { ok: true, deferred: "merged into end-of-batch rebuild" },
+            result: { ok: true, deferred: "merged with the batch's other rebuilds; run once, before the next operation that reads the wiki or at the end" },
           };
           results.push(entry);
-          // Match the in-handler `(args.X as boolean) ?? false` convention
-          // (e.g. wiki_lint's apply_fixes) so the same input shape produces
-          // the same behavior across every wiki_admin entry point.
-          const opEvidenceReport = (op.args?.evidence_report as boolean) ?? false;
-          if (opEvidenceReport) {
-            needsEvidenceReport = true;
-            rebuildEntriesAwaitingEvidence.push(entry);
-          }
-          const opOkfReport = (op.args?.okf_report as boolean) ?? false;
-          if (opOkfReport) {
-            needsOkfReport = true;
-            rebuildEntriesAwaitingOkf.push(entry);
-          }
+          pendingRebuild ??= { entries: [], evidenceReport: [], okfReport: [] };
+          pendingRebuild.entries.push(entry);
+          // The in-handler `(args.X as boolean) ?? false` convention, so the same input
+          // behaves the same at every wiki_admin entry point.
+          if ((op.args?.evidence_report as boolean) ?? false) pendingRebuild.evidenceReport.push(entry);
+          if ((op.args?.okf_report as boolean) ?? false) pendingRebuild.okfReport.push(entry);
           continue;
         }
+        if (!RUNS_BEFORE_PENDING_REBUILD.has(op.tool)) await runPendingRebuild();
         try {
           if (needsGraphRebuild && (
             op.tool === "code_impact" ||
-            (op.tool === "code_query" && codeQueryConsumesCompiledArtifacts(op.args ?? {}))
+            (op.tool === "code_query" && codeQueryConsumesCompiledArtifacts(wiki, op.args ?? {}))
           )) {
             rebuildDeferredGraphs(wiki);
             needsGraphRebuild = false;
@@ -3842,6 +3788,8 @@ export async function handleTool(
           const opOpts: HandleToolOpts = {};
           if (REBUILD_TOOLS.has(op.tool)) opOpts.skipRebuild = true;
           if (GRAPH_REBUILD_TOOLS.has(op.tool)) opOpts.skipGraphRebuild = true;
+          if (REBUILD_TOOLS.has(op.tool)) opOpts.batchPages = batchPages;
+          else if (!PAGE_READ_ONLY_TOOLS.has(op.tool)) batchPages.current = null;
           const result = await handleTool(wiki, op.tool, op.args ?? {}, opOpts);
 
           if (REBUILD_TOOLS.has(op.tool)) {
@@ -3874,7 +3822,11 @@ export async function handleTool(
         }
       }
 
-      // Deferred graph rebuild: run once at end of batch for all plugins that parsed files
+      // A rebuild op with nothing that reads the wiki after it runs here, once.
+      await runPendingRebuild();
+
+      // Writes and parses with no rebuild op after them: rebuild the graphs once for all
+      // plugins that parsed files, then the index (and the timeline, for graph pages).
       if (needsGraphRebuild) {
         rebuildDeferredGraphs(wiki);
       }
@@ -3883,38 +3835,12 @@ export async function handleTool(
         const pageCache = wiki.buildPageCache();
         wiki.rebuildIndex(pageCache);
         // Yield to the event loop so the MCP transport can answer client
-        // pings between the two rebuilds. Mirrors the inline rebuild path
-        // (relevant on slow filesystems like OneDrive-synced workspaces).
+        // pings between the two rebuilds (slow filesystems such as
+        // OneDrive-synced workspaces).
         await new Promise((r) => setImmediate(r));
         if (needsTimeline) wiki.rebuildTimeline(pageCache);
-        // Single source of truth for migration + weekly log + optional
-        // regen — same helper the inline rebuild path uses, so the two
-        // produce equivalent side effects (log.md, .agent-wiki/ marker).
-        const bookkeeping = runPostRebuildEvidence(wiki, {
-          regenerateReport: needsEvidenceReport,
-          regenerateOkfReport: needsOkfReport,
-        });
-        if (bookkeeping.evidence && !bookkeeping.evidence.ok) {
-          // Surface failure in-place on the deferred entry so the caller
-          // gets one result per op, keeping `count: results.length` honest
-          // and the shape uniform with the rest of this handler.
-          for (const entry of rebuildEntriesAwaitingEvidence) {
-            const prior = entry.result as Record<string, unknown>;
-            entry.result = {
-              ...prior,
-              evidenceReport: { ok: false, error: bookkeeping.evidence.error },
-            };
-          }
-        }
-        if (bookkeeping.okf && !bookkeeping.okf.ok) {
-          for (const entry of rebuildEntriesAwaitingOkf) {
-            const prior = entry.result as Record<string, unknown>;
-            entry.result = {
-              ...prior,
-              okfReport: { ok: false, error: bookkeeping.okf.error },
-            };
-          }
-        }
+        // Migration + weekly log, as after a full rebuild (log.md, .agent-wiki/ marker).
+        runPostRebuildEvidence(wiki, { regenerateReport: false, regenerateOkfReport: false });
       }
 
       return JSON.stringify({ results, count: results.length }, null, 2);
@@ -3943,11 +3869,14 @@ export async function handleTool(
         case "lint": return handleTool(wiki, "wiki_lint", args, opts);
         case "evidence-report": return handleTool(wiki, "wiki_evidence_report", args, opts);
         case "reconcile": return handleTool(wiki, "wiki_reconcile", args, opts);
+        case "dispute": return handleTool(wiki, "wiki_dispute", args, opts);
+        case "dispute-candidates": return handleTool(wiki, "wiki_dispute_candidates", args, opts);
         case "import": return handleTool(wiki, "wiki_import", args, opts);
         case "export": return handleTool(wiki, "wiki_export", args, opts);
         case "verify": return handleTool(wiki, "wiki_verify", args, opts);
         case "worklist": return handleTool(wiki, "wiki_worklist", args, opts);
-        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | import`);
+        case "status": return handleTool(wiki, "wiki_status", args, opts);
+        default: throw new Error(`Unknown wiki_admin action: "${action}". Expected: init | config | format-check | rebuild | lint | evidence-report | reconcile | dispute | dispute-candidates | import | export | verify | worklist | status`);
       }
     }
 
@@ -3957,9 +3886,8 @@ export async function handleTool(
         case "trace_variable": return handleTool(wiki, "code_trace_variable", args, opts);
         case "impact": return handleTool(wiki, "code_impact", args, opts);
         case "procedure_flow": return handleTool(wiki, "code_procedure_flow", args, opts);
-        case "field_lineage": return handleTool(wiki, "code_field_lineage", args, opts);
         case "dataflow_edges": return handleTool(wiki, "code_dataflow_edges", args, opts);
-        default: throw new Error(`Unknown code_query query_type: "${queryType}". Expected: trace_variable | impact | procedure_flow | field_lineage | dataflow_edges`);
+        default: return JSON.stringify(await runPluginQuery(wiki, queryType, args), null, 2);
       }
     }
 

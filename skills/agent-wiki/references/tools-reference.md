@@ -293,6 +293,16 @@ Returns: `{ pagesChecked, rawChecked, issues: [...], contradictions: [...], reco
 
 Neither page is edited. `evidence.basis` is always `inferred`. After reconciling, `wiki_search` stops flagging that claim as disputed.
 
+**action: dispute** — Record that two pages disagree when lint does not see it. Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor), and optionally `claim` and `note`. `withdraw: true` withdraws one recorded by mistake.
+Returns: `{ ok, dispute_page, claim, pages, replaced, still_disputed, next }`
+
+From then on the pair counts as a contradiction: lint reports it, search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes.
+
+**action: dispute-candidates** — Pairs of passages from related pages that are likely to be about the same thing, for you to judge. `limit` (default 10), `page` (only its pairs), `max_chars` (default 1000).
+Returns: `{ candidates: [{ id, score, page_a, page_b, passage_a, passage_b, section_a?, section_b?, shared, related_by, truncated? }], total, judged_no_conflict, how }`
+
+Read each pair. If the passages disagree, record it with `dispute`, copying the sentences as excerpts. If not, call again with `no_conflict: [ids]` and `by`: those pairs are not proposed again until one of their passages changes. The ids must come from the last answer; an unknown id refuses the call and records nothing.
+
 **action: import** — Import an OKF v0.3 bundle from `path` (a directory or .zip on the server's machine) into wiki/. Run with `dry_run: true` first.
 
 Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, other_markdown, assets }, imported: [...], skipped: [{ path, reason }], conflicts: [...], refused?, findings: [{ level, code, path, line?, message }] }`
@@ -368,7 +378,9 @@ Parse source file into structured knowledge.
 }
 ```
 
-Supported: COBOL (.cbl, .cob, .cpy)
+Supported: COBOL (.cbl, .cob, .cpy) and JCL (.jcl, .proc, .prc)
+
+JCL: parse the jobs, the cataloged PROCs and the INCLUDE members; each job is read with all of them (symbols substituted, PROCs expanded, overrides applied). Pages: `jcl/jobs/<job>.md`, `jcl/procs/<proc>.md`, `jcl/batch-flow.md`. Parse the COBOL programs as well: job pages then link the programs, and a step's DD names are matched to the program's `SELECT ... ASSIGN TO`. Either order works; parsing one rebuilds what reads it.
 
 Outputs:
 - `raw/parsed/<lang>/<stem>.ast.json` — Language-specific AST
@@ -393,7 +405,7 @@ Query parsed code knowledge.
   "node_id":       "[impact] string — (required) Canonical node ID or logical name (e.g. 'copybook:DATE-UTILS')",
   "kind":          "[impact] string — Node kind: program | copybook | dataset | job | step",
   "max_depth":     "[impact/dataflow_edges] number — Max traversal depth (default: 10)",
-  "language":      "[impact/field_lineage] string — Language plugin to use (default: 'cobol')",
+  "language":      "[impact/field_lineage] string — cobol | jcl. Impact without it reads every parsed language together; field_lineage defaults to 'cobol'",
 
   "procedure":     "[procedure_flow] string — Optional procedure/section/paragraph name to focus traversal from",
   "procedure_kind":"[procedure_flow] string — Optional kind filter: section | paragraph",
@@ -413,7 +425,7 @@ Query parsed code knowledge.
 **query_type: trace_variable** — Traces all references to a variable in a parsed source file.
 Returns: `{ variable, file, references: [...] }`
 
-**query_type: impact** — Queries the compiled knowledge graph for downstream impact. Requires compiled knowledge-graph artifact (run `code_parse` on COBOL files first).
+**query_type: impact** — Queries the compiled knowledge graph for downstream impact. Requires a compiled knowledge-graph artifact (run `code_parse` on COBOL or JCL files first). Without `language`, COBOL and JCL are read together: `copybook:X` → programs → steps (`step:JOB.STEP`, or `step:JOB.STEP.PROCSTEP` inside a PROC) → jobs (`job:JOB`); `dataset:PROD.MASTER` → the steps whose DD names it, their jobs, and the programs whose file is assigned to that DD. A temporary dataset is `dataset:&&NAME@JOB`.
 Returns: `{ query, source, summary, impactedByDepth: [...], diagnostics }`
 
 **query_type: procedure_flow** — Returns section/paragraph PERFORM flow for one source file.
@@ -454,6 +466,6 @@ Execute multiple tool calls in one request.
 }
 ```
 
-Supports any combination of tools. Max 50 operations. wiki_rebuild / wiki_admin action:rebuild are deduplicated (runs once at end). Failures per-operation do not abort the batch.
+Supports any combination of tools. Max 50 operations. wiki_rebuild / wiki_admin action:rebuild ops are merged and run once: before the next op that reads the wiki (a search right after the rebuild sees it), or at the end. It is the same full rebuild as a standalone call, contradiction and source-drift indexes included. Failures per-operation do not abort the batch.
 
 Returns: `{ results: [{ tool, result? | error? }], count: N }`

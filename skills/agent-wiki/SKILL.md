@@ -4,7 +4,7 @@ version: "${VERSION}"
 description: >
   Manage a structured knowledge base with immutable raw sources and a mutable wiki layer.
   Use this skill whenever the user mentions knowledge base, wiki, raw documents, importing
-  documents (Confluence, Jira, URLs, files), searching knowledge, code parsing (COBOL),
+  documents (Confluence, Jira, URLs, files), searching knowledge, code parsing (COBOL, JCL),
   or asks to add/read/write/search/lint knowledge. Also trigger when the user says
   "agent-wiki", "wiki", "knowledge base", "raw sources", "import from confluence",
   "import from jira", "parse COBOL", "trace variable", or any variation. Even if the user
@@ -47,6 +47,13 @@ ls .agent-wiki.yaml 2>/dev/null || echo "not found"
 ```
 
 If not in CWD, use `-w /path/to/config/root` on every call.
+
+## If the server lists only six tools
+
+A server set to `tools: core` lists `raw_ingest`, `raw_read`, `wiki_read`, `wiki_write`,
+`wiki_search` and `wiki_admin` (actions `worklist`, `status`, `lint`, `verify`,
+`reconcile`, `dispute`), and refuses the rest. Work from
+`skills/agent-wiki/references/core-tools.md` then: it covers everything those six do.
 
 ## Available Tools (18)
 
@@ -127,7 +134,16 @@ To see what is due and in which order (pages whose source changed, contradiction
 agent-wiki call wiki_admin '{"action":"worklist"}'
 ```
 
-### 4. Parse COBOL source code
+Lint finds disagreements of a few known shapes (dates, numbers, versions, negations, frontmatter). To look for the others, ask for candidates and judge each pair: record a disagreement with `dispute`, and pass the ids of the pairs that do not disagree back in `no_conflict`, so they are not proposed again:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute-candidates","limit":5}'
+agent-wiki call wiki_admin '{"action":"dispute-candidates","no_conflict":["<id>"],"by":"my-agent/1.0"}'
+```
+
+### 4. Parse COBOL and JCL source code
+
+The code tools need a language plugin. They are off unless the workspace has `plugins: [cobol, jcl]` in `.agent-wiki.yaml` (or `AGENT_WIKI_PLUGINS=cobol,jcl`); without it `code_parse` says which line to add. Do not add the setting unless the user wants their source code compiled.
 
 ```bash
 # First add the source file
@@ -142,6 +158,12 @@ agent-wiki call code_query '{"query_type":"trace_variable","path":"PAYROLL.cbl",
 agent-wiki call code_query '{"query_type":"impact","node_id":"copybook:DATE-UTILS"}'
 agent-wiki call code_query '{"query_type":"procedure_flow","path":"PAYROLL.cbl"}'
 agent-wiki call code_query '{"query_type":"field_lineage","field_name":"CUSTOMER-ID"}'
+
+# JCL: jobs, PROCs and INCLUDE members. With the COBOL programs parsed too,
+# impact runs from a copybook or dataset up to the jobs.
+agent-wiki call code_parse '{"path":"PAYJOB01.jcl"}'
+agent-wiki call code_parse '{"path":"PAYRPT.proc"}'
+agent-wiki call code_query '{"query_type":"impact","node_id":"dataset:PROD.PAYROLL.MASTER"}'
 ```
 
 ## Writing Wiki Pages with Long Content
@@ -168,7 +190,7 @@ ENDJSON
 
 ## Important Notes
 
-- **COBOL auto-parse**: When adding ANY COBOL file (.cbl, .cob, .cpy) via `raw_add`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add a COBOL file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages.
+- **COBOL and JCL auto-parse**: In a workspace with the `cobol` and `jcl` plugins on, when adding ANY COBOL file (.cbl, .cob, .cpy) or JCL file (.jcl, .proc, .prc) via `raw_add`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add such a file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages. For many files, put the `code_parse` calls in one `batch`: the graphs are then built once, at the end.
 - **Raw files are immutable** — once added, they cannot be modified. Use `raw_versions` + `auto_version` for updates.
 - **Wiki pages are mutable** — they represent compiled knowledge that improves over time.
 - **Auto-classification**: `wiki_write` automatically infers `type` and `tags` if missing from frontmatter.

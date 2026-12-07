@@ -218,7 +218,7 @@ export async function writeBodyCapped(response: Response, path: string, policy: 
     await response.body?.cancel();
     throw tooBig();
   }
-  if (!response.body) throw new Error("Empty response body");
+  if (!response.body) throw new Error(`${url} sent no content. Try again later, or download the file yourself and add it with raw_ingest mode add.`);
   let written = 0;
   const counter = new Transform({
     transform(chunk: Buffer, _enc, done) {

@@ -27,9 +27,17 @@ import matter from "gray-matter";
 import { moveToNativeKeys, withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags, isOkfActor, okfTrust, parseOkfTimestamp, readVerified, sameContent, type OkfTrust } from "./okf-compat.js";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
+import { BUNDLED_PLUGIN_IDS } from "./plugins.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
 import { extractText, extractDocument, guessMime } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
+import { claimTokens, dateClaimSubject, mentionsName, resolveReferent, sentenceEnd, sentenceStart } from "./claim-text.js";
+export { claimTokens, dateClaimSubject, resolveReferent } from "./claim-text.js";
+import {
+  affirmedClaims, frontmatterValues, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
+  polarClaims, claimProseOf, sameDate, sameMeasure, sameThing, sameVersion, scopesDiffer, unitTable, versionClaims,
+  type ConfiguredUnit, type NumberClaim, type PageClaims, type PolarClaim, type Sentence, type UnitTable, type VersionClaim,
+} from "./claims.js";
 import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
 import { DEFAULT_FETCH_POLICY, guardedFetch, writeBodyCapped, type FetchPolicy } from "./fetch-guard.js";
 import { EmbeddingUnavailableError } from "./embeddings.js";
@@ -64,6 +72,8 @@ export interface RawDocument {
 export interface LintIssue {
   severity: "error" | "warning" | "info";
   page: string;
+  /** For a contradiction: the other page of the pair. */
+  otherPage?: string;
   message: string;
   suggestion?: string;
   autoFixable: boolean;
@@ -83,6 +93,11 @@ export interface LintReport {
 
 export interface Contradiction {
   claim: string;         // what's being contradicted
+  /** How it was found: a date claim ("released in 2019"), a measured number, a required
+   *  version ("requires Java 17"), a statement and its negation ("supports batch mode",
+   *  "does not support batch mode"), a frontmatter value, or a dispute somebody recorded
+   *  with wiki_admin action:dispute. */
+  kind?: "date" | "number" | "version" | "negation" | "attribute" | "recorded";
   /** What both statements are about, in lower case: "yolo", "product 3". */
   subject?: string;
   pageA: string;         // first page
@@ -207,8 +222,99 @@ export function isReconciliationPage(page: Pick<WikiPage, "frontmatter">): boole
   return Array.isArray(page.frontmatter.reconciles);
 }
 
+/** A page that records a dispute somebody noticed between two pages (wiki_admin dispute). */
+export function isDisputePage(page: Pick<WikiPage, "frontmatter">): boolean {
+  return Array.isArray(page.frontmatter.disputes);
+}
+
+/** The claim label of a dispute recorded without one. */
+export const DEFAULT_DISPUTE_CLAIM = "recorded dispute";
+
+/** Passage text as compared with a page: runs of white space count as one space, so a
+ *  line break in the page does not stop an excerpt from matching. */
+export function normalizePassage(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+/** The two sides of a dispute page, or null when its frontmatter is not well formed. */
+export function disputeSides(page: Pick<WikiPage, "frontmatter">): Array<{ page: string; excerpt: string }> | null {
+  const sides = page.frontmatter.disputes;
+  if (!Array.isArray(sides) || sides.length !== 2) return null;
+  const out = sides.map((s) => {
+    const side = s as Record<string, unknown> | null;
+    return side && typeof side === "object" ? { page: String(side.page ?? ""), excerpt: String(side.excerpt ?? "") } : null;
+  });
+  return out.every((s) => s && s.page && s.excerpt) ? (out as Array<{ page: string; excerpt: string }>) : null;
+}
+
+/**
+ * Disputes recorded in `pages` that are still open. One is
+ * closed when it was withdrawn, or when either excerpt no longer occurs in its page: the
+ * page was changed at that point, so nobody has to remember to close it.
+ */
+function recordedDisputes(pages: Map<string, WikiPage>): Contradiction[] {
+  const out: Contradiction[] = [];
+  for (const page of pages.values()) {
+    const meta = (page.frontmatter.dispute ?? {}) as Record<string, unknown>;
+    if (!isDisputePage(page) || meta.withdrawn) continue;
+    const sides = disputeSides(page);
+    if (!sides) continue;
+    const [a, b] = sides as [{ page: string; excerpt: string }, { page: string; excerpt: string }];
+    const pageA = pages.get(a.page);
+    const pageB = pages.get(b.page);
+    if (!pageA || !pageB) continue;
+    if (!normalizePassage(pageA.content).includes(normalizePassage(a.excerpt))) continue;
+    if (!normalizePassage(pageB.content).includes(normalizePassage(b.excerpt))) continue;
+    const claim = typeof meta.claim === "string" && meta.claim.trim() ? meta.claim.trim() : DEFAULT_DISPUTE_CLAIM;
+    out.push({ claim, kind: "recorded", pageA: a.page, excerptA: a.excerpt, pageB: b.page, excerptB: b.excerpt, severity: "error" });
+  }
+  return out;
+}
+
+/** Whether two pages are close enough for their claims to be compared: they share a tag,
+ *  or one links to the other. */
+export function pagesRelated(a: string, pA: Pick<WikiPage, "tags" | "links">, b: string, pB: Pick<WikiPage, "tags" | "links">): boolean {
+  if (pA.tags.some((t) => pB.tags.includes(t))) return true;
+  const slugA = basename(a, ".md");
+  const slugB = basename(b, ".md");
+  const pathA = a.replace(/\.md$/, "");
+  const pathB = b.replace(/\.md$/, "");
+  return pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB)
+    || pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
+}
+
+/**
+ * Whether the reconciliation page's decision on a recorded dispute's claim judged the
+ * passages the dispute names now. Recordings without a claim of their own share one label,
+ * so a decision on passages that have since changed must not settle a dispute recorded
+ * later about the new ones. A page without the passages it judged settles the claim by
+ * its name, as before.
+ */
+function decidedOn(resolution: WikiPage | undefined, c: Contradiction): boolean {
+  const decisions = resolution?.frontmatter.decisions;
+  if (!Array.isArray(decisions)) return true;
+  const d = (decisions as Array<Record<string, unknown> | null>).find((x) => x !== null && typeof x === "object" && String(x.claim) === c.claim);
+  if (!d || typeof d.kept_excerpt !== "string" || typeof d.superseded_excerpt !== "string") return true;
+  const judged = [d.kept_excerpt, d.superseded_excerpt].map(normalizePassage).sort();
+  const disputed = [c.excerptA, c.excerptB].map(normalizePassage).sort();
+  return judged[0] === disputed[0] && judged[1] === disputed[1];
+}
+
 function contradictionPairKey(a: string, b: string): string {
   return [a, b].sort().join("\u0000");
+}
+
+/** Decisions by pair of pages and claim: the reconciliation page, and the subject the
+ *  decision is about when it names one. */
+type Settled = Map<string, Map<string, Array<{ resolution: string; subject?: string }>>>;
+
+/** The reconciliation page that settles `c` under `label`: a decision about its subject,
+ *  or one that names no subject (as pages written before decisions had one do). The same
+ *  label can stand for claims about two things ("Service A requires Java ?" and "Service B
+ *  requires Java ?" are both "requires java ?"); a decision about one settles only it. */
+function settledBy(settled: Settled, c: Contradiction, label: string): string | undefined {
+  return settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(label)
+    ?.find((d) => d.subject === undefined || d.subject === c.subject)?.resolution;
 }
 
 // ── Claim subjects ──────────────────────────────────────────────
@@ -224,137 +330,6 @@ function contradictionPairKey(a: string, b: string): string {
  *  5,000 sibling pages once produced more JSON than a string can hold). */
 export const MAX_DETECTED_CONTRADICTIONS = 10_000;
 
-/** Words between a subject and its verb: "Kubernetes was first released". */
-const SUBJECT_TRAILING_WORDS = new Set([
-  "was", "were", "is", "are", "be", "been", "being", "has", "have", "had",
-  "first", "originally", "initially", "officially", "publicly", "formally", "commercially",
-  "also", "later", "then", "eventually", "finally", "only", "reportedly", "actually",
-  "which", "that", "who", "and",
-]);
-const SUBJECT_LEADING_WORDS = new Set(["the", "a", "an"]);
-/** A subject that is only one of these points back to something named earlier. */
-const SUBJECT_PRONOUNS = new Set(["it", "they", "he", "she", "we", "i"]);
-/** A subject that starts with one of these is the thing named earlier ("this paper"). */
-const SUBJECT_DEMONSTRATIVES = new Set(["this", "these", "that", "those", "our", "my"]);
-/** A subject that starts with one of these is a part of the thing named earlier
- *  ("its successor"): the earlier name, then the rest. */
-const SUBJECT_POSSESSIVES = new Set(["its", "their", "his", "her"]);
-
-/** Lower-cased word tokens of Markdown text. Link targets become their visible text and
- *  parenthesised asides are dropped, so "[[k8s|Kubernetes]] (K8s)" reads as "kubernetes". */
-export function claimTokens(text: string): string[] {
-  const plain = text
-    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target: string, label?: string) =>
-      label ?? (target.split("/").pop() ?? target).replace(/[-_]/g, " "))
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\([^)]*\)/g, " ");
-  return (plain.match(/[\p{L}\p{N}]+(?:[.'’+-][\p{L}\p{N}]+)*\+*/gu) ?? []).map((t) => t.toLowerCase());
-}
-
-/** Start of the sentence that contains `idx`: just after the last line break or
- *  sentence-ending mark before it. */
-function sentenceStart(text: string, idx: number): number {
-  for (let i = idx - 1; i >= 0; i--) {
-    const ch = text[i]!;
-    if (ch === "\n" || ch === "。" || ch === "！" || ch === "？") return i + 1;
-    if ((ch === "." || ch === "!" || ch === "?") && i + 1 < idx && /\s/.test(text[i + 1]!)) return i + 1;
-  }
-  return 0;
-}
-
-/** End of the sentence that contains `idx` (exclusive). */
-function sentenceEnd(text: string, idx: number): number {
-  for (let i = idx; i < text.length; i++) {
-    const ch = text[i]!;
-    if (ch === "\n" || ch === "。" || ch === "！" || ch === "？") return i;
-    if ((ch === "." || ch === "!" || ch === "?") && (i + 1 === text.length || /\s/.test(text[i + 1]!))) return i;
-  }
-  return text.length;
-}
-
-/**
- * What a date claim is about: the words between the start of its clause and its verb, with
- * auxiliaries ("was first") and a leading article taken off. When the clause before the verb
- * holds nothing ("YOLO, which was released in 2015"), the first clause that holds something
- * is used.
- *
- * Returns `{ refers: true }` when the subject points back ("It", "This paper") and
- * `{ refers: true, rest }` for a part of something named earlier ("Its successor").
- * Returns null when the sentence names nothing before the verb ("Released in 2015.").
- */
-export function dateClaimSubject(
-  text: string,
-  verbIdx: number,
-): { subject: string } | { refers: true; rest?: string } | null {
-  const before = text.slice(sentenceStart(text, verbIdx), verbIdx).replace(/\([^)]*\)/g, " ");
-  const segments = before.split(/[,;:|()–—]|\s-\s/);
-  const clean = (segment: string): string[] => {
-    const tokens = claimTokens(segment);
-    while (tokens.length > 0 && SUBJECT_TRAILING_WORDS.has(tokens[tokens.length - 1]!)) tokens.pop();
-    while (tokens.length > 0 && SUBJECT_LEADING_WORDS.has(tokens[0]!)) tokens.shift();
-    return tokens;
-  };
-  let tokens = clean(segments[segments.length - 1] ?? "");
-  for (let i = 0; tokens.length === 0 && i < segments.length - 1; i++) tokens = clean(segments[i]!);
-  if (tokens.length === 0) return null;
-  if (tokens.length === 1 && SUBJECT_PRONOUNS.has(tokens[0]!)) return { refers: true };
-  if (SUBJECT_DEMONSTRATIVES.has(tokens[0]!)) return { refers: true };
-  if (SUBJECT_POSSESSIVES.has(tokens[0]!)) {
-    return tokens.length > 1 ? { refers: true, rest: tokens.slice(1).join(" ") } : { refers: true };
-  }
-  return { subject: tokens.join(" ") };
-}
-
-/** Verbs that end the subject of an ordinary sentence: auxiliaries, copulas, modals and the
- *  date-claim verbs. A sentence without one of these is not read for a subject. */
-const SENTENCE_VERB = /\b(?:is|are|was|were|has|have|had|will|would|can|could|may|might|must|shall|should|does|did|became|becomes|remains|remained|published|released|founded|created|introduced|launched|announced|born|died)\b/i;
-
-/** Sentences looked back over to find what "it" refers to. */
-const REFERENT_LOOKBACK = 3;
-
-/**
- * What "it" (or "this paper", or nothing) refers to in the sentence starting at
- * `sentenceAt`: the subject of the sentence before it. A sentence that itself only points
- * back is passed over, up to REFERENT_LOOKBACK sentences. The search stops at a heading,
- * at the start of the text, and at a sentence whose subject cannot be read; `fallback`
- * (the page) is the answer then. A sentence passed over that names a part ("Its
- * successor") keeps that part: the answer is then the successor of what it points to. Stopping there, instead of reaching further back, keeps a
- * subject from an older sentence from being taken for the current one.
- */
-export function resolveReferent(text: string, sentenceAt: number, fallback: string): string {
-  // "Its successor ..." on the way back: the referent is the successor of what that
-  // sentence points to. Parts are collected nearest last: "yolo successor paper".
-  const parts: string[] = [];
-  const withParts = (base: string) => [base, ...parts].join(" ");
-  let end = sentenceAt;
-  for (let n = 0; n < REFERENT_LOOKBACK; n++) {
-    let last = end - 1;
-    while (last >= 0 && /\s/.test(text[last]!)) last--;
-    if (last < 0) break;
-    const start = sentenceStart(text, last);
-    const sentence = text.slice(start, last + 1);
-    if (/^\s*#{1,6}\s/.test(sentence)) break;
-    if (claimTokens(sentence).length === 0) {
-      // A list marker or stray punctuation, not a sentence: step over it.
-      end = start;
-      n--;
-      continue;
-    }
-    const verb = SENTENCE_VERB.exec(sentence);
-    if (!verb) break;
-    const found = dateClaimSubject(sentence, verb.index);
-    if (found === null) break;
-    if ("subject" in found) return withParts(found.subject);
-    if (found.rest) parts.unshift(found.rest);
-    end = start;
-  }
-  return withParts(fallback);
-}
-
-/** True when `tokens` contains the words of `name` in a row. */
-function mentionsName(tokens: string, name: string): boolean {
-  return name !== "" && ` ${tokens} `.includes(` ${name} `);
-}
 
 /** Per-file cache entry for raw integrity verification. */
 interface RawIntegrityCacheEntry {
@@ -396,6 +371,9 @@ export interface RawCoverageReport {
   truncated: boolean;
 }
 
+/** The tool sets an MCP server can list: every tool, or the core six (see server.ts). */
+export type ToolSet = "all" | "core";
+
 export interface WikiConfig {
   /** Where the config file was loaded from (or --wiki-path). */
   configRoot: string;
@@ -410,6 +388,9 @@ export interface WikiConfig {
     checkMissingSources: boolean;
     checkContradictions: boolean;
     checkIntegrity: boolean;
+    /** Units the number rule of contradiction detection knows besides its default set
+     *  (`lint.units`): "rps", or "krps" as 1000 "rps". */
+    units: ConfiguredUnit[];
   };
   /**
    * Directories from which `sourcePath` in rawAdd is allowed to copy files.
@@ -428,6 +409,16 @@ export interface WikiConfig {
   };
   /** Search engine configuration. */
   search: SearchConfig;
+  /** Which tools the MCP server lists (`tools` in .agent-wiki.yaml, or AGENT_WIKI_TOOLS):
+   *  `all` (the default) or `core`, six tools for the common work. The CLI is not limited. */
+  tools: ToolSet;
+  /**
+   * Language plugins this workspace uses (src/plugins.ts), and where that came from:
+   * AGENT_WIKI_PLUGINS (`env`), `plugins` in .agent-wiki.yaml (`config`), or neither
+   * (`default`: none). A workspace that sets neither and has raw/parsed/<id>/ from
+   * before the setting existed keeps those plugins (`parsed`).
+   */
+  plugins: { enabled: string[]; from: "env" | "config" | "parsed" | "default" };
   /** Auto-linking configuration. */
   autoLink: {
     /** When false, wiki_write skips auto-link injection. Default: true. */
@@ -478,6 +469,20 @@ const SYSTEM_PAGES = new Set([
   "evidence-report.md",
 ]);
 
+/** Plugin names from AGENT_WIKI_PLUGINS or `plugins` (a list, or one string of names). */
+function pluginNames(value: unknown): string[] {
+  const items = Array.isArray(value) ? value.map(String) : typeof value === "string" ? value.split(/[\s,]+/) : [];
+  return [...new Set(items.map((s) => s.trim().toLowerCase()).filter(Boolean))];
+}
+
+/** The plugins a workspace uses: see WikiConfig.plugins. */
+function resolvePlugins(env: string | undefined, raw: Record<string, unknown>, rawDir: string): WikiConfig["plugins"] {
+  if (env !== undefined) return { enabled: pluginNames(env), from: "env" };
+  if ("plugins" in raw) return { enabled: pluginNames(raw.plugins), from: "config" };
+  const parsed = BUNDLED_PLUGIN_IDS.filter((id) => existsSync(join(rawDir, "parsed", id)));
+  return parsed.length > 0 ? { enabled: parsed, from: "parsed" } : { enabled: [], from: "default" };
+}
+
 /**
  * Resolve a boolean config flag from (env var, YAML value), with the env var
  * taking precedence. Env var is case-insensitive ("True"/"TRUE" both match);
@@ -498,6 +503,29 @@ function resolveBooleanFlag(envValue: string | undefined, yamlValue: unknown, de
   return defaultValue;
 }
 
+/** The error for adding a file to raw/ under a name that is taken. */
+function rawExists(filename: string): string {
+  return `raw/${filename} already exists, and files in raw/ never change. To add a newer copy, call raw_ingest ` +
+    `again with auto_version: true (it is stored next to it as a new version); to add a different file, give another filename.`;
+}
+
+/** `lint.units` from .agent-wiki.yaml: each entry a unit name, or `{ name, as, factor }`
+ *  for a multiple of another unit. Entries that are neither are ignored. */
+function configuredUnits(value: unknown): ConfiguredUnit[] {
+  if (!Array.isArray(value)) return [];
+  const out: ConfiguredUnit[] = [];
+  for (const entry of value) {
+    if (typeof entry === "string" && entry.trim()) {
+      out.push({ name: entry.trim() });
+    } else if (entry && typeof entry === "object" && typeof (entry as Record<string, unknown>).name === "string") {
+      const e = entry as Record<string, unknown>;
+      const factor = typeof e.factor === "number" && Number.isFinite(e.factor) && e.factor > 0 ? e.factor : undefined;
+      out.push({ name: e.name as string, ...(typeof e.as === "string" ? { as: e.as } : {}), ...(factor ? { factor } : {}) });
+    }
+  }
+  return out;
+}
+
 /** Check if a page path is a system page.
  *  Root-level: index.md, log.md, timeline.md, evidence-report.md.
  *  Nested: any * /index.md — reserved for auto-generated directory indexes. */
@@ -507,6 +535,11 @@ export function isSystemPage(pagePath: string): boolean {
   return normalized.endsWith("/index.md");
 }
 
+/** A page's path as the wiki keys it: forward slashes, no "./" or "x/../" ("./a.md" is "a.md"). */
+export function pageKey(path: string): string {
+  return posix.normalize(path.replace(/\\/g, "/"));
+}
+
 /**
  * Validate that a user-supplied relative path stays within the base directory.
  * Prevents directory traversal attacks (e.g. "../../etc/passwd").
@@ -514,20 +547,20 @@ export function isSystemPage(pagePath: string): boolean {
  */
 export function safePath(base: string, userPath: string): string {
   if (!userPath || typeof userPath !== "string") {
-    throw new Error("Path must be a non-empty string");
+    throw new Error('A path is required, relative to wiki/ or raw/, e.g. "notes/cutoff.md".');
   }
   // Reject absolute paths outright
   if (userPath.startsWith("/") || userPath.startsWith("\\")) {
-    throw new Error(`Absolute paths are not allowed: "${userPath}"`);
+    throw new Error(`"${userPath}" is an absolute path. Give the path relative to wiki/ or raw/, e.g. "notes/cutoff.md".`);
   }
   // Reject null bytes (poison byte attack)
   if (userPath.includes("\0")) {
-    throw new Error("Path contains null bytes");
+    throw new Error("The path contains a null byte. Give a plain path relative to wiki/ or raw/.");
   }
   const resolved = resolve(base, userPath);
   const normalizedBase = resolve(base);
   if (!resolved.startsWith(normalizedBase + "/")) {
-    throw new Error(`Path traversal detected: "${userPath}" escapes the allowed directory`);
+    throw new Error(`"${userPath}" leads outside the folder it has to stay in (wiki/ or raw/). Give a path inside it, without "..".`);
   }
   return resolved;
 }
@@ -635,9 +668,15 @@ export class Wiki {
     }
   }
 
-  /** Load and parse all wiki pages from disk. Used as search index loader. */
+  /**
+   * The pages search indexes: every page but the generated ones (index, log, timeline,
+   * evidence report, folder indexes). Those repeat what the pages say, or say what was done
+   * to them; as hits they crowd out the page that holds the answer, and the length of the
+   * log would shift every score.
+   */
   private loadAllPages(): WikiPage[] {
     return this.listAllPages()
+      .filter((p) => !isSystemPage(p))
       .map((p) => this.read(p))
       .filter((p): p is WikiPage => p !== null);
   }
@@ -742,7 +781,8 @@ _Chronological view of all knowledge in this wiki._
       writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n");
     }
 
-    return new Wiki(configRoot, workspace);
+    // The workspace just made, not one AGENT_WIKI_WORKSPACE would name instead.
+    return new Wiki(configRoot, wsRoot);
   }
 
   // ── Config ────────────────────────────────────────────────────
@@ -822,11 +862,13 @@ _Chronological view of all knowledge in this wiki._
       ? configuredDirs.map(d => resolve(root, d))   // relative to config root
       : [workspace];                                  // secure default
 
+    const rawDir = join(workspace, wikiData.raw_path ?? "raw");
+
     return {
       configRoot: root,
       workspace,
       wikiDir: join(workspace, wikiData.path ?? "wiki"),
-      rawDir: join(workspace, wikiData.raw_path ?? "raw"),
+      rawDir,
       schemasDir: join(workspace, wikiData.schemas_path ?? "schemas"),
       lint: {
         checkOrphans: (lintData.check_orphans as boolean) ?? true,
@@ -834,6 +876,7 @@ _Chronological view of all knowledge in this wiki._
         checkMissingSources: (lintData.check_missing_sources as boolean) ?? true,
         checkContradictions: (lintData.check_contradictions as boolean) ?? true,
         checkIntegrity: (lintData.check_integrity as boolean) ?? true,
+        units: configuredUnits(lintData.units),
       },
       allowedSourceDirs,
       fetch: {
@@ -859,6 +902,8 @@ _Chronological view of all knowledge in this wiki._
       autoLink: {
         enabled: (autoLinkData.enabled as boolean) ?? true,
       },
+      tools: String(process.env.AGENT_WIKI_TOOLS ?? raw.tools ?? "all").trim().toLowerCase() === "core" ? "core" : "all",
+      plugins: resolvePlugins(process.env.AGENT_WIKI_PLUGINS, raw, rawDir),
       evidence: {
         // Default: false. Phase 2a (warn + stamp) is the safe shipping
         // posture; flip this only after the maintainer reviews telemetry
@@ -919,9 +964,9 @@ _Chronological view of all knowledge in this wiki._
     );
     if (!allowed) {
       throw new Error(
-        `sourcePath "${originalPath}" is outside allowed directories. ` +
-        `Allowed: [${this.config.allowedSourceDirs.join(", ")}]. ` +
-        `Configure security.allowed_source_dirs in .agent-wiki.yaml to widen access.`
+        `source_path "${originalPath}" is outside the folders files may be copied from ` +
+        `(${this.config.allowedSourceDirs.join(", ")}). Copy the file into one of them, or pass its ` +
+        `text as content, or add its folder to security.allowed_source_dirs in .agent-wiki.yaml.`
       );
     }
   }
@@ -950,8 +995,8 @@ _Chronological view of all knowledge in this wiki._
 
     if (filtered.length === 0) {
       throw new Error(
-        `No files found in directory "${dirPath}"` +
-        (opts.pattern ? ` matching pattern "${opts.pattern}"` : "")
+        `No files found in the folder "${dirPath}"` +
+        (opts.pattern ? ` matching "${opts.pattern}". Check the path and the pattern.` : ". Check the path.")
       );
     }
 
@@ -1018,7 +1063,7 @@ _Chronological view of all knowledge in this wiki._
 
     // Immutability guard — never overwrite existing raw files
     if (existsSync(rawPath)) {
-      throw new Error(`Raw file already exists: ${actualFilename}. Raw files are immutable.`);
+      throw new Error(rawExists(actualFilename));
     }
 
     mkdirSync(dirname(rawPath), { recursive: true });
@@ -1031,11 +1076,11 @@ _Chronological view of all knowledge in this wiki._
       const resolvedSource = resolve(opts.sourcePath);
       this._validateSourcePath(resolvedSource, opts.sourcePath);
       if (!existsSync(resolvedSource)) {
-        throw new Error("Either content or a valid sourcePath is required");
+        throw new Error(`source_path "${opts.sourcePath}" does not exist on this machine. Check the path, or pass the text as content.`);
       }
       copyFileSync(resolvedSource, rawPath);
     } else {
-      throw new Error("Either content or a valid sourcePath is required");
+      throw new Error("Nothing to add: give content (the text of the file) or source_path (a file on this machine).");
     }
 
     // Compute hash and size
@@ -1096,6 +1141,26 @@ _Chronological view of all knowledge in this wiki._
     }
 
     return `${root}_v${maxVersion + 1}${ext}`;
+  }
+
+  /**
+   * Record a file that was put into raw/ without raw_ingest: write its metadata sidecar
+   * from the file as it is now, so that later changes to it are noticed. Where it came
+   * from is not known and is not made up.
+   */
+  rawRecord(relativePath: string): RawDocument {
+    const fullPath = safePath(this.config.rawDir, relativePath);
+    const buf = readFileSync(fullPath);
+    const doc: RawDocument = {
+      path: relativePath,
+      downloadedAt: statSync(fullPath).mtime.toISOString(),
+      sha256: createHash("sha256").update(buf).digest("hex"),
+      size: buf.length,
+      mimeType: guessMime(relativePath),
+      description: "Found in raw/ without a record; recorded by lint as it was then. Where it came from is not known.",
+    };
+    writeFileSync(fullPath + ".meta.yaml", yaml.dump(doc, { lineWidth: 100 }));
+    return doc;
   }
 
   /**
@@ -1543,7 +1608,7 @@ _Chronological view of all knowledge in this wiki._
     // ── Immutability guard ──
     const rawPath = safePath(this.config.rawDir, inferredFilename);
     if (existsSync(rawPath)) {
-      throw new Error(`Raw file already exists: ${inferredFilename}. Raw files are immutable.`);
+      throw new Error(rawExists(inferredFilename));
     }
 
     mkdirSync(dirname(rawPath), { recursive: true });
@@ -1554,7 +1619,7 @@ _Chronological view of all knowledge in this wiki._
     });
 
     if (!response.ok) {
-      throw new Error(`Download failed: HTTP ${response.status} ${response.statusText} — ${resolvedUrl}`);
+      throw new Error(`Download failed: ${resolvedUrl} answered HTTP ${response.status} ${response.statusText}. Check the URL; if the site needs a login, download the file yourself and add it with raw_ingest mode add.`);
     }
 
     // Update filename extension based on content-type if it was generic
@@ -1624,7 +1689,7 @@ _Chronological view of all knowledge in this wiki._
     // Re-check with potentially updated filename
     const finalPath = safePath(this.config.rawDir, inferredFilename);
     if (finalPath !== rawPath && existsSync(finalPath)) {
-      throw new Error(`Raw file already exists: ${inferredFilename}. Raw files are immutable.`);
+      throw new Error(rawExists(inferredFilename));
     }
 
     // Stream to file, no larger than fetch.max_bytes; a partial file is not left behind.
@@ -1714,9 +1779,41 @@ _Chronological view of all knowledge in this wiki._
       const withMd = fullPath.endsWith(".md") ? fullPath : fullPath + ".md";
       // withMd is derived from already-validated fullPath, so no re-check needed
       if (!existsSync(withMd)) return null;
-      return this.parsePage(relative(this.config.wikiDir, withMd), readFileSync(withMd, "utf-8"));
+      return this.readParsed(withMd, relative(this.config.wikiDir, withMd));
     }
-    return this.parsePage(pagePath, readFileSync(fullPath, "utf-8"));
+    return this.readParsed(fullPath, pagePath);
+  }
+
+  /**
+   * Parsed pages by file, reused while the file is unchanged. Parsing the frontmatter is
+   * most of what reading a page costs, and a write reads every page again (index rebuild,
+   * conflict check), so an unchanged page is parsed once per process. A file counts as
+   * unchanged when its modification time, change time, size and inode are. On a file
+   * system with coarse timestamps a same-size edit within the tick of the last change
+   * keeps all four, so a page read within two seconds of its file's last change is never
+   * reused: it is parsed again until a read comes after that window, and only that read is
+   * kept for reuse (git's "racily clean" entries). Callers must not modify the pages they get.
+   */
+  private parsedPages = new Map<string, { stamp: string; page: WikiPage; settled: boolean }>();
+  private static readonly PARSED_PAGES_MAX = 50_000;
+  private static readonly RACY_MS = 2_000;
+
+  private readParsed(file: string, pagePath: string): WikiPage {
+    const st = statSync(file);
+    const stamp = `${st.mtimeMs}:${st.ctimeMs}:${st.size}:${st.ino}`;
+    const hit = this.parsedPages.get(file);
+    if (hit && hit.settled && hit.stamp === stamp) {
+      return hit.page.path === pagePath ? hit.page : { ...hit.page, path: pagePath };
+    }
+    // Whether the file had been unchanged for the whole window when it was looked at: an
+    // edit after this read then moves the stamp to a later tick.
+    const settled = Date.now() - Math.max(st.mtimeMs, st.ctimeMs) > Wiki.RACY_MS;
+    const page = this.parsePage(pagePath, readFileSync(file, "utf-8"));
+    if (!hit && this.parsedPages.size >= Wiki.PARSED_PAGES_MAX) {
+      this.parsedPages.delete(this.parsedPages.keys().next().value!);
+    }
+    this.parsedPages.set(file, { stamp, page, settled });
+    return page;
   }
 
   /** Write (create or update) a wiki page. Content must include frontmatter.
@@ -1751,7 +1848,7 @@ _Chronological view of all knowledge in this wiki._
     }
     // Guard: nested */index.md paths are reserved for auto-generated directory indexes
     if (isSystemPage(pagePath) && !SYSTEM_PAGES.has(pagePath)) {
-      throw new Error(`Cannot write to reserved path: ${pagePath}. Nested */index.md is auto-generated by wiki_rebuild.`);
+      throw new Error(`${pagePath} is generated from the pages in its folder and rewritten on every rebuild. Write to another page in that folder; it will be listed there.`);
     }
 
     const fullPath = safePath(this.config.wikiDir, pagePath);
@@ -1829,18 +1926,16 @@ _Chronological view of all knowledge in this wiki._
           appendWriteEvent(this.config.workspace, "rejected", now);
           if (isLegacy) {
             throw new Error(
-              `wiki_write rejected: \`${pagePath}\` is tagged \`legacyUnsupported\` `
-              + `and updating it requires resolving its evidence status. `
-              + `Either add \`sources: [raw/...]\` to ground the page, or set \`synthesis: true\` `
-              + `if it genuinely synthesizes already-grounded sources. `
+              `${pagePath} was not written: this workspace accepts only pages that say what they rest on, `
+              + `and this page, written before that rule, still names no sources (legacyUnsupported). `
+              + `Add sources: [raw/...] for the raw files it is written from, or synthesis: true if it only combines other pages. `
               + `Reading the page is unaffected.`
             );
           }
           throw new Error(
-            `wiki_write rejected: \`${pagePath}\` has no \`sources\` and no \`synthesis: true\`. `
-            + `Either add \`sources: [raw/...]\` to ground the page in indexed material, `
-            + `or set \`synthesis: true\` if this page genuinely synthesizes already-grounded sources. `
-            + `(Evidence-first phase 2b is enabled — see docs/evidence-envelope.md.)`
+            `${pagePath} was not written: this workspace accepts only pages that say what they rest on `
+            + `(evidence.reject_unsupported_writes), and it names no sources. `
+            + `Add sources: [raw/...] for the raw files it is written from, or synthesis: true if it only combines other pages.`
           );
         } else if (isLegacy) {
           // Phase 2a warn mode: preserve the legacy marker, never stamp
@@ -1884,12 +1979,7 @@ _Chronological view of all knowledge in this wiki._
     // write, which is what re-seals a page when it is edited. Skipped for internal
     // state-restoring writes, which must not count as the author re-reading the sources.
     if (!isSystemPage(pagePath) && !opts?._bypassEvidenceClassification) {
-      const sealed: Record<string, string> = {};
-      for (const src of readSources(parsed.data.sources)) {
-        const rawPath = rawPathOfSource(src);
-        const sha = rawPath === null ? undefined : this.rawSha(rawPath);
-        if (sha) sealed[src] = sha;
-      }
+      const sealed = this.sourceSeals(parsed.data.sources);
       if (Object.keys(sealed).length > 0) parsed.data.sources_sha = sealed;
       else delete parsed.data.sources_sha;
       // Writing the page is the author's re-check: drift carried in from an export is settled.
@@ -1924,6 +2014,7 @@ _Chronological view of all knowledge in this wiki._
     // Reconstruct content with updated frontmatter
     const finalContent = matter.stringify(parsed.content, parsed.data);
     writeFileSync(fullPath, finalContent.trimEnd() + "\n");
+    this.parsedPages.delete(fullPath);
 
     this.searchEngine.invalidate();
 
@@ -2034,11 +2125,12 @@ _Chronological view of all knowledge in this wiki._
   delete(pagePath: string): boolean {
     // Guard: never delete system pages
     if (isSystemPage(pagePath)) {
-      throw new Error(`Cannot delete system page: ${pagePath}`);
+      throw new Error(`${pagePath} is generated by agent-wiki (an index, the log or the timeline) and cannot be deleted; it is rewritten from the other pages.`);
     }
     const fullPath = safePath(this.config.wikiDir, pagePath);
     if (!existsSync(fullPath)) return false;
     unlinkSync(fullPath);
+    this.parsedPages.delete(fullPath);
     this.searchEngine.invalidate();
 
     // Remove from title index cache
@@ -2175,6 +2267,7 @@ _Chronological view of all knowledge in this wiki._
    *
    *  @param applyFixes  When true, automatically fix `autoFixable` issues:
    *    - Missing frontmatter → auto-classify + inject title/type/tags
+   *    - A raw file without a metadata record → record it as it is now
    *  Returns `fixed` count of pages that were automatically repaired. */
   lint(applyFixes = false): LintReport & { fixed: number; fixedPages: string[] } {
     const pages = this.listAllPages();
@@ -2240,8 +2333,8 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "warning",
             page: pagePath,
-            message: "Missing YAML frontmatter",
-            suggestion: "Add frontmatter with title, type, tags, and sources",
+            message: "The page has no frontmatter (the block between --- lines at the top), so it has no title, type or sources.",
+            suggestion: "Run lint with apply_fixes: true to add a title, type and tags, then add the raw files it is written from as sources: [raw/...].",
             autoFixable: true,
             category: "structure",
           });
@@ -2253,8 +2346,8 @@ _Chronological view of all knowledge in this wiki._
         report.issues.push({
           severity: "warning",
           page: pagePath,
-          message: "Missing or auto-generated title",
-          suggestion: "Add a meaningful title in frontmatter",
+          message: "The page has no title of its own; it is shown under its file name.",
+          suggestion: "Add title: <what the page is about> to its frontmatter and write it again.",
           autoFixable: false,
           category: "structure",
         });
@@ -2277,9 +2370,9 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "warning",
             page: pagePath,
-            message: "Orphan page — no other pages link here",
-            suggestion: `Add [[${fullSlug}]] to related pages or index.md`,
-            autoFixable: true,
+            message: "No other page links here, so the page is found only by search.",
+            suggestion: `Link it from a related page with [[${fullSlug}]].`,
+            autoFixable: false,
             category: "orphan",
           });
         }
@@ -2293,8 +2386,8 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "error",
             page: pagePath,
-            message: `Broken link: ${link}.md`,
-            suggestion: `Create ${link.slice(1)}.md or fix the link`,
+            message: `The link to ${link.slice(1)}.md leads to no page.`,
+            suggestion: `Create ${link.slice(1)}.md, or change the link to a page that exists.`,
             autoFixable: false,
             category: "broken-link",
           });
@@ -2310,12 +2403,12 @@ _Chronological view of all knowledge in this wiki._
         const searchQuery = bareLink.replace(/-/g, " ");
         const candidates = this.search(searchQuery, 3).map(r => r.path);
         const suggestion = candidates.length > 0
-          ? `Did you mean: ${candidates.join(", ")}? Or create ${link}.md`
-          : `Create ${link}.md or fix the link`;
+          ? `If one of ${candidates.join(", ")} is meant, link that; otherwise create ${linkPath}.`
+          : `Create ${linkPath}, or change the link to a page that exists.`;
         report.issues.push({
           severity: "error",
           page: pagePath,
-          message: `Broken link: [[${link}]]`,
+          message: `The link [[${link}]] leads to no page.`,
           suggestion,
           autoFixable: false,
           category: "broken-link",
@@ -2328,8 +2421,8 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "info",
             page: pagePath,
-            message: "No sources listed — claims are not traceable to raw documents",
-            suggestion: "Add sources to frontmatter linking to raw/ files or URLs",
+            message: "The page names no sources, so nothing in it can be traced back to a raw file.",
+            suggestion: "Add sources: [raw/<file>] to its frontmatter for the raw files it is written from, or synthesis: true if it only combines other pages.",
             autoFixable: false,
             category: "missing-source",
           });
@@ -2350,8 +2443,8 @@ _Chronological view of all knowledge in this wiki._
             report.issues.push({
               severity: "error",
               page: pagePath,
-              message: `Synthesis source missing: ${src}`,
-              suggestion: `The page this synthesis derives from no longer exists. Review and update.`,
+              message: `${src}, which this page is derived from, no longer exists.`,
+              suggestion: "Check what this page took from it: rewrite or remove that part, and take it out of derived_from.",
               autoFixable: false,
               category: "integrity",
             });
@@ -2369,8 +2462,8 @@ _Chronological view of all knowledge in this wiki._
             report.issues.push({
               severity: "info",
               page: pagePath,
-              message: `Stale content — last modified ${ageDays} days ago`,
-              suggestion: "Review and update if needed",
+              message: `The page has not changed for ${ageDays} days.`,
+              suggestion: `Check it against its sources. If it still holds, nothing needs doing; lint.check_stale_days (now ${this.config.lint.checkStaleDays}) sets when this is reported.`,
               autoFixable: false,
               category: "stale",
             });
@@ -2404,8 +2497,9 @@ _Chronological view of all knowledge in this wiki._
         report.issues.push({
           severity: c.severity,
           page: c.pageA,
-          message: `Contradiction with [[${basename(c.pageB, ".md")}]]: ${c.claim}${c.subject ? ` (about "${c.subject}")` : ""}`,
-          suggestion: `"${c.excerptA}" vs "${c.excerptB}" — review and resolve`,
+          message: `Disagrees with ${c.pageB}${c.subject ? ` about "${c.subject}"` : ""} (${c.claim}): this page says "${c.excerptA}", ${c.pageB} says "${c.excerptB}".`,
+          suggestion: `Check both against their sources, then settle it with wiki_admin action reconcile, page_a ${c.pageA}, page_b ${c.pageB}, and the page that is right as winner.`,
+          otherPage: c.pageB,
           autoFixable: false,
           category: "contradiction",
         });
@@ -2419,8 +2513,8 @@ _Chronological view of all knowledge in this wiki._
         report.issues.push({
           severity: "warning",
           page: pagePath,
-          message: `Cited source ${d.source} ${describeSourceDrift(d)}`,
-          suggestion: "Check the page against the current source, then write it again to re-seal",
+          message: `${d.source}, which this page cites, ${describeSourceDrift(d)}.`,
+          suggestion: "Read the current source, correct the page and write it again; the write records the source as it is now.",
           autoFixable: false,
           category: "source-drift",
         });
@@ -2437,17 +2531,23 @@ _Chronological view of all knowledge in this wiki._
           report.issues.push({
             severity: "error",
             page: `raw/${r.path}`,
-            message: "Raw file corrupted — SHA-256 mismatch",
-            suggestion: "Re-download the original source",
+            message: `raw/${r.path} was changed after it was added: its content no longer matches the fingerprint (SHA-256) recorded then. Pages that cite it may describe what it said before.`,
+            suggestion: "Files in raw/ must not change. Put the original back (from version control, or from where it came); to keep the new content instead, add it under a new name with raw_ingest and rewrite the pages that cite it.",
             autoFixable: false,
             category: "integrity",
           });
         } else if (r.status === "missing-meta") {
+          if (applyFixes) {
+            this.rawRecord(r.path);
+            fixed++;
+            fixedPages.push(`raw/${r.path}`);
+            continue;
+          }
           report.issues.push({
             severity: "warning",
             page: `raw/${r.path}`,
-            message: "Raw file has no metadata sidecar (.meta.yaml)",
-            suggestion: "Use raw_add to properly register this file",
+            message: `raw/${r.path} has no record of where it came from: it was put into raw/ directly, not with raw_ingest, so its fingerprint and source were never recorded.`,
+            suggestion: "Run lint with apply_fixes: true to record it as it is now, or move it out of raw/ and add it with raw_ingest to record where it came from.",
             autoFixable: true,
             category: "integrity",
           });
@@ -2462,162 +2562,200 @@ _Chronological view of all knowledge in this wiki._
 
   // ── Contradiction detection ───────────────────────────────────
 
-  /** Normalize a numeric value + unit to a canonical (value, unit) pair.
-   *  Collapses scale suffixes (million/billion/k) and ms→s so that
-   *  "1000 ms" and "1 s", or "5 billion" and "5000 million", are not
-   *  falsely reported as contradictions. */
-  private static normalizeUnit(rawValue: string, rawUnit: string): { value: number; unit: string } {
-    const v = parseFloat(rawValue);
-    const u = rawUnit.toLowerCase().trim();
-    if (u === "ms") return { value: v / 1000, unit: "s" };
-    if (u === "million") return { value: v * 1e6, unit: "count" };
-    if (u === "billion") return { value: v * 1e9, unit: "count" };
-    if (u === "k") return { value: v * 1e3, unit: "count" };
-    return { value: v, unit: u };
+  /** The unit table for the configured units, built once per configuration. */
+  private units(): UnitTable {
+    if (this.unitTableFor !== this.config.lint.units) {
+      this.unitTableCache = unitTable(this.config.lint.units);
+      this.unitTableFor = this.config.lint.units;
+    }
+    return this.unitTableCache!;
   }
+  private unitTableCache: UnitTable | null = null;
+  private unitTableFor: ConfiguredUnit[] | null = null;
 
-  /** Normalize unit abbreviations in a context string so that keys
-   *  derived from "1000 ms latency" and "1 s latency" are identical. */
-  private static normalizeUnitText(text: string): string {
-    return text
-      .replace(/\bms\b/gi, "s")
-      .replace(/\bmillion\b/gi, "count")
-      .replace(/\bbillion\b/gi, "count")
-      .replace(/\bk\b/g, "count");
+  /** What the detector reads out of each page, kept while the parsed page is: read() hands
+   *  out the same object until the file changes, so a write reads the claims of the pages
+   *  around it from here instead of from their text. */
+  private claimCache = new WeakMap<WikiPage, PageClaims & { path: string; units: UnitTable }>();
+
+  private pageClaims(pagePath: string, page: WikiPage, units: UnitTable): PageClaims {
+    const hit = this.claimCache.get(page);
+    if (hit && hit.path === pagePath && hit.units === units) return hit;
+    const content = claimProseOf(page.content);
+    const pageTitle = page.title || basename(pagePath, ".md").replace(/[-_]/g, " ");
+    const subject = pageSubject(pageTitle);
+    const sentences = pageSentences(content);
+
+    // Date claims: "published in 2021", "released March 2021", "born 2021-03-15"
+    const dates: PageClaims["dates"] = [];
+    const datePatterns = content.matchAll(
+      /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi
+    );
+    for (const m of datePatterns) {
+      const idx = m.index ?? 0;
+      const found = dateClaimSubject(content, idx);
+      let dateSubject: string;
+      if (found !== null && "subject" in found) {
+        dateSubject = found.subject;
+      } else {
+        // "It was released", "Released in": what the sentence before is about, else the page.
+        const referent = resolveReferent(content, sentenceStart(content, idx), subject);
+        dateSubject = found?.rest ? `${referent} ${found.rest}` : referent;
+      }
+      const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
+      dates.push({ label, subject: dateSubject, excerpt: m[0]!, value: parseFloat(m[1]!.slice(0, 4)), rawValue: m[1]! });
+    }
+
+    const type = page.frontmatter.type;
+    const identities = typeof type === "string" && type.trim()
+      ? pageIdentities(pageTitle, page.frontmatter).map((id) => `${type.trim().toLowerCase()}\u0000${id}`)
+      : [];
+    const claims: PageClaims = {
+      subject,
+      content,
+      sentences,
+      dates,
+      numbers: numberClaims(content, units),
+      versions: versionClaims(content, subject, sentences),
+      polar: polarClaims(content, subject, sentences),
+      identities,
+    };
+    this.claimCache.set(page, { ...claims, path: pagePath, units });
+    return claims;
   }
 
   /** Detect contradictions between pages.
-   *  Looks for numeric claims, date claims, and factual statements
-   *  that conflict across pages about the same entity/topic.
    *
-   *  Improvements over baseline:
-   *  - Bug fix: uses match.index instead of indexOf (correct context for repeated values)
-   *  - Unit normalization: "1000 ms" and "1 s" are not reported as contradictions
-   *  - Topic isolation: only compares pages that share a tag or link to each other
-   *  - Extended date patterns: ISO dates and "Month YYYY" in addition to bare years
-   *  - Same subject: two statements are compared only when they are about the same thing
-   *    (see dateClaimSubject; for numbers, the page they stand on or the page they name)
-   *  - Bounded: stops after `limit` open contradictions and says so; settled ones are
-   *    sorted out here so that they do not use up the limit
+   *  Each rule groups statements by a key that holds everything two statements must share
+   *  to be about the same fact, and compares the statements within a group (src/claims.ts):
+   *  - date: "released in 2019" and "released in 2021", by predicate and subject (see
+   *    dateClaimSubject); two ISO dates must be the same day, a year and a date the same year
+   *  - number: the same sentence with a different measurement, units normalised ("2 s" and
+   *    "2500 ms"), compared at the precision written ("91%" and "91.2%" agree)
+   *  - version: "requires Java 17" and "requires Java 21"
+   *  - negation: "supports batch mode" and "does not support batch mode", the whole rest of
+   *    the sentence equal
+   *  - attribute: two pages of one type with one title or alias, and different values for a
+   *    frontmatter key
+   *  Only pages that share a tag or link to each other are compared, and only statements
+   *  about one thing: a name, a page the sentence names, or two pages about the same thing.
+   *  Bounded: stops after `limit` open contradictions and says so; settled ones are sorted
+   *  out here so that they do not use up the limit.
    */
   private detectContradictions(
     pageMap: Map<string, WikiPage>,
-    settled: Map<string, Map<string, string>>,
+    settled: Settled,
     limit: number,
+    /** Only pairs that include this page. */
+    focus?: string,
   ): {
     active: Contradiction[];
     reconciled: Array<Contradiction & { resolution: string }>;
     truncated: boolean;
   } {
-    type Claim = { page: string; excerpt: string; value: number; rawValue: string };
+    type Side = { page: string; excerpt: string };
+    type DateClaim = Side & { value: number; rawValue: string };
     const active: Contradiction[] = [];
     const reconciled: Array<Contradiction & { resolution: string }> = [];
     let truncated = false;
 
-    // Date claims are grouped by predicate and subject, so only statements about the same
-    // thing meet. Numeric claims are grouped by their surrounding words and compared below
-    // on what they are about.
-    const dateClaims = new Map<string, { label: string; subject: string; entries: Claim[] }>();
-    const numericClaims = new Map<string, Array<Claim & { sentence: string }>>();
-    const titles = new Map<string, string>();
+    const dateClaims = new Map<string, { label: string; subject: string; entries: DateClaim[] }>();
+    const numericClaims = new Map<string, Array<Side & NumberClaim>>();
+    const versionGroups = new Map<string, Array<Side & VersionClaim>>();
+    const polarGroups = new Map<string, Array<Side & PolarClaim>>();
+    const negated: PolarClaim[] = [];
+    const identities = new Map<string, string[]>();
+    const subjects = new Map<string, string>();
+    const prose = new Map<string, { content: string; sentences: Sentence[] }>();
+    const units = this.units();
+    const push = <T>(groups: Map<string, T[]>, key: string, entry: T) => {
+      const list = groups.get(key);
+      if (list) list.push(entry);
+      else groups.set(key, [entry]);
+    };
 
     for (const [pagePath, page] of pageMap) {
       if (isSystemPage(pagePath)) continue;
-      // A reconciliation page quotes both sides; it is not a third claim.
-      if (isReconciliationPage(page)) continue;
-      const content = page.content;
-      const title = claimTokens(page.title || basename(pagePath, ".md").replace(/[-_]/g, " ")).join(" ");
-      titles.set(pagePath, title);
-
-      // Extract date claims: "published in 2021", "released March 2021", "born 2021-03-15"
-      const datePatterns = content.matchAll(
-        /(?:published|released|founded|created|introduced|launched|announced|born|died)\s+(?:in\s+|on\s+)?(?:(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+)?(\d{4}(?:-\d{2}-\d{2})?)/gi
-      );
-      for (const m of datePatterns) {
-        const idx = m.index ?? 0;
-        const found = dateClaimSubject(content, idx);
-        let subject: string;
-        if (found !== null && "subject" in found) {
-          subject = found.subject;
-        } else {
-          // "It was released", "Released in": what the sentence before is about, else the page.
-          const referent = resolveReferent(content, sentenceStart(content, idx), title);
-          subject = found?.rest ? `${referent} ${found.rest}` : referent;
-        }
-
-        const year = m[1]!.slice(0, 4); // normalize ISO dates to year only for key
-        const label = m[0]!.replace(/\d{4}(?:-\d{2}-\d{2})?/, "YEAR").toLowerCase().trim();
-        const groupKey = `${label}\u0000${subject}`;
-        const group = dateClaims.get(groupKey) ?? { label, subject, entries: [] };
-        group.entries.push({ page: pagePath, excerpt: m[0]!, value: parseFloat(year), rawValue: m[1]! });
+      // A reconciliation or dispute page quotes both sides; it is not a third claim.
+      if (isReconciliationPage(page) || isDisputePage(page)) continue;
+      const claims = this.pageClaims(pagePath, page, units);
+      subjects.set(pagePath, claims.subject);
+      prose.set(pagePath, claims);
+      for (const d of claims.dates) {
+        const groupKey = `${d.label}\u0000${d.subject}`;
+        const group = dateClaims.get(groupKey) ?? { label: d.label, subject: d.subject, entries: [] };
+        group.entries.push({ page: pagePath, excerpt: d.excerpt, value: d.value, rawValue: d.rawValue });
         dateClaims.set(groupKey, group);
       }
-
-      // Extract numeric claims: "achieved XX% mAP", "XX FPS", "XX parameters"
-      const numericPatterns = content.matchAll(
-        /(\d+\.?\d*)\s*(%|fps|ms|s\b|map|ap|parameters|params|layers|million|billion|k\b)/gi
-      );
-      for (const m of numericPatterns) {
-        const idx = m.index ?? content.indexOf(m[0]!);
-        const ctxStart = Math.max(0, idx - 30);
-        const ctxEnd = Math.min(content.length, idx + m[0]!.length + 30);
-        const context = content.slice(ctxStart, ctxEnd).replace(/\n/g, " ").trim();
-
-        // Key = unit-normalized context with numbers replaced by "N"
-        const key = Wiki.normalizeUnitText(context)
-          .replace(/\d+\.?\d*/g, "N")
-          .toLowerCase()
-          .slice(0, 60);
-
-        // The whole sentence, for telling which page it names. Numbers stay: "Product 3".
-        const s0 = Math.max(sentenceStart(content, idx), idx - 200);
-        const s1 = Math.min(sentenceEnd(content, idx + m[0]!.length), idx + m[0]!.length + 200);
-        const sentence = claimTokens(content.slice(s0, s1)).join(" ");
-
-        // Value = unit-normalized number for accurate comparison
-        const { value: normValue } = Wiki.normalizeUnit(m[1]!, m[2]!);
-        const entry = { page: pagePath, excerpt: context, value: normValue, rawValue: m[1]!, sentence };
-        if (!numericClaims.has(key)) numericClaims.set(key, []);
-        numericClaims.get(key)!.push(entry);
+      for (const c of claims.numbers) push(numericClaims, c.key, { ...c, page: pagePath });
+      for (const c of claims.versions) push(versionGroups, c.key, { ...c, page: pagePath });
+      for (const c of claims.polar.claims) push(polarGroups, c.key, { ...c, page: pagePath });
+      negated.push(...claims.polar.doNegatives);
+      for (const id of claims.identities) push(identities, id, pagePath);
+    }
+    // "Tool T supports batch mode" is read as a statement only against a negated one.
+    if (negated.length > 0) {
+      const index = negatedIndex(negated);
+      for (const [pagePath, { content, sentences }] of prose) {
+        for (const c of affirmedClaims(content, subjects.get(pagePath)!, index, sentences)) push(polarGroups, c.key, { ...c, page: pagePath });
       }
     }
 
     // Topic isolation: only report contradictions between related pages
     // (pages that share a tag or have a direct [[link]] between them).
     // Unrelated pages sharing a number are almost never a real contradiction.
-    const related = (a: string, b: string): boolean => {
-      const pA = pageMap.get(a)!;
-      const pB = pageMap.get(b)!;
-      if (pA.tags.some((t) => pB.tags.includes(t))) return true;
-      const slugA = basename(a, ".md");
-      const slugB = basename(b, ".md");
-      const pathA = a.replace(/\.md$/, "");
-      const pathB = b.replace(/\.md$/, "");
-      return pA.links.includes(slugB) || pA.links.includes(pathB) || pA.links.includes("/" + pathB)
-        || pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
+    const related = (a: string, b: string): boolean => pagesRelated(a, pageMap.get(a)!, b, pageMap.get(b)!);
+    const involves = (a: Side, b: Side): boolean => focus === undefined || a.page === focus || b.page === focus;
+    // How two statements of a scoped claim compare: whether they say the same thing, and
+    // whether they are made under different conditions ("On Linux", "On Windows").
+    type Compare<T> = { agree: (a: T, b: T) => boolean; distinct: (a: T, b: T) => boolean };
+    // A group's statements by page, the first of each scope: a page does not contradict
+    // itself, and a page that states a claim under several conditions states it once under
+    // each. A claim without scopes keeps the first statement of each page.
+    const byPageAndScope = <T extends Side>(entries: T[], compare?: Compare<T>): Map<string, T[]> => {
+      const byPage = new Map<string, T[]>();
+      for (const e of entries) {
+        const mine = byPage.get(e.page);
+        if (!mine) byPage.set(e.page, [e]);
+        else if (compare && mine.every((k) => compare.distinct(k, e))) mine.push(e);
+      }
+      return byPage;
     };
-    // The first occurrence per page; a page does not contradict itself.
-    const firstPerPage = <T extends Claim>(entries: T[]): T[] => {
-      const byPage = new Map<string, T>();
-      for (const e of entries) if (!byPage.has(e.page)) byPage.set(e.page, e);
-      return [...byPage.values()];
+    // Every pair of statements from two of a group's pages that includes the focus. With a
+    // comparison, only pairs in one scope that disagree, and only when neither page also
+    // says what the other says in that scope: a page that gives 30 ms with a cold cache and
+    // 5 ms with a warm one agrees with a page that says 30 ms.
+    const pairs = function* <T extends Side>(entries: T[], compare?: Compare<T>): Generator<[T, T]> {
+      const byPage = byPageAndScope(entries, compare);
+      if (focus !== undefined && !byPage.has(focus)) return;
+      const unique = [...byPage.values()].flat();
+      const alsoSays = (page: string, other: T) =>
+        byPage.get(page)!.some((k) => !compare!.distinct(k, other) && compare!.agree(k, other));
+      for (let i = 0; i < unique.length; i++) {
+        for (let j = i + 1; j < unique.length; j++) {
+          const a = unique[i]!;
+          const b = unique[j]!;
+          if (a.page === b.page || !involves(a, b)) continue;
+          if (compare && (compare.agree(a, b) || compare.distinct(a, b) || alsoSays(a.page, b) || alsoSays(b.page, a))) continue;
+          yield [a, b];
+        }
+      }
     };
+    // One contradiction per pair of pages, claim and subject, however many scopes they disagree in.
+    const reported = new Set<string>();
     // A contradiction a reconciliation page settles does not count toward the limit:
-    // settling the first ones must bring the next ones into view.
-    const add = (claim: string, subject: string, a: Claim, b: Claim): boolean => {
-      const c: Contradiction = {
-        claim: claim.replace(/\bn\b/gi, "?"),
-        subject,
-        pageA: a.page,
-        excerptA: a.excerpt,
-        pageB: b.page,
-        excerptB: b.excerpt,
-        severity: Math.abs(a.value - b.value) > 10 ? "error" : "warning",
-      };
-      const resolution = settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(c.claim);
-      if (resolution) {
-        reconciled.push({ ...c, resolution });
-        return true;
+    // settling the first ones must bring the next ones into view. `alternates` are older
+    // labels of the same claim that a reconciliation page may still name.
+    const add = (c: Contradiction, alternates: Array<string | undefined> = []): boolean => {
+      const once = `${c.kind}\u0000${c.claim}\u0000${c.subject ?? ""}\u0000${contradictionPairKey(c.pageA, c.pageB)}`;
+      if (reported.has(once)) return true;
+      reported.add(once);
+      for (const label of [c.claim, ...alternates]) {
+        const resolution = label === undefined ? undefined : settledBy(settled, c, label);
+        if (resolution) {
+          reconciled.push({ ...c, claim: label!, resolution });
+          return true;
+        }
       }
       if (active.length >= limit) {
         truncated = true;
@@ -2626,38 +2764,68 @@ _Chronological view of all knowledge in this wiki._
       active.push(c);
       return true;
     };
+    const pair = (kind: NonNullable<Contradiction["kind"]>, claim: string, subject: string, a: Side, b: Side, severity: Contradiction["severity"]): Contradiction =>
+      ({ claim, kind, subject, pageA: a.page, excerptA: a.excerpt, pageB: b.page, excerptB: b.excerpt, severity });
+    const sameThingFor = (subject: string, named: boolean, a: Side, b: Side) =>
+      sameThing(subject, named, subjects.get(a.page)!, subjects.get(b.page)!);
 
     dates: for (const { label, subject, entries } of dateClaims.values()) {
-      const unique = firstPerPage(entries);
-      for (let i = 0; i < unique.length; i++) {
-        for (let j = i + 1; j < unique.length; j++) {
-          const a = unique[i]!;
-          const b = unique[j]!;
-          if (a.value === b.value || !related(a.page, b.page)) continue;
-          if (!add(label, subject, a, b)) break dates;
-        }
+      for (const [a, b] of pairs(entries)) {
+        if (sameDate(a.rawValue, b.rawValue) || !related(a.page, b.page)) continue;
+        const severity = Math.abs(a.value - b.value) > 10 ? "error" : "warning";
+        if (!add(pair("date", label.replace(/\bn\b/gi, "?"), subject, a, b, severity))) break dates;
       }
     }
 
     // A number is about the page it stands on, and also about the other page when the
-    // sentence names it. "Startup takes 103 ms" on Product 3 and "Startup takes 104 ms"
-    // on Product 4 are about two products; "YOLOv3 achieves 55% mAP" on a comparison page
-    // is about the YOLOv3 page.
+    // sentence names it, or about a name written before it. "Startup takes 103 ms" on
+    // Product 3 and "Startup takes 104 ms" on Product 4 are about two products; "YOLOv3
+    // achieves 55% mAP" on a comparison page is about the YOLOv3 page.
+    numbers: for (const entries of truncated ? [] : numericClaims.values()) {
+      for (const [a, b] of pairs(entries, { agree: sameMeasure, distinct: scopesDiffer })) {
+        const titleA = subjects.get(a.page)!;
+        const titleB = subjects.get(b.page)!;
+        const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
+          : mentionsName(a.sentence, titleB) ? titleB
+          : a.name !== null && a.name === b.name ? a.name
+          : null;
+        if (subject === null || !related(a.page, b.page)) continue;
+        const severity = Math.abs(a.value - b.value) > 10 ? "error" : "warning";
+        if (!add(pair("number", a.label, subject, a, b, severity), [a.legacyLabel, b.legacyLabel])) break numbers;
+      }
+    }
+
+    versions: for (const entries of truncated ? [] : versionGroups.values()) {
+      for (const [a, b] of pairs(entries, { agree: (x, y) => sameVersion(x.version, y.version), distinct: scopesDiffer })) {
+        if (!sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+        if (!add(pair("version", a.label, a.subject, a, b, "warning"))) break versions;
+      }
+    }
+
+    negations: for (const entries of truncated ? [] : polarGroups.values()) {
+      for (const [a, b] of pairs(entries, { agree: (x, y) => x.positive === y.positive, distinct: scopesDiffer })) {
+        if (!sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+        if (!add(pair("negation", a.label, a.subject, a, b, "warning"))) break negations;
+      }
+    }
+
+    // Two pages of one type that describe one thing, by title or alias, and give different
+    // values for the same frontmatter key.
     if (!truncated) {
-      numbers: for (const [key, entries] of numericClaims) {
-        const unique = firstPerPage(entries);
-        for (let i = 0; i < unique.length; i++) {
-          for (let j = i + 1; j < unique.length; j++) {
-            const a = unique[i]!;
-            const b = unique[j]!;
-            if (a.value === b.value) continue;
-            const titleA = titles.get(a.page)!;
-            const titleB = titles.get(b.page)!;
-            const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
-              : mentionsName(a.sentence, titleB) ? titleB
-              : null;
-            if (subject === null || !related(a.page, b.page)) continue;
-            if (!add(key, subject, a, b)) break numbers;
+      const compared = new Set<string>();
+      attributes: for (const [key, pages] of identities) {
+        const subject = key.slice(key.indexOf("\u0000") + 1);
+        for (const [a, b] of pairs(pages.map((p) => ({ page: p, excerpt: "" })))) {
+          const pairKey = contradictionPairKey(a.page, b.page);
+          if (compared.has(pairKey) || !related(a.page, b.page)) continue;
+          compared.add(pairKey);
+          const valuesA = frontmatterValues(pageMap.get(a.page)!.frontmatter);
+          const valuesB = frontmatterValues(pageMap.get(b.page)!.frontmatter);
+          for (const [field, va] of valuesA) {
+            const vb = valuesB.get(field);
+            if (vb === undefined || vb.compare === va.compare) continue;
+            const c = pair("attribute", `frontmatter ${field}`, subject, { page: a.page, excerpt: `${field}: ${va.shown}` }, { page: b.page, excerpt: `${field}: ${vb.shown}` }, "warning");
+            if (!add(c)) break attributes;
           }
         }
       }
@@ -2688,7 +2856,8 @@ _Chronological view of all knowledge in this wiki._
   // ── Contradiction index + reconciliation ──────────────────────
 
   /**
-   * Run detection and split the result by whether a reconciliation page settles it.
+   * Run detection, add the disputes recorded with wiki_admin action:dispute, and split the
+   * result by whether a reconciliation page settles it.
    * A reconciliation page names its two pages in `reconciles` and the claims it covers in
    * `reconciled_claims`; a contradiction is settled only when both match, so a new
    * disagreement between the same two pages is still reported.
@@ -2699,6 +2868,9 @@ _Chronological view of all knowledge in this wiki._
       /** Only contradictions between these two pages. Detection reads just the two, so
        *  the answer does not depend on how many contradictions the rest of the wiki has. */
       between?: [string, string];
+      /** Only contradictions that involve this page. Detection reads it and the pages
+       *  related to it (shared tag or link), and compares only pairs that include it. */
+      around?: string;
       /** Most open contradictions to collect (default MAX_DETECTED_CONTRADICTIONS). */
       limit?: number;
     },
@@ -2709,26 +2881,62 @@ _Chronological view of all knowledge in this wiki._
     truncated: boolean;
   } {
     const pages = pageMap ?? this.buildPageCache();
-    const settled = new Map<string, Map<string, string>>(); // pair -> claim -> resolution page
+    const settled: Settled = new Map();
     for (const [pagePath, page] of pages) {
       if (!isReconciliationPage(page)) continue;
       const pair = (page.frontmatter.reconciles as unknown[]).map(String);
       const claims = page.frontmatter.reconciled_claims;
       if (pair.length !== 2 || !Array.isArray(claims)) continue;
       const key = contradictionPairKey(pair[0]!, pair[1]!);
-      const byClaim = settled.get(key) ?? new Map<string, string>();
-      for (const c of claims) byClaim.set(String(c), pagePath);
+      const byClaim = settled.get(key) ?? new Map();
+      const decisions = Array.isArray(page.frontmatter.decisions)
+        ? (page.frontmatter.decisions as unknown[]).filter((d): d is Record<string, unknown> => d !== null && typeof d === "object")
+        : [];
+      for (const claim of claims.map(String)) {
+        const about = decisions.filter((d) => String(d.claim) === claim);
+        const subjects = about.length > 0 ? about.map((d) => (typeof d.subject === "string" && d.subject !== "" ? d.subject : undefined)) : [undefined];
+        const list = byClaim.get(claim) ?? [];
+        for (const subject of subjects) list.push({ resolution: pagePath, ...(subject !== undefined ? { subject } : {}) });
+        byClaim.set(claim, list);
+      }
       settled.set(key, byClaim);
     }
     let scope = pages;
+    const focus = opts?.between ? undefined : opts?.around;
     if (opts?.between) {
       scope = new Map();
       for (const p of opts.between) {
         const page = pages.get(p);
         if (page) scope.set(p, page);
       }
+    } else if (focus !== undefined) {
+      scope = new Map();
+      const center = pages.get(focus);
+      if (center) {
+        scope.set(focus, center);
+        for (const [p, page] of pages) {
+          if (p !== focus && pagesRelated(focus, center, p, page)) scope.set(p, page);
+        }
+      }
     }
-    return this.detectContradictions(scope, settled, opts?.limit ?? MAX_DETECTED_CONTRADICTIONS);
+    const state = this.detectContradictions(scope, settled, opts?.limit ?? MAX_DETECTED_CONTRADICTIONS, focus);
+    // Recorded disputes count like detected ones: search, worklist, export and reconcile
+    // read them from here. The detector finding the same claim makes one, not two. A
+    // dispute need not be between related pages, so it is looked up in all pages.
+    const inScope = focus !== undefined
+      ? (c: Contradiction) => c.pageA === focus || c.pageB === focus
+      : (c: Contradiction) => scope.has(c.pageA) && scope.has(c.pageB);
+    const seen = new Set([...state.active, ...state.reconciled].map((c) => `${contradictionPairKey(c.pageA, c.pageB)}\u0000${c.claim}`));
+    for (const c of recordedDisputes(pages)) {
+      if (!inScope(c)) continue;
+      const pair = contradictionPairKey(c.pageA, c.pageB);
+      if (seen.has(`${pair}\u0000${c.claim}`)) continue;
+      seen.add(`${pair}\u0000${c.claim}`);
+      const resolution = settledBy(settled, c, c.claim);
+      if (resolution && decidedOn(pages.get(resolution), c)) state.reconciled.push({ ...c, resolution });
+      else state.active.push(c);
+    }
+    return state;
   }
 
   private contradictionIndexCache: { mtimeMs: number; index: ContradictionIndex } | null = null;
@@ -2742,16 +2950,62 @@ _Chronological view of all knowledge in this wiki._
       add(c.pageA, { page: c.pageB, claim: c.claim, excerpt: c.excerptA, counterExcerpt: c.excerptB, severity: c.severity });
       add(c.pageB, { page: c.pageA, claim: c.claim, excerpt: c.excerptB, counterExcerpt: c.excerptA, severity: c.severity });
     }
-    const index: ContradictionIndex = {
+    return this.writeContradictionIndex({
       version: 1,
       builtAt: new Date().toISOString(),
       pages,
       reconciled: state.reconciled.length,
-    };
+    });
+  }
+
+  private writeContradictionIndex(index: ContradictionIndex): ContradictionIndex {
     const file = join(this.config.workspace, CONTRADICTION_INDEX_FILE);
     writeFileSync(file, JSON.stringify(index));
     this.contradictionIndexCache = { mtimeMs: statSync(file).mtimeMs, index };
     return index;
+  }
+
+  /**
+   * After `pagePath` was written or deleted: what it now contradicts, with the persisted
+   * index brought up to date for it. Pairs that do not include the page cannot have
+   * changed, so only its own entries are replaced; a reconciliation or dispute page
+   * changes other pairs, so writing or deleting one refreshes the whole index. Without an
+   * index (no lint or rebuild yet) none is created.
+   */
+  contradictionsAfterChange(
+    pagePath: string,
+    opts?: {
+      pages?: Map<string, WikiPage>;
+      /** The page was a reconciliation or dispute page before the change. */
+      wasDecision?: boolean;
+    },
+  ): Contradiction[] {
+    const path = pageKey(pagePath);
+    // A deleted page needs no page read at all.
+    let pages = opts?.pages;
+    const allPages = () => (pages ??= this.buildPageCache());
+    const page = pages ? pages.get(path) : isSystemPage(path) ? undefined : this.read(path) ?? undefined;
+    const index = this.contradictionIndex();
+    if (opts?.wasDecision || (page !== undefined && (isReconciliationPage(page) || isDisputePage(page)))) {
+      const state = this.contradictionState(allPages());
+      if (index) this.saveContradictionIndex(state);
+      return state.active.filter((c) => c.pageA === path || c.pageB === path);
+    }
+    const active = page ? this.contradictionState(allPages(), { around: path }).active : [];
+    if (index) {
+      const next: Record<string, ContradictionIndexEntry[]> = {};
+      for (const [p, entries] of Object.entries(index.pages)) {
+        if (p === path) continue;
+        const kept = entries.filter((e) => e.page !== path);
+        if (kept.length > 0) next[p] = kept;
+      }
+      for (const c of active) {
+        (next[c.pageA] ??= []).push({ page: c.pageB, claim: c.claim, excerpt: c.excerptA, counterExcerpt: c.excerptB, severity: c.severity });
+        (next[c.pageB] ??= []).push({ page: c.pageA, claim: c.claim, excerpt: c.excerptB, counterExcerpt: c.excerptA, severity: c.severity });
+      }
+      this.writeContradictionIndex({ ...index, builtAt: new Date().toISOString(), pages: next });
+    }
+    return active;
   }
 
   /** Detect contradictions and persist the page → counter-pages index. Called by lint,
@@ -2787,7 +3041,7 @@ _Chronological view of all knowledge in this wiki._
 
   /** Open contradictions recorded for `pagePath`, from the persisted index. */
   disputesFor(pagePath: string): ContradictionIndexEntry[] {
-    return this.contradictionIndex()?.pages[pagePath.replace(/\\/g, "/")] ?? [];
+    return this.contradictionIndex()?.pages[pageKey(pagePath)] ?? [];
   }
 
   // ── Source drift ──────────────────────────────────────────────
@@ -2823,6 +3077,17 @@ _Chronological view of all knowledge in this wiki._
 
   private rawSha(rawPath: string): string | undefined {
     return this.rawState(rawPath)?.sha256;
+  }
+
+  /** The `sources_sha` a write would record now for these `sources`: each raw source's SHA-256. */
+  sourceSeals(sources: unknown): Record<string, string> {
+    const sealed: Record<string, string> = {};
+    for (const src of readSources(sources)) {
+      const rawPath = rawPathOfSource(src);
+      const sha = rawPath === null ? undefined : this.rawSha(rawPath);
+      if (sha) sealed[src] = sha;
+    }
+    return sealed;
   }
 
   /**
@@ -3132,6 +3397,21 @@ _Chronological view of all knowledge in this wiki._
    *
    * Returns `{ content, linksAdded }`. Content is unchanged when linksAdded === 0.
    */
+  /** Title → its auto-link pattern. Compiling a Unicode-aware regex is the expensive part
+   *  of auto-linking, so each is compiled once per process. */
+  private titleRegexCache = new Map<string, RegExp>();
+
+  private titleRegex(title: string): RegExp {
+    let re = this.titleRegexCache.get(title);
+    if (!re) {
+      const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      re = new RegExp(`(?<![\\p{L}\\p{N}\\[])${escaped}(?![\\p{L}\\p{N}\\]])`, "giu");
+      this.titleRegexCache.set(title, re);
+    }
+    re.lastIndex = 0;
+    return re;
+  }
+
   autoLink(content: string, selfPath: string): { content: string; linksAdded: number } {
     const parsed = matter(content);
     const body = parsed.content;
@@ -3158,18 +3438,27 @@ _Chronological view of all knowledge in this wiki._
     const linked = new Set<string>();
     let linksAdded = 0;
 
+    // Most titles do not occur in the text at all; a substring test says so without
+    // compiling a regex for each. Lower case, then upper, puts every letter that the
+    // regex's case folding matches in one form ("ſ", "s" and "S"; "K", "k" and "K"), one
+    // occurrence mixing them included.
+    const fold = (s: string) => s.toLowerCase().toUpperCase();
+    const folded = candidates.map((c) => fold(c.title));
+
     interface SegMatch { start: number; end: number; matchText: string; slug: string }
 
     const newSegments = segments.map(seg => {
       if (seg.skip) return seg.text;
       const text = seg.text;
+      const foldedText = fold(text);
 
       // Collect every candidate occurrence in this segment
       const allMatches: SegMatch[] = [];
-      for (const { title, slug } of candidates) {
+      for (let i = 0; i < candidates.length; i++) {
+        const { title, slug } = candidates[i]!;
         if (linked.has(slug)) continue;
-        const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const re = new RegExp(`(?<![\\p{L}\\p{N}\\[])${escaped}(?![\\p{L}\\p{N}\\]])`, "giu");
+        if (!foldedText.includes(folded[i]!)) continue;
+        const re = this.titleRegex(title);
         let m2: RegExpExecArray | null;
         while ((m2 = re.exec(text)) !== null) {
           allMatches.push({ start: m2.index, end: m2.index + m2[0].length, matchText: m2[0], slug });
@@ -3653,10 +3942,10 @@ _Chronological view of all knowledge in this wiki._
       throw new Error(`verify: ${withMd} is a generated page; there is nothing to review in it.`);
     }
     const fullPath = safePath(this.config.wikiDir, withMd);
-    if (!existsSync(fullPath)) throw new Error(`verify: page not found: ${withMd}`);
+    if (!existsSync(fullPath)) throw new Error(`verify: page not found: ${withMd}. Give the path relative to wiki/, as wiki_search or the worklist shows it.`);
     const parsed = matter(readFileSync(fullPath, "utf-8"));
     if (Object.keys(parsed.data).length === 0) {
-      throw new Error(`verify: ${withMd} has no frontmatter to record a review in.`);
+      throw new Error(`verify: ${withMd} has no frontmatter to record a review in. Run lint with apply_fixes: true to add one, or write the page with a title and its sources first.`);
     }
     // gray-matter hands out one cached object per input text: work on a copy.
     const data: Record<string, unknown> = { ...parsed.data };
@@ -3666,6 +3955,7 @@ _Chronological view of all knowledge in this wiki._
     const event = { by, at: moment.toISOString() };
     data.verified = [...readVerified(data.verified), event];
     writeFileSync(fullPath, matter.stringify(parsed.content, data).trimEnd() + "\n");
+    this.parsedPages.delete(fullPath);
     this.searchEngine.invalidate();
     this.log("verify", withMd, `Verified by ${by}`);
     return { page: withMd, event, trust: okfTrust(data)! };

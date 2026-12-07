@@ -24,6 +24,7 @@ checked on every change with the specification's validator in strict mode.
 | [`x-agent-wiki-sha256`](#sealed-sources) | `sources` entry | Hash of the cited file when the concept was written |
 | [`x-agent-wiki-disputed-by`](#contradictions) | concept | Other concepts that state something else |
 | [`x-agent-wiki-reconciles`, `-reconciled-claims`, `-decisions`](#reconciliation) | concept | A recorded decision between two disputing concepts |
+| [`x-agent-wiki-disputes`, `-dispute`](#recorded-disputes) | concept | A disagreement someone recorded between two concepts |
 | [`x-agent-wiki-relation`](#derivation) | `sources` entry | The entry is a concept this one was derived from |
 | [`x-agent-wiki-synthesis`, `-unsupported`, `-legacy-unsupported`](#grounding) | concept | How the concept is grounded |
 | `x-agent-wiki-created` | concept | When the page was first written (`generated.at` is the last change) |
@@ -160,6 +161,7 @@ x-agent-wiki-reconciled-claims:
   - released in year
 x-agent-wiki-decisions:
   - claim: released in year
+    subject: yolo
     winner: yolo-origin.md
     superseded: yolo-history.md
     kept_excerpt: released in 2015
@@ -172,11 +174,46 @@ x-agent-wiki-decisions:
 - `x-agent-wiki-reconciled-claims`: the claims it covers. A new disagreement
   between the same two concepts is not covered and is reported again.
 - `x-agent-wiki-decisions`: one item per claim, with what was kept, what was set
-  aside, and why.
+  aside, and why. `subject` is what the claim is about, when it names a thing: one
+  claim can stand for statements about two things ("requires java ?" for Service A
+  and for Service B), and the decision settles only the one it names. A decision
+  without `subject` settles the claim whatever it is about. For a recorded dispute,
+  the decision settles it only while `kept_excerpt` and `superseded_excerpt` are the
+  dispute's two passages.
 
 The losing concept is not given `status: deprecated` or `superseded_by`. A
 decision is about one claim. The rest of that concept may be right, and
 deprecating it would withdraw all of it.
+
+<a id="recorded-disputes"></a>
+
+**Recording a dispute.** Detection compares dates, numbers, required versions,
+negations and frontmatter values. When someone sees a disagreement it misses
+("keeps its index in Postgres" against "keeps its index in S3"), agent-wiki
+records it in a concept of its own:
+
+```yaml
+x-agent-wiki-disputes:
+  - page: tool-t-limits.md
+    excerpt: Tool T keeps its index in S3.
+  - page: tool-t.md
+    excerpt: Tool T keeps its index in Postgres.
+x-agent-wiki-dispute:
+  claim: index store
+  recorded_by: human:ana
+  recorded_at: "2026-12-06T10:00:00.000Z"
+  note: The 2.0 release notes name Postgres.
+```
+
+- `x-agent-wiki-disputes`: the two concepts, each with the passage that is
+  disputed. The dispute holds only while both passages are still in their
+  concepts.
+- `x-agent-wiki-dispute`: what is disputed, and who recorded it (an OKF actor),
+  when and why. A dispute withdrawn as a mistake has `withdrawn: {by, at, note}`
+  and no longer holds.
+- The two concepts are listed in each other's `x-agent-wiki-disputed-by` while
+  the dispute holds, as for a detected contradiction. A decision settles it the
+  same way, with the dispute's `claim` in `x-agent-wiki-reconciled-claims`.
 
 **Relation to the specification.** OKF has no statement that two concepts
 conflict. `superseded_by` is the nearest field, and it means something else:
@@ -225,6 +262,7 @@ what the author considers finished.
 | `-sha256` | Kept in the file; not checked, because the importing workspace has no original to compare with |
 | `-disputed-by` | Not read; contradictions are detected again |
 | `-reconciles`, `-reconciled-claims`, `-decisions` | Read: the decision still settles its contradiction |
+| `-disputes`, `-dispute` | Read: the dispute holds while both passages are unchanged |
 | `-relation` | Read: the concept is derived from the marked entries |
 | `-synthesis`, `-unsupported`, `-legacy-unsupported`, `-created` | Read as the native fields |
 

@@ -150,6 +150,13 @@ export interface CodeAnalysisPlugin {
   /** Optional: trace variable references. */
   traceVariable?(ast: unknown, variable: string): VariableReference[];
   /**
+   * Optional: the name a source file's parsed artifacts are saved under in
+   * raw/parsed/<lang>/ (<stem>.ast.json, <stem>.normalized.json, ...). The default
+   * is the path without its extension. A plugin whose extensions may share a file
+   * name (a job PAY.jcl and a PROC PAY.proc) keeps the extension.
+   */
+  artifactStem?(filePath: string): string;
+  /**
    * Optional: extract a language-specific model richer than NormalizedCodeModel.
    * Returned object is persisted as <stem>.model.json alongside the normalized
    * artifacts. Plugins that need language-specific detail (e.g. COBOL PIC
@@ -164,12 +171,22 @@ export interface CodeAnalysisPlugin {
    */
   rebuildAggregatePages?(parsedDir: string): Array<{ path: string; content: string }>;
   /**
+   * Optional: ids of other plugins whose compiled graph this plugin's graph
+   * reads, for links between artifacts (a JCL step to the COBOL program it
+   * runs). Those graphs are built first and passed to buildKnowledgeGraph as
+   * `inputs.graphs[id]`; when one of them is rebuilt, this plugin's graph and
+   * pages are rebuilt after it. The plugin reads the other plugin's graph, never
+   * its parsed models.
+   */
+  graphInputs?: string[];
+  /**
    * Optional: build a cross-file knowledge graph from all previously parsed
    * models.  Returns a serialised graph (persisted as JSON artifact) and any
    * wiki pages derived from it (e.g. system-map, diagnostics).
-   * Called after each code_parse with the raw/parsed/<lang>/ directory path.
+   * Called after each code_parse with the raw/parsed/<lang>/ directory path,
+   * and with the graphs named in graphInputs that have been built.
    */
-  buildKnowledgeGraph?(parsedDir: string): {
+  buildKnowledgeGraph?(parsedDir: string, inputs?: { graphs: Record<string, unknown> }): {
     serialized: unknown;
     wikiPages: Array<{ path: string; content: string }>;
   } | null;
@@ -192,32 +209,157 @@ export interface CodeAnalysisPlugin {
     wikiPages: Array<{ path: string; content: string }>;
     staleArtifacts?: string[];
     staleWikiPages?: string[];
-  } | null;
+  } | null;  /**
+   * Optional: code_query types this plugin answers, beyond the ones every plugin
+   * gets from the core (trace_variable, impact, procedure_flow, dataflow_edges).
+   * COBOL answers `field_lineage`. code_query lists a plugin's query types, and
+   * their parameters, only in a workspace that enables the plugin.
+   */
+  queries?: Record<string, CodeQuery>;
+}
+
+/** A code_query type a plugin answers. */
+export interface CodeQuery {
+  /** What the query returns, for code_query's description (one line). */
+  description: string;
+  /**
+   * The parameters it reads, added to code_query's input schema. Start each
+   * description with the query type in brackets (`[field_lineage] ...`), as the
+   * core parameters do.
+   */
+  parameters?: Record<string, { type: string; description: string; enum?: string[] }>;
+  /** True when it reads what a graph rebuild writes, so a batch rebuilds pending graphs first. */
+  readsCompiledArtifacts?: boolean;
+  /** The answer, returned to the caller as JSON. Throw an Error to refuse, with a message that says what to do. */
+  run(args: Record<string, unknown>, context: CodeQueryContext): Promise<unknown> | unknown;
+}
+
+/** What a plugin's query can read. */
+export interface CodeQueryContext {
+  /** The id of the plugin the query runs for. */
+  pluginId: string;
+  /** The text of a file under raw/ (e.g. `parsed/cobol/field-lineage.json`), or null when there is none. */
+  readRaw(path: string): Promise<string | null>;
 }
 
 // ---------------------------------------------------------------------------
-// Plugin registry
+// Plugin sets
 // ---------------------------------------------------------------------------
 
-const plugins = new Map<string, CodeAnalysisPlugin>();
+/**
+ * The plugins a workspace uses. The server builds one per workspace from the
+ * plugins the workspace enables (see src/plugins.ts) and the ones registered
+ * with registerPlugin; every lookup the code tools make goes through it.
+ */
+export class PluginSet {
+  private readonly byId = new Map<string, CodeAnalysisPlugin>();
+
+  constructor(plugins: Iterable<CodeAnalysisPlugin> = []) {
+    for (const plugin of plugins) this.byId.set(plugin.id, plugin);
+  }
+
+  /** The plugin for a file, by its extension; null when no plugin here handles it. */
+  forFile(filename: string): CodeAnalysisPlugin | null {
+    if (!filename) return null;
+    const ext = filename.slice(filename.lastIndexOf(".")).toLowerCase();
+    for (const plugin of this.byId.values()) {
+      if (plugin.extensions.includes(ext)) return plugin;
+    }
+    return null;
+  }
+
+  get(id: string): CodeAnalysisPlugin | null {
+    return this.byId.get(id) ?? null;
+  }
+
+  list(): CodeAnalysisPlugin[] {
+    return [...this.byId.values()];
+  }
+
+  get size(): number {
+    return this.byId.size;
+  }
+
+  /**
+   * Plugins in the order their graphs are built: each after the plugins named in
+   * its graphInputs. A cycle (or an input that is not in the set) is ignored.
+   */
+  inGraphOrder(): CodeAnalysisPlugin[] {
+    const ordered: CodeAnalysisPlugin[] = [];
+    const state = new Map<string, "visiting" | "done">();
+    const visit = (plugin: CodeAnalysisPlugin): void => {
+      if (state.get(plugin.id)) return;
+      state.set(plugin.id, "visiting");
+      for (const input of plugin.graphInputs ?? []) {
+        const dependency = this.byId.get(input);
+        if (dependency && !state.get(input)) visit(dependency);
+      }
+      state.set(plugin.id, "done");
+      ordered.push(plugin);
+    };
+    for (const plugin of this.byId.values()) visit(plugin);
+    return ordered;
+  }
+
+  /** Plugins that read `id`'s graph, directly or through another plugin, in build order. */
+  readingGraph(id: string): CodeAnalysisPlugin[] {
+    const affected = new Set<string>([id]);
+    const out: CodeAnalysisPlugin[] = [];
+    for (const plugin of this.inGraphOrder()) {
+      if (plugin.id === id) continue;
+      if ((plugin.graphInputs ?? []).some((input) => affected.has(input))) {
+        affected.add(plugin.id);
+        out.push(plugin);
+      }
+    }
+    return out;
+  }
+
+  /** The plugins that answer a code_query type, in the set's order. */
+  answering(queryType: string): CodeAnalysisPlugin[] {
+    return this.list().filter((plugin) => plugin.queries?.[queryType] !== undefined);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Registered plugins
+// ---------------------------------------------------------------------------
+
+/**
+ * Plugins registered in code. A program that embeds agent-wiki and registers a
+ * plugin opts in by doing so: a registered plugin is in every workspace's set,
+ * whatever the workspace enables. The plugins this package ships are not
+ * registered; a workspace enables them by name (src/plugins.ts).
+ */
+const registered = new Map<string, CodeAnalysisPlugin>();
 
 export function registerPlugin(plugin: CodeAnalysisPlugin): void {
-  plugins.set(plugin.id, plugin);
+  registered.set(plugin.id, plugin);
+}
+
+/** The registered plugins, as a set. */
+export function registeredPlugins(): PluginSet {
+  return new PluginSet(registered.values());
 }
 
 export function getPluginForFile(filename: string): CodeAnalysisPlugin | null {
-  if (!filename) return null;
-  const ext = filename.slice(filename.lastIndexOf(".")).toLowerCase();
-  for (const plugin of plugins.values()) {
-    if (plugin.extensions.includes(ext)) return plugin;
-  }
-  return null;
+  return registeredPlugins().forFile(filename);
 }
 
 export function getPlugin(id: string): CodeAnalysisPlugin | null {
-  return plugins.get(id) ?? null;
+  return registered.get(id) ?? null;
 }
 
 export function listPlugins(): CodeAnalysisPlugin[] {
-  return [...plugins.values()];
+  return [...registered.values()];
+}
+
+/** Registered plugins in graph order: see PluginSet.inGraphOrder. */
+export function pluginsInGraphOrder(): CodeAnalysisPlugin[] {
+  return registeredPlugins().inGraphOrder();
+}
+
+/** Registered plugins that read `id`'s graph: see PluginSet.readingGraph. */
+export function pluginsReadingGraph(id: string): CodeAnalysisPlugin[] {
+  return registeredPlugins().readingGraph(id);
 }

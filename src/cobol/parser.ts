@@ -6,7 +6,7 @@
  *  - IDENTIFICATION DIVISION → PROGRAM-ID
  *  - DATA DIVISION → level-number hierarchies, PIC, REDEFINES, OCCURS, FD/SD
  *  - PROCEDURE DIVISION → sections, paragraphs, statements (verb + operands)
- *  - ENVIRONMENT DIVISION → section boundaries only
+ *  - ENVIRONMENT DIVISION → section boundaries, FILE-CONTROL SELECT ... ASSIGN
  */
 
 import type {
@@ -14,6 +14,7 @@ import type {
   DataItemNode,
   DivisionName,
   DivisionNode,
+  FileControlEntry,
   FileDefinitionNode,
   ParagraphNode,
   SectionNode,
@@ -31,6 +32,7 @@ import { tokenize } from "./lexer.js";
 class Parser {
   private tokens: Token[];
   private pos = 0;
+  private fileControl: FileControlEntry[] = [];
 
   constructor(tokens: Token[]) {
     this.tokens = tokens;
@@ -133,7 +135,7 @@ class Parser {
       }
     }
 
-    return { type: "Program", programId, divisions, sourceFile };
+    return { type: "Program", programId, divisions, sourceFile, fileControl: this.fileControl };
   }
 
   // ---- divisions ---------------------------------------------------------
@@ -207,6 +209,12 @@ class Parser {
           continue;
         }
 
+        // FILE-CONTROL: SELECT [OPTIONAL] file ASSIGN [TO] target ...
+        if (t.value.toUpperCase() === "SELECT") {
+          this.parseSelect();
+          continue;
+        }
+
         // PROGRAM-ID. <name>.
         if (t.type === "PROGRAM_ID") {
           this.advance();
@@ -224,6 +232,31 @@ class Parser {
     }
 
     return sections;
+  }
+
+  /** SELECT [OPTIONAL] file ASSIGN [TO] target ... up to the period. */
+  private parseSelect(): void {
+    const select = this.advance();
+    if (!this.atEnd() && this.peek().value.toUpperCase() === "OPTIONAL") this.advance();
+    const fileToken = this.peek();
+    if (this.atEnd() || fileToken.type === "PERIOD" || fileToken.type === "DIVISION") return;
+    this.advance();
+    while (!this.atEnd() && this.peek().type !== "PERIOD" && this.peek().type !== "DIVISION") {
+      const t = this.advance();
+      if (t.value.toUpperCase() !== "ASSIGN") continue;
+      if (!this.atEnd() && this.peek().type === "TO") this.advance();
+      const target = this.peek();
+      if (this.atEnd() || target.type === "PERIOD" || target.type === "DIVISION") break;
+      this.advance();
+      const assign = target.type === "LITERAL" ? target.value.replace(/^["']|["']$/g, "") : target.value;
+      const entry: FileControlEntry = { file: fileToken.value.toUpperCase(), assign, loc: this.loc(select) };
+      const ddname = ddnameOf(assign);
+      if (ddname) entry.ddname = ddname;
+      this.fileControl.push(entry);
+      break;
+    }
+    this.skipUntil("PERIOD", "DIVISION");
+    this.consumePeriod();
   }
 
   // ---- DATA DIVISION -----------------------------------------------------
@@ -730,6 +763,20 @@ function buildDataHierarchy(flat: DataItemNode[]): DataItemNode[] {
   }
 
   return roots;
+}
+
+/**
+ * The DD name an ASSIGN target binds the file to on z/OS: `EMPFILE`, or the
+ * name after `S-` / `AS-` in `UT-S-EMPFILE`, `S-EMPFILE`, `AS-EMPFILE`.
+ * A DD name has 1 to 8 letters, digits, @, # or $, so a target such as
+ * `EMP-FILE` or `"employee.dat"` names none.
+ */
+export function ddnameOf(assign: string): string | undefined {
+  const target = assign.trim().toUpperCase();
+  const plain = /^[A-Z@#$][A-Z0-9@#$]{0,7}$/;
+  if (plain.test(target)) return target;
+  const prefixed = target.match(/^(?:[A-Z0-9]+-)?(?:S|AS)-([A-Z@#$][A-Z0-9@#$]{0,7})$/);
+  return prefixed?.[1];
 }
 
 // ---------------------------------------------------------------------------

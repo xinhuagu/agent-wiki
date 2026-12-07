@@ -127,6 +127,13 @@ To see what is due and in which order (pages whose source changed, contradiction
 agent-wiki call wiki_admin '{"action":"worklist"}'
 ```
 
+Lint finds disagreements of a few known shapes (dates, numbers, versions, negations, frontmatter). To look for the others, ask for candidates and judge each pair: record a disagreement with `dispute`, and pass the ids of the pairs that do not disagree back in `no_conflict`, so they are not proposed again:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute-candidates","limit":5}'
+agent-wiki call wiki_admin '{"action":"dispute-candidates","no_conflict":["<id>"],"by":"my-agent/1.0"}'
+```
+
 ### 4. Parse COBOL source code
 
 ```bash

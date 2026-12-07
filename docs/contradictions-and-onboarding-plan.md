@@ -1,6 +1,6 @@
 # Plan: contradictions that are worth trusting, and a first hour that works
 
-Status: proposed. Only A0 below is done; it was not part of the original plan.
+Status: proposed. A0 to A5 below are done; A0 was not part of the original plan.
 
 Two weak points came out of a review of agent-wiki as it stands at v0.22.6:
 
@@ -94,7 +94,7 @@ needs a measure first (A1):
   is easy; not reading "COCO" in "45% mAP on COCO" the same way on two papers'
   pages is the hard part. See A4, item 6.
 
-**A1. A labelled set, and the detector's score on it.** *Small.*
+**A1. A labelled set, and the detector's score on it.** *Small.* Done.
 
 A fixture of page pairs, each labelled as contradiction or not, with the kind
 (date, number, negation, attribute, none). Around 60 pairs, half of them not
@@ -111,7 +111,30 @@ without it there is no telling whether a change helped.
 Done when the test runs in CI and the baseline numbers are written into this
 document.
 
-**A2. Recording a dispute.** *Medium.*
+*What was built.* 60 pairs in `src/__tests__/fixtures/contradiction-set.yaml`, 30
+contradictions (10 date, 10 number, 5 negation, 5 attribute) and 30 that are not,
+each with a one-line reason. Each pair is scored alone: its two pages, and a
+reconciliation page where the case has one, are the whole wiki the detector sees.
+`src/__tests__/contradiction-set.test.ts` prints the table below and fails when
+any figure drops under it; lint findings now carry `kind` (`date` or `number`) so
+that precision can be counted per rule.
+
+*Baseline*, at the commit that added the set:
+
+| Recall | found / labelled | | Precision | right / reported | |
+|--------|-----------------:|--:|-----------|-----------------:|--:|
+| date | 7 / 10 | 0.70 | date rule | 7 / 7 | 1.00 |
+| number | 7 / 10 | 0.70 | number rule | 7 / 10 | 0.70 |
+| negation | 0 / 5 | 0.00 | | | |
+| attribute | 0 / 5 | 0.00 | | | |
+| all | 14 / 30 | 0.47 | all | 14 / 17 | 0.82 |
+
+Missed: the two kinds A0 gave up, two dates in the same year, "Turing" against
+"Alan Turing", currency and days, and every negation and attribute case. The
+number rule's three wrong reports were not expected when this plan was written,
+and are now A4, item 7.
+
+**A2. Recording a dispute.** *Medium.* Done.
 
 `wiki_admin` `action: "dispute"` with `page_a`, `page_b`, `excerpt_a`,
 `excerpt_b`, an optional `claim` label, `by` (an actor, as for `verify`) and
@@ -132,7 +155,15 @@ Done when a dispute recorded between two pages that the detector does not flag
 lowers the envelope of a search that hits either page, appears in the worklist,
 survives a rebuild, and disappears after one of the two pages is corrected.
 
-**A3. Telling the writer at once.** *Small.*
+As built (`src/disputes.ts`, tested in `src/disputes.test.ts`): open decisions 1
+and 2 were taken as proposed, so a dispute is a page,
+`dispute-<a>-vs-<b>-<hash>.md`, and any caller may record one, with the actor on
+the page and in the log. "Word for word" ignores whitespace, so an excerpt still
+matches across a line break. There is one dispute per pair and claim; recording
+it again replaces it, and recording a withdrawn one reopens it. Recorded
+disputes carry `kind: "recorded"`, so they do not count in the A1 scores.
+
+**A3. Telling the writer at once.** *Small.* Done.
 
 The result of `wiki_write` gains `possible_conflicts`: what the detector finds
 between the page just written and the pages related to it, and any recorded
@@ -143,7 +174,15 @@ Done when writing a page that states a different year than a tagged neighbour
 returns that neighbour and both excerpts in the same call, and a page with no
 conflict returns the field empty or not at all.
 
-**A4. A wider deterministic detector.** *Medium.* Needs A1.
+As built (tested in `src/write-conflicts.test.ts`): the field is left out when
+there is no conflict. The same check also keeps `.contradiction-index.json`
+current for the page written or deleted, so search no longer waits for the next
+lint to see a new conflict or to drop a corrected one. Detection reads only the
+page and its related pages and compares only pairs that include it; a batch
+shares one page map across its writes. On a 1,000-page wiki a single write
+costs about 4 ms more and a batch of 20 writes about 50 ms more.
+
+**A4. A wider deterministic detector.** *Medium.* Needs A1. Done.
 
 In this order, each one kept only if precision on the labelled set holds:
 
@@ -161,11 +200,71 @@ In this order, each one kept only if precision on the labelled set holds:
    that name is not a page title. Candidates for a name: a token with a digit or
    an inner capital, or all capitals. Only before the number, so that "on COCO"
    after it does not make two papers' results one claim.
+7. The number rule's own false reports, found by A1. Its key is the 30
+   characters on either side of the number, so a condition further away is lost:
+   the test set named at the end of a long sentence, a cold or warm cache given
+   in the heading above. And years in that window are masked like any number, so
+   "revenue grew 12% in 2023" and "revenue grew 8% in 2022" look like one claim.
+   Keep years in the key, and read the whole sentence rather than a fixed window.
+   This one raises precision, not recall.
 
 Done when recall on the labelled set has improved by a margin recorded here and
 precision has not dropped.
 
-**A5. Candidates for the agent to judge.** *Large.* Needs A2.
+*As built* (`src/claims.ts`, tested in `src/claims.test.ts`; the rules are in
+[tools.md](tools.md#contradictions)). All seven items, and three rules beside
+date and number: `version`, `negation` and `attribute`.
+
+- Item 2: the default units are percentages, time spans, sizes, counts,
+  currencies and the old units; `lint.units` adds more, alone or as a multiple
+  of a known unit. Numbers are also compared at the precision written, as dates
+  are: "91%" and "91.2%" agree, "2 s" and "2500 ms" do not.
+- Items 4 and 3 read the subject as the date rule does, and need it to be one
+  thing on both pages: a name in the subject, a page the subject names, or two
+  pages about the same thing. A page is about its title without trailing aspect
+  words ("Refund Policy FAQ" is about the refund policy), which is also what
+  found the two date and number cases A0 gave up.
+- Item 4 needs the whole rest of the sentence to match, and the same tense. A
+  plain statement ("Tool T supports batch mode") is only read against a negated
+  one ("does not support batch mode"): without a parser that is the only safe
+  way to tell where its verb is.
+- Item 7: the number key is the whole sentence with years kept; two headings
+  that differ but share a word ("cold cache", "warm cache") are taken as
+  different conditions. Claim labels of numbers changed with it; the old labels
+  still settle, so existing reconciliation pages keep working.
+- What each page yields is cached with its parsed page, so a write reads the
+  claims of the pages around it without reading them again. On 2,000 pages of
+  35 sentences, the first lint takes about 1.4 s (1.2 s before A4) and a later
+  one 0.4 s; a single write costs what it did before, about 40 ms.
+
+The items were built together, not one at a time; precision is counted per
+rule, so the rows below show each held on its own. Thirteen cases were added to
+the set after the rules were written, so that they are not measured only on the
+cases they were shaped on: four contradictions worded differently and nine
+non-contradictions aimed at the new rules (sibling pages with "The cache is
+disabled", "the API", "p99", a past and a present tense, a condition clause,
+another currency, two projects' "Overview" pages). The last of these was
+reported at first, and titles made only of generic words no longer identify a
+page.
+
+*Baseline after A4*, 73 pairs (34 contradictions, 39 not):
+
+| Recall | found / labelled | | Precision | right / reported | |
+|--------|-----------------:|--:|-----------|-----------------:|--:|
+| date | 9 / 10 | 0.90 | date rule | 9 / 9 | 1.00 |
+| number | 11 / 11 | 1.00 | number rule | 11 / 11 | 1.00 |
+| negation | 7 / 7 | 1.00 | version rule | 2 / 2 | 1.00 |
+| attribute | 3 / 6 | 0.50 | negation rule | 7 / 7 | 1.00 |
+| | | | attribute rule | 1 / 1 | 1.00 |
+| all | 30 / 34 | 0.88 | all | 30 / 30 | 1.00 |
+
+Recall went from 0.47 to 0.88 and precision from 0.82 to 1.00. Still missed:
+"Turing" against "Alan Turing", and three attributes stated in prose ("is owned
+by Team A", "the default region is eu-west-1", "is written in Go"). Telling
+those from "Tool T is fast" and "Tool T is open source" needs judgement, which
+is what A5 hands to the agent.
+
+**A5. Candidates for the agent to judge.** *Large.* Needs A2. Done.
 
 `wiki_admin` `action: "dispute-candidates"` returns pairs of passages that are
 likely to be about the same thing: from pages that share a tag, a link or an
@@ -183,6 +282,47 @@ judge without further reads.
 Done when, on the labelled set, the true contradictions that the detector
 misses appear among the first candidates for their pages at a rate recorded
 here, and a pair judged "no conflict" is not proposed a second time.
+
+As built (`src/dispute-candidates.ts`, tested in `src/dispute-candidates.test.ts`):
+a passage is a paragraph or a list item, with the heading it is under; headings,
+tables, code and passages of fewer than four words are not. Pages are related
+as for the detector (a shared tag or a link) or by a shared name (title or
+alias, as `pageIdentities` reads them); generated, reconciliation and dispute
+pages are not a side. The score is the cosine of the two passages' words (the
+search tokenizer), each weighted by how rare it is among all passages. Pairs are
+found through the words they share, leaving out words in more than 2% of
+passages (at least 25), which keeps the search from comparing every passage with
+every other. Pairs below 0.25 are not proposed: on the labelled set 0.25
+proposes one true pair more than 0.3 for a fifth more candidates, and lower
+proposes no more true pairs. Left out as well: pairs whose passages hold the
+excerpts of a contradiction found, recorded, settled or withdrawn, and identical
+passages.
+
+A pair's id is a hash of both pages and both passages. `no_conflict: [ids]`
+with `by` records the verdict in `.dispute-verdicts.json` in the workspace,
+logs it, and returns the next candidates. Every id must be a current candidate,
+or nothing is recorded. A verdict whose page or passage is gone is dropped the
+next time verdicts are written. `dispute-candidates` is not among the core
+actions of B3, which stay as specified; whether to add it is best decided with
+open decision 4, once the core set has been used.
+
+Scores on the labelled set, every case in one wiki (146 pages that nearly all
+share a tag, so a page's own pair competes with all the others); the test fails
+below them:
+
+| Measure | Rate |
+|---------|------|
+| True pairs the detector misses, among the first 3 candidates for their page | 4 / 4 (3 first) |
+| Every true pair, with the detector's pairs kept in (the ranking alone), among the first 3 | 32 / 34 (28 first) |
+
+The two outside the first three: `date-subject-left-out`, whose passages
+("Released in 2015.") are too short to be passages, and `negation-supports`,
+fifth behind four pairs from other cases that say the same of other tools
+("Tool Y supports batch mode"). There are 202 candidates in all for the 146
+pages, 33 of them the case pairs that are labelled `none`: telling those apart
+is the judging the server leaves to the agent. On 2,000 generated pages (18,000
+passages) one call takes about 1 s (2 s the first time, when it also runs the
+detector), and 0.14 s for one page.
 
 ### Not in this plan
 

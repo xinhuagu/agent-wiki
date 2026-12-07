@@ -17,12 +17,12 @@ agent-wiki exposes 15 public tools through the Model Context Protocol.
 | Tool | Description |
 |------|-------------|
 | `wiki_read` | Read a page (frontmatter + Markdown). Pass `pages: [...]` to read multiple pages in one request — saves N-1 round trips vs individual reads. |
-| `wiki_write` | Create or update a page (auto-timestamps, auto-classify, auto-route to nested dirs, auto-link). Triggers index rebuild. Pass `return_content: true` to get the final page content back — eliminates a follow-up `wiki_read`. Response includes `autoLinked` count. |
+| `wiki_write` | Create or update a page (auto-timestamps, auto-classify, auto-route to nested dirs, auto-link). Triggers index rebuild. Pass `return_content: true` to get the final page content back — eliminates a follow-up `wiki_read`. Response includes `autoLinked` count, and `possible_conflicts` when the page disagrees with a related page ([Contradictions](#contradictions)). |
 | `wiki_delete` | Delete a page (guards system pages). Triggers index rebuild — stale indexes and empty dirs are cleaned up. |
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
-| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `import`, `export`, `verify`, or `worklist`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
+| `wiki_admin` | Unified wiki maintenance tool. Select `action`: `init`, `config`, `format-check`, `rebuild`, `lint`, `evidence-report`, `reconcile`, `dispute`, `dispute-candidates`, `import`, `export`, `verify`, or `worklist`. `format-check` validates the agent-wiki package manifest (`agent-wiki.yaml`), package inventory, and conformance findings; `rebuild` regenerates indexes/timeline and search vectors, and can persist `wiki/evidence-report.md` or `evidence/okf-report.json`; `lint` runs health checks and optional auto-fixes; `evidence-report` aggregates evidence-first telemetry into a corpus-level Markdown summary (see [Evidence-first surface](#evidence-first-surface) below). |
 
 ### `wiki_graph` query types
 
@@ -396,7 +396,7 @@ Lint reports a changed source, lint reports a contradiction, search notes a laps
 | Kind | On the list because | What to do |
 |------|---------------------|------------|
 | `rewrite` | A page cites a raw source that is gone, has changed, or has a newer version | Read the current source, correct the page, write it again |
-| `reconcile` | Two pages state different things | Check both, then `wiki_admin` `reconcile` |
+| `reconcile` | Two pages state different things (detected, or recorded with `dispute`) | Check both, then `wiki_admin` `reconcile` |
 | `review` | A page was changed after its last review, or is past its `stale_after` | Check it; `wiki_admin` `verify` if it holds, rewrite if not |
 | `ingest` | A raw file that no page cites yet | `raw_read` it and write what it adds |
 
@@ -520,15 +520,35 @@ See [`okf-compat-plan.md`](okf-compat-plan.md) for what is still planned.
 
 ### Contradictions
 
-`wiki_admin` `lint` already detects pages that state different numbers or dates for the same claim. Three things now consume that result.
+`wiki_admin` `lint` detects pages that state different facts about the same thing. Three things consume that result: the search envelope, `reconcile`, and the write result.
 
-**What counts as the same claim.** Two statements are compared only when their pages are related (a shared tag or a direct link) **and** they are about the same thing. A shared tag alone is not enough: "Product 3 was released in 2013" and "Product 4 was released in 2014" share a predicate, not a subject.
+**What is compared.** Five rules, each a kind of statement (`src/claims.ts`). Each is strict on purpose: it misses a contradiction sooner than it reports one that is not there. Their score on a labelled set of 73 page pairs is recorded in [the plan](contradictions-and-onboarding-plan.md#phases); every rule reports no false contradiction on it.
 
-- A date claim is about the words before its verb, without auxiliaries and a leading article: "Kubernetes was first released in 2014" is about `kubernetes`. When the clause before the verb is empty ("YOLO, which was released in 2015") the first clause that names something is used.
-- "It", "this paper" and "these", and a sentence that starts with its verb ("Released in 2015."), refer to the subject of the sentence before: "YOLO is a detector. It was released in 2015." is about `yolo`. A sentence that only points back is passed over, up to three sentences. The search stops at a heading, and at a sentence whose subject cannot be read (no "is", "was", "has" or similar verb); the claim is then about the page itself. "Its successor" is the successor of that. "This paper" on two different pages is two different papers.
-- A number is about the page it stands on, and about the other page when the sentence names that page's title. "Startup takes 103 ms" on *Product 3* and "Startup takes 104 ms" on *Product 4* are about two products. "YOLOv3 achieves 55% mAP" on a comparison page is about the *YOLOv3* page.
+| `kind` | Statements | Equal when |
+|--------|-----------|------------|
+| `date` | "released in 2019", "founded in March 1998", "born on 1815-12-10" | the same date at the precision both give: two ISO dates must be the same day, a year and a full date only the same year |
+| `number` | a number with a unit: "responds in 120 ms", "costs €49 per month", "within 14 days", "has 7 billion parameters" | the same value at the precision written: "1.5 s" and "1500 ms", "2 weeks" and "14 days", "91%" and "91.2%" agree |
+| `version` | "Service Z requires Java 17", "needs Node.js 18 or later", "depends on Spring Boot 3.2" | the same version at the precision both give: "17" and "17.0.2" agree. A list or range ("Java 17 or 21") is passed over |
+| `negation` | "Tool T supports batch mode" and "Tool T does not support batch mode"; "is rate limited" and "is not"; "can" and "cannot"; "enabled" and "disabled", "available" and "unavailable", "compatible" and "incompatible", "supported" and "unsupported", "allowed" and "forbidden", "required" and "optional" | the same polarity |
+| `attribute` | a frontmatter value on two pages of the same `type` with the same title or alias: `owner: team-a` and `owner: team-b` | the same value. Keys about the page itself (`created`, `sources`, `status`, `description`, `x-…` and the like) are not compared, nor are titles made only of generic words ("Overview", "FAQ") |
 
-Each contradiction carries its `subject`, and the lint message names it: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label itself (`released in year`) is unchanged, so existing reconciliation pages keep settling what they settled.
+Two statements are compared only when everything but the value is the same:
+
+- A number's whole sentence must match, other numbers and years included, with the number and its unit replaced: "revenue grew 12% in 2023" and "revenue grew 8% in 2022" are two claims, and so are "91.2% top-1 accuracy, measured on ImageNet" and "78.4% …, measured on ObjectNet". Two numbers under headings that state different conditions ("Measured with a cold cache", "Measured with a warm cache": the headings differ and share a word) are not compared; headings with nothing in common ("Performance", "Benchmarks") are only different section names.
+- A negation needs the subject, the tense ("is" against "is not", never "was not") and the whole rest of the sentence: "does not support streaming mode" never meets "supports batch mode", and "is not rate limited for internal callers" never meets "is rate limited for external callers". Questions, sentences that start with a condition ("If …", "When …") or a clause ("In version 1, …"), and hedges ("not only", "not necessarily") are passed over.
+- Text in code blocks and inline code is not read.
+
+**Units.** The number rule knows percentages, time spans (ns to years), sizes (bytes to PB, KiB to TiB), counts (k, thousand, million, billion), currencies (€, $, £, ¥ before the amount; EUR, USD, GBP, JPY, CHF, CNY before or after), and fps, mAP, AP, parameters and layers. More come from `lint.units` in `.agent-wiki.yaml` (see [configuration](configuration.md)).
+
+**What counts as the same thing.** Two statements are compared only when their pages are related (a shared tag or a direct link) **and** they are about the same thing. A shared tag alone is not enough: "Product 3 was released in 2013" and "Product 4 was released in 2014" share a predicate, not a subject.
+
+- A page is about its title, without trailing words that name an aspect of a thing or a kind of document about it: *Refund Policy FAQ*, *YOLO History* and *Storage Defaults* are about the refund policy, YOLO and storage. *Product 5* and *Product 6* stay two things.
+- A date claim, a requirement and a negated statement are about the words before their verb, without auxiliaries and a leading article: "Kubernetes was first released in 2014" is about `kubernetes`. When the clause before the verb is empty ("YOLO, which was released in 2015") the date rule uses the first clause that names something.
+- "It", "this paper" and "these", and a sentence that starts with its verb ("Released in 2015.", a list item "- Does not support SSO."), refer to the subject of the sentence before: "YOLO is a detector. It was released in 2015." is about `yolo`. A sentence that only points back is passed over, up to three sentences. The search stops at a heading, and at a sentence whose subject cannot be read (no "is", "was", "has" or similar verb); the claim is then about the page itself. "Its successor" is the successor of that. "This paper" on two different pages is two different papers. "You" and "we" are the page's own thing.
+- A requirement or a negated statement on two pages is about one thing when its subject holds a name (a capitalised word inside the sentence, "YOLOv3", "PostgreSQL"), names one of the two pages, or both pages are about the same thing. "The cache is disabled by default" on *Product 11* and "The cache is enabled by default" on *Product 12* are about two caches. Generic abbreviations ("the API", "CPU", "SLA") are not names.
+- A number is about the page it stands on, about the other page when the sentence names that page, and about a name written before it in the sentence: "YOLOv3 achieves 57.9% mAP on COCO" on two survey pages is about YOLOv3. Only before, so "on COCO" does not make two papers' results one claim; and not after an article ("the API"), nor a measure name with one letter ("p99"). "Startup takes 103 ms" on *Product 3* and "Startup takes 104 ms" on *Product 4* are about two products.
+
+Each contradiction carries its `subject` and its `kind` (the rule that found it, or `recorded`, see **Dispute** below), and the lint message names the subject: `Contradiction with [[b]]: released in year (about "yolo")`. The claim label is what a reconciliation page names in `reconciled_claims`: `released in year` for a date, the sentence with `?` for the number (`service a responds in ? s`), `requires java ?`, `[does not] support batch mode`, `is [not] rate limited`, `frontmatter owner`. Number labels used to be the 30 characters around the number; a reconciliation page that names a label of that form still settles its contradiction.
 
 **Limits.** Detection stops after 10,000 open contradictions; lint then sets `contradictionsTruncated` and says the list is incomplete. Settled contradictions do not count, so reconciling the first ones brings the next ones into view, and `reconcile` reads only its two pages, so any pair can be reconciled whatever the limit. A `lint` response through MCP lists the first 50 and reports `contradictionsTotal`; `wiki_admin` `worklist` with `kind: "reconcile"` lists all of them by priority.
 
@@ -551,7 +571,77 @@ A contradiction counts as settled only when a reconciliation page names the same
 
 The tool never picks a winner. The outcome is the caller's judgement, so the envelope is `inferred` and never `deterministic`.
 
-The index is as fresh as the last `lint`, `rebuild` or `reconcile`: editing a page does not update it.
+`lint`, `rebuild`, `reconcile` and `dispute` rewrite the whole index. `wiki_write` and `wiki_delete` update the entries of the page they change, once the index exists, so search sees a new conflict, or stops citing a corrected or deleted page, without waiting for the next `lint`. Writing or deleting a reconciliation or dispute page rewrites the whole index, since it settles or opens other pairs. Pages changed outside agent-wiki are seen at the next `lint` or `rebuild`.
+
+**At write time.** The result of `wiki_write` lists what the page just written contradicts: the detector run between it and its related pages (shared tag or link), and any open dispute that names it. The write is never refused; the new page may be the correct one.
+
+```json
+{
+  "ok": true,
+  "page": "yolo-history.md",
+  "possible_conflicts": [
+    { "page": "yolo-origin.md", "claim": "released in year", "kind": "date", "subject": "yolo",
+      "excerpt": "YOLO was released in 2016", "counter_excerpt": "YOLO was released in 2015", "severity": "warning" }
+  ],
+  "next": "The page was written. It disagrees with 1 other page(s) on 1 point(s). Check each against its sources: …"
+}
+```
+
+`excerpt` is from the page written, `counter_excerpt` from the other page. Errors come first; at most 20 are listed, with `possible_conflicts_total` when there are more. Without a conflict the field is left out. Pairs between two other pages are not listed, and a pair a reconciliation page settles is not a conflict. Inside a `batch`, each write sees the pages the batch wrote or deleted before it. Off when `lint.checkContradictions` is `false`.
+
+**Dispute.** The detector compares the five kinds of statement above. It does not see "Tool T keeps its index in Postgres" against "Tool T keeps its index in S3": two values of something no rule knows. Anyone who does, a person or an agent, records it with `wiki_admin` `action: "dispute"`:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute","page_a":"tool-t.md","page_b":"tool-t-limits.md","excerpt_a":"Tool T keeps its index in Postgres.","excerpt_b":"Tool T keeps its index in S3.","claim":"index store","by":"human:ana","note":"The 2.0 release notes name Postgres."}'
+```
+
+- `excerpt_a` and `excerpt_b` are required and must occur in their pages as they stand (whitespace and line breaks are ignored). The dispute is attached to that text and closes by itself when either passage changes.
+- `by` says who records it, as an OKF actor: `human:<id>`, `process:<id>`, or `<producer>/<version>` for an agent. It goes in the page and in the log.
+- `claim` names what is disputed (default `recorded dispute`). There is one dispute per pair and claim; recording it again replaces it (`replaced: true`).
+
+It writes `dispute-<a>-vs-<b>-<hash>.md`, a `type: synthesis` page that quotes both passages and says who recorded it and why. Its frontmatter carries `disputes: [{page, excerpt}, {page, excerpt}]` and `dispute: {claim, recorded_by, recorded_at, note}`. From then on the pair is a contradiction like a detected one, with `kind: "recorded"`: lint reports it as an error, search lowers its envelope, the `reconcile` worklist lists it, export writes `x-agent-wiki-disputed-by`, and `reconcile` settles it with `claim` as the claim. A dispute page is not itself read for claims.
+
+Pass `withdraw: true` (with `page_a`, `page_b`, `by`, and `claim` if one was given) to withdraw a dispute recorded by mistake. The page stays, marked `dispute.withdrawn: {by, at, note}`; recording the dispute again reopens it.
+
+**Candidates.** To find what the detector misses, ask for pairs of passages that are likely to be about the same thing and judge them yourself:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute-candidates"}'
+agent-wiki call wiki_admin '{"action":"dispute-candidates","page":"tool-t.md","limit":5}'
+```
+
+A passage is a paragraph or a list item (headings, tables and code are not). Two passages are compared when their pages are related: they share a tag, one links to the other, or they share a name (a title or an alias). They are ranked by how much they overlap: the cosine of their words, each weighted by how rare it is among all passages; pairs below 0.25 are not proposed. Left out: pairs the detector reports, recorded disputes (open or withdrawn), settled pairs, identical passages, and pairs judged "no conflict". The server judges nothing.
+
+```json
+{
+  "candidates": [
+    {
+      "id": "b9e5b18806c1bd01",
+      "score": 0.816,
+      "page_a": "tool-t-limits.md",
+      "page_b": "tool-t.md",
+      "passage_a": "Tool T keeps its index in S3 and compacts it every night.",
+      "passage_b": "Tool T keeps its index in Postgres and compacts it every night.",
+      "section_a": "Storage",
+      "shared": ["keeps", "its", "index", "in", "and", "compacts", "it", "every"],
+      "related_by": "both tagged tool-t"
+    }
+  ],
+  "total": 1,
+  "judged_no_conflict": 0,
+  "how": "Read each pair. ..."
+}
+```
+
+Each pair carries both passages in full, up to `max_chars` (default 1000; a longer one is cut at a sentence, with `truncated: true`), the heading each is under, and the words they share, rarest first. `limit` caps the pairs (default 10, at most 50); `total` says how many there are; `page` keeps only the pairs with that page, its passage as `passage_a`.
+
+If a pair disagrees, record it with `dispute`, copying the sentences as `excerpt_a` and `excerpt_b`. If it does not, say so:
+
+```bash
+agent-wiki call wiki_admin '{"action":"dispute-candidates","no_conflict":["b9e5b18806c1bd01"],"by":"my-agent/1.0","note":"Postgres before the 2.0 move, S3 after."}'
+```
+
+The verdict is kept in `.dispute-verdicts.json` in the workspace with the hash of both passages, and logged. The pair is not proposed again until one of the two passages changes; then it is a new pair, with a new id. An id that is not a current candidate (a passage changed since, or it was judged already) refuses the whole call, and nothing is recorded. The call returns the next candidates. On the labelled set (`src/__tests__/contradiction-set.test.ts`, every case in one wiki) the true pairs the detector misses are all among the first three candidates for their page; ranked alone, 32 of the 34 true pairs are.
 
 ### Corpus-level evidence report
 

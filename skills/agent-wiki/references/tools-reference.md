@@ -293,6 +293,16 @@ Returns: `{ pagesChecked, rawChecked, issues: [...], contradictions: [...], reco
 
 Neither page is edited. `evidence.basis` is always `inferred`. After reconciling, `wiki_search` stops flagging that claim as disputed.
 
+**action: dispute** — Record that two pages disagree when lint does not see it. Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor), and optionally `claim` and `note`. `withdraw: true` withdraws one recorded by mistake.
+Returns: `{ ok, dispute_page, claim, pages, replaced, still_disputed, next }`
+
+From then on the pair counts as a contradiction: lint reports it, search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes.
+
+**action: dispute-candidates** — Pairs of passages from related pages that are likely to be about the same thing, for you to judge. `limit` (default 10), `page` (only its pairs), `max_chars` (default 1000).
+Returns: `{ candidates: [{ id, score, page_a, page_b, passage_a, passage_b, section_a?, section_b?, shared, related_by, truncated? }], total, judged_no_conflict, how }`
+
+Read each pair. If the passages disagree, record it with `dispute`, copying the sentences as excerpts. If not, call again with `no_conflict: [ids]` and `by`: those pairs are not proposed again until one of their passages changes. The ids must come from the last answer; an unknown id refuses the call and records nothing.
+
 **action: import** — Import an OKF v0.3 bundle from `path` (a directory or .zip on the server's machine) into wiki/. Run with `dry_run: true` first.
 
 Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, other_markdown, assets }, imported: [...], skipped: [{ path, reason }], conflicts: [...], refused?, findings: [{ level, code, path, line?, message }] }`

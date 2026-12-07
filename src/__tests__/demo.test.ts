@@ -105,6 +105,12 @@ describe("init --demo", () => {
     await expect(createDemo(inbox)).rejects.toThrow(/already exists/);
     expect(readFileSync(join(inbox, "inbox", "backup-schedule.md"), "utf-8")).toBe("mine");
     expect(existsSync(join(inbox, "wiki"))).toBe(false);
+
+    const settled = join(root, "settled");
+    Wiki.init(settled);
+    const config = readFileSync(join(settled, ".agent-wiki.yaml"), "utf-8");
+    await expect(createDemo(settled)).rejects.toThrow(/already exists/);
+    expect(readFileSync(join(settled, ".agent-wiki.yaml"), "utf-8")).toBe(config);
   });
 
   it("checks and fills the workspace AGENT_WIKI_WORKSPACE names, not the directory given", async () => {

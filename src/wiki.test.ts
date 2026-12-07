@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { Wiki, safePath, dateClaimSubject, resolveReferent, MAX_DETECTED_CONTRADICTIONS } from "./wiki.js";
@@ -25,6 +25,17 @@ const TEST_ROOT = join(import.meta.dirname ?? ".", "__test_workspace__");
 
 function freshWiki(workspace?: string): Wiki {
   return Wiki.init(TEST_ROOT, workspace);
+}
+
+/** Every file under `dir` with its content, by path relative to `dir`. */
+function tree(dir: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const full = join(entry.parentPath, entry.name);
+    files[full.slice(dir.length + 1)] = readFileSync(full, "utf-8");
+  }
+  return files;
 }
 
 function cleanUp() {
@@ -55,16 +66,42 @@ describe("Wiki.init", () => {
     expect(existsSync(join(TEST_ROOT, "wiki", "timeline.md"))).toBe(true);
   });
 
-  it("keeps the operation log when a workspace is initialized again", () => {
+  it("refuses a knowledge base that is there already, and changes nothing in it", () => {
     const wiki = freshWiki();
     wiki.write("orders.md", "---\ntitle: Orders\n---\nOrders ship in two days.");
     wiki.verify("orders.md", "human:ana");
-    const before = readFileSync(join(TEST_ROOT, "wiki", "log.md"), "utf-8");
-    Wiki.init(TEST_ROOT);
-    const after = readFileSync(join(TEST_ROOT, "wiki", "log.md"), "utf-8");
-    expect(after.startsWith(before)).toBe(true);
-    expect(after.slice(before.length)).toMatch(/^\| .* \| init \| — \| Knowledge base initialized again \|\n$/);
-    expect(after).toContain("| verify | orders.md | Verified by human:ana |");
+    writeFileSync(join(TEST_ROOT, ".agent-wiki.yaml"), readFileSync(join(TEST_ROOT, ".agent-wiki.yaml"), "utf-8") + "plugins: [cobol]\ntools: core\n");
+    writeFileSync(join(TEST_ROOT, "schemas", "person.md"), "---\ntemplate: person\n---\n# {{title}}\n\nTeam: [TODO]\n");
+    const before = tree(TEST_ROOT);
+
+    expect(() => Wiki.init(TEST_ROOT)).toThrow(/\.agent-wiki\.yaml already exists/);
+    expect(tree(TEST_ROOT)).toEqual(before);
+  });
+
+  it("starts in a directory whose wiki/ is empty or holds only hidden files", () => {
+    mkdirSync(join(TEST_ROOT, "wiki"), { recursive: true });
+    writeFileSync(join(TEST_ROOT, "wiki", ".DS_Store"), "");
+    freshWiki();
+    expect(existsSync(join(TEST_ROOT, "wiki", "log.md"))).toBe(true);
+  });
+
+  it("keeps a project's .gitignore and adds the lines it lacks", () => {
+    mkdirSync(TEST_ROOT, { recursive: true });
+    writeFileSync(join(TEST_ROOT, ".gitignore"), "node_modules/\ncoverage/");
+    freshWiki();
+    const lines = readFileSync(join(TEST_ROOT, ".gitignore"), "utf-8").split("\n");
+    expect(lines.slice(0, 3)).toEqual(["node_modules/", "coverage/", "dist/"]);
+    expect(lines.filter((l) => l === "node_modules/")).toHaveLength(1);
+    expect(lines).toContain(".lint-cache.json");
+    expect(lines.at(-1)).toBe("");
+  });
+
+  it("keeps a schema the directory already has", () => {
+    mkdirSync(join(TEST_ROOT, "schemas"), { recursive: true });
+    writeFileSync(join(TEST_ROOT, "schemas", "person.md"), "mine");
+    freshWiki();
+    expect(readFileSync(join(TEST_ROOT, "schemas", "person.md"), "utf-8")).toBe("mine");
+    expect(existsSync(join(TEST_ROOT, "schemas", "concept.md"))).toBe(true);
   });
 
   it("creates .agent-wiki.yaml config", () => {
@@ -103,6 +140,16 @@ describe("Wiki.init with separate workspace", () => {
   it("creates .gitignore in workspace too", () => {
     Wiki.init(TEST_ROOT, wsDir);
     expect(existsSync(join(wsDir, ".gitignore"))).toBe(true);
+  });
+
+  it("refuses a workspace that has pages, from a new config too, and changes nothing", () => {
+    const wiki = Wiki.init(TEST_ROOT, wsDir);
+    wiki.write("orders.md", "---\ntitle: Orders\n---\nOrders ship in two days.");
+    const before = tree(wsDir);
+    const other = join(TEST_ROOT, "other");
+    expect(() => Wiki.init(other, wsDir)).toThrow(/already has files/);
+    expect(tree(wsDir)).toEqual(before);
+    expect(existsSync(join(other, ".agent-wiki.yaml"))).toBe(false);
   });
 });
 

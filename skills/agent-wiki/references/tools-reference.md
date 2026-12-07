@@ -281,7 +281,7 @@ Wiki administration and maintenance.
 }
 ```
 
-**action: init** — Initialize a new knowledge base. Creates wiki/, raw/, schemas/, .agent-wiki.yaml.
+**action: init** — Initialize a new knowledge base. Creates wiki/, raw/, schemas/, .agent-wiki.yaml. Refused where .agent-wiki.yaml exists or wiki/ has files: it would replace the settings, index, log and timeline. A project's own .gitignore and schemas are kept.
 Returns: `{ ok, configRoot, workspace, message }`
 
 **action: config** — Show current workspace configuration.

@@ -183,7 +183,7 @@ agent-wiki serve                              # start MCP server (stdio)
 agent-wiki serve --workspace ./data           # separate data directory
 
 # Knowledge base management
-agent-wiki init ./my-kb                       # initialize new knowledge base
+agent-wiki init ./my-kb                       # initialize new knowledge base (refuses one that exists)
 agent-wiki init ./demo --demo                 # a small invented example, with a newer source in inbox/ to add
 agent-wiki search "yolo"                      # search wiki, with how far to trust the answer
 agent-wiki worklist                           # what is due, most urgent first

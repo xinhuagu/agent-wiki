@@ -2467,6 +2467,13 @@ evidence_policy:
     expect(existsSync(join(initPath, "raw"))).toBe(true);
   });
 
+  it("action:init refuses the knowledge base it is serving", async () => {
+    const wiki = freshWiki();
+    const config = readFileSync(join(TEST_ROOT, ".agent-wiki.yaml"), "utf-8");
+    await expect(handleTool(wiki, "wiki_admin", { action: "init", path: TEST_ROOT })).rejects.toThrow(/already exists/);
+    expect(readFileSync(join(TEST_ROOT, ".agent-wiki.yaml"), "utf-8")).toBe(config);
+  });
+
   it("throws on unknown action", async () => {
     const wiki = freshWiki();
     await expect(

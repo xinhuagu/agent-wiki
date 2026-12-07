@@ -68,6 +68,7 @@ A server set to `tools: core` lists `raw_ingest`, `raw_read`, `wiki_read`, `wiki
 | `raw_fetch` | Download a file from URL into raw/ |
 | `raw_import_confluence` | Import Confluence page(s) recursively |
 | `raw_import_jira` | Import Jira issue with comments/attachments/links |
+| `raw_ingest` mode `refresh` | Fetch URL, Confluence and Jira sources again; what changed becomes a new version |
 
 ### WIKI LAYER — Mutable Knowledge
 

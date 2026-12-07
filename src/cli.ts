@@ -22,8 +22,8 @@ import { runServer, handleTool } from "./server.js";
 import { VERSION } from "./version.js";
 import { copySkillReferences } from "./skill-install.js";
 import {
-  formatDemoCreated, formatRawAdd, formatSearch, formatStatus, formatWorklist,
-  type RawAddOutput, type SearchOutput, type WorklistOutput,
+  formatDemoCreated, formatRawAdd, formatRawRefresh, formatSearch, formatStatus, formatWorklist,
+  type RawAddOutput, type RawRefreshOutput, type SearchOutput, type WorklistOutput,
 } from "./cli-format.js";
 import type { WorkspaceStatus } from "./status.js";
 
@@ -178,6 +178,28 @@ program
       const text = typeof result === "string" ? result : result.find((b) => b.type === "text")?.text ?? "{}";
       if (program.opts().json) console.log(text);
       else console.log(formatRawAdd(JSON.parse(text) as RawAddOutput, opts.name ?? basename(file)));
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
+  });
+
+// Fetch sources again
+program
+  .command("raw-refresh [paths...]")
+  .description(
+    "Fetch raw files again from where they came from (a URL, a Confluence page, a Jira issue): all of " +
+    "them, or the paths given. What changed upstream is added as the next version (name_v2.html, ...), " +
+    "and the pages written from the earlier one are listed: they are due for a rewrite.",
+  )
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (paths: string[], opts: { wikiPath: string; workspace?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const text = await handleTool(wiki, "raw_refresh", { paths }) as string;
+      if (program.opts().json) console.log(text);
+      else console.log(formatRawRefresh(JSON.parse(text) as RawRefreshOutput));
     } catch (err) {
       console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
       process.exit(1);

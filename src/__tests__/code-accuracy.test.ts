@@ -128,8 +128,10 @@ async function observe(corpus: string, ws: WorkspaceSpec): Promise<Observed> {
         }
         if (node.kind === "Job") facts.jobs.push(`${node.sourceFile} ${name(node.id)}`);
         if (node.kind === "Step") {
+          // The member the job is in: two members can hold jobs with the same name.
+          const jobFile = graph.nodes.get(`job:${meta.job}`)?.sourceFile;
           const runs = graph.edges.filter((e) => e.kind === "EXECUTES" && e.from === node.id && e.to.startsWith("program:"));
-          for (const run of runs) facts.steps.push(`${meta.job} #${meta.order} ${meta.step} -> ${name(run.to)}`);
+          for (const run of runs) facts.steps.push(`${jobFile} ${meta.job} #${meta.order} ${meta.step} -> ${name(run.to)}`);
           const uses = graph.edges.filter((e) => e.kind === "READS_WRITES" && e.from === node.id);
           for (const use of uses) {
             const disp = (use.metadata?.disp as { status?: string } | undefined)?.status ?? "-";

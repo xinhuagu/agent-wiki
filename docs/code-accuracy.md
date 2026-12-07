@@ -14,7 +14,7 @@ The facts in [`src/__tests__/fixtures/code-accuracy-zopeneditor.yaml`](../src/__
 | `paragraphs` | `SAM1 000-MAIN`: a paragraph of the PROCEDURE DIVISION |
 | `performs` | `SAM1 000-MAIN -> 700-OPEN-FILES`: a PERFORM of a paragraph |
 | `jobs` | `RUN.jcl ZDERUN`: a job and the file it is in |
-| `steps` | `ZDERUN #6 SAM1 -> SAM1`: a step, its place in the job, the program it runs |
+| `steps` | `RUN.jcl ZDERUN #6 SAM1 -> SAM1`: a step of the job in a member, its place in the job, the program it runs |
 | `step_datasets` | `ZDERUN.SAM1 CUSTOUT -> IBMUSER.SAMPLE.CUSTOUT NEW`: a DD that names a dataset, and its DISP |
 | `program_datasets` | `SAM1 -> IBMUSER.SAMPLE.CUSTFILE (INPUT)`: a dataset a program reads or writes, through the DD of the step that runs it |
 | `impact` | `copybook:CUSTCOPY => job:ZDERUN`: a node an impact query should reach |
@@ -44,7 +44,7 @@ Corpus: [IBM/zopeneditor-sample](https://github.com/IBM/zopeneditor-sample) at `
 | paragraphs | 21 | 24 | 0 | 0% | 0% |
 | performs | 31 | 33 | 0 | 0% | 0% |
 | jobs | 8 | 7 | 7 | 100% | 88% |
-| steps | 22 | 22 | 22 | 100% | 100% |
+| steps | 24 | 22 | 22 | 100% | 92% |
 | step_datasets | 97 | 89 | 89 | 100% | 92% |
 | program_datasets | 4 | 8 | 4 | 50% | 100% |
 | impact | 34 | 31 | 31 | 100% | 91% |
@@ -61,7 +61,7 @@ Files: SAM1.cbl, SAM2.cbl, CUSTCOPY.cpy, TRANREC.cpy, RUN.jcl, ALLOCATE.jcl, REX
 | paragraphs | 21 | 24 | 0 | 0% | 0% |
 | performs | 31 | 33 | 0 | 0% | 0% |
 | jobs | 8 | 7 | 7 | 100% | 88% |
-| steps | 22 | 22 | 22 | 100% | 100% |
+| steps | 24 | 22 | 22 | 100% | 92% |
 | step_datasets | 97 | 89 | 89 | 100% | 92% |
 | program_datasets | 4 | 8 | 4 | 50% | 100% |
 | impact | 34 | 31 | 31 | 100% | 91% |
@@ -188,6 +188,13 @@ Files: SAM1.cbl, SAM2.cbl, CUSTCOPY.cpy, TRANREC.cpy, RUN.jcl, ALLOCATE.jcl, REX
 <details><summary>jobs: 1 missed, 0 not expected</summary>
 
 - missed: `REXALLOC.jcl ZDEALLC`
+
+</details>
+
+<details><summary>steps: 2 missed, 0 not expected</summary>
+
+- missed: `REXALLOC.jcl ZDEALLC #1 DELETE -> IEFBR14`
+- missed: `REXALLOC.jcl ZDEALLC #2 ALLOCAT -> IEFBR14`
 
 </details>
 

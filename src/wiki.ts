@@ -36,7 +36,7 @@ import { claimTokens, dateClaimSubject, mentionsName, resolveReferent, sentenceE
 export { claimTokens, dateClaimSubject, resolveReferent } from "./claim-text.js";
 import {
   affirmedClaims, frontmatterValues, headingsDiffer, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
-  polarClaims, proseOf, sameDate, sameMeasure, sameThing, sameVersion, unitTable, versionClaims,
+  polarClaims, claimProseOf, sameDate, sameMeasure, sameThing, sameVersion, unitTable, versionClaims,
   type ConfiguredUnit, type NumberClaim, type PageClaims, type PolarClaim, type Sentence, type UnitTable, type VersionClaim,
 } from "./claims.js";
 import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
@@ -2433,7 +2433,7 @@ _Chronological view of all knowledge in this wiki._
   private pageClaims(pagePath: string, page: WikiPage, units: UnitTable): PageClaims {
     const hit = this.claimCache.get(page);
     if (hit && hit.path === pagePath && hit.units === units) return hit;
-    const content = proseOf(page.content);
+    const content = claimProseOf(page.content);
     const pageTitle = page.title || basename(pagePath, ".md").replace(/[-_]/g, " ");
     const subject = pageSubject(pageTitle);
     const sentences = pageSentences(content);

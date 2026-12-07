@@ -167,6 +167,21 @@ describe("guardedFetch", () => {
     }));
     await expect(guardedFetch("https://example.com/slow", policy({ timeoutMs: 30 }))).rejects.toThrow(/gave up .* after 30 ms/);
   });
+
+  it("counts a slow DNS lookup in fetch.timeout_ms, on every hop", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => redirect("https://slow-dns.example/next"));
+    vi.mocked(hostResolver.lookup).mockImplementation(async (host) => {
+      if (host === "slow-dns.example") await new Promise((resolve) => setTimeout(resolve, 1000));
+      return [PUBLIC];
+    });
+    for (const url of ["https://slow-dns.example/file", "https://example.com/moved"]) {
+      const started = Date.now();
+      await expect(guardedFetch(url, policy({ timeoutMs: 30 }))).rejects.toThrow(/gave up .* after 30 ms/);
+      expect(Date.now() - started, url).toBeLessThan(500);
+    }
+    // The first URL never reached fetch; the second did once, and its redirect target did not.
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("writeBodyCapped", () => {

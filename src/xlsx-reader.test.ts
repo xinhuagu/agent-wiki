@@ -231,6 +231,26 @@ describe("readXlsx", () => {
       "<row <c ".repeat(200_000);
     expect(csv(workbook([{ name: "Bad", rows: part }]))).toEqual(["1"]);
   });
+
+  it("reads a long name with no end in one pass", () => {
+    // A "<" before a long run of name characters and no ">": a pattern that can split the run
+    // between tag name and attributes tries every split, which takes minutes, not milliseconds.
+    const run = "a".repeat(300_000);
+    const unclosed = `<row r="1"><c r="A1"><v>1</v></c></row><${run}`;
+    // The same run inside a tag, where attributes are read: no "=" after it.
+    const inTag = `<row r="1"><c r="A1" ${run}><v>2</v></c></row>`;
+    const started = Date.now();
+    expect(csv(workbook([{ name: "Open", rows: unclosed }, { name: "Attr", rows: inTag }]))).toEqual(["1", "2"]);
+    expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("reads tags and attributes as before", () => {
+    // Prefixed names, self-closing tags, single and double quotes, spaces around "=".
+    const part = `<x:worksheet ${NS.replace('xmlns="', 'xmlns:x="')}><x:sheetData><x:row r='1'>` +
+      `<x:c r = "A1" t='inlineStr'><x:is><x:t>a&amp;b</x:t></x:is></x:c><x:c r="B1"/><x:c r="C1"><x:v>3</x:v></x:c>` +
+      `</x:row></x:sheetData></x:worksheet>`;
+    expect(csv(workbook([{ name: "Prefixed", rows: part }]))).toEqual(["a&b,,3"]);
+  });
 });
 
 describe("extractDocument for .xlsx", () => {

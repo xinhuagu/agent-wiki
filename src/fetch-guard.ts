@@ -10,7 +10,8 @@
  * - every address a host resolves to is checked, and so is every redirect target;
  * - link-local, multicast and reserved addresses are never fetched;
  * - loopback and private addresses only with `fetch.allow_private_networks: true`;
- * - the body is cut off at `fetch.max_bytes`, and the whole download at `fetch.timeout_ms`.
+ * - the body is cut off at `fetch.max_bytes`, and the whole download, DNS checks of every hop
+ *   included, at `fetch.timeout_ms`.
  *
  * A name is resolved here and again by fetch itself, so a DNS server that answers
  * differently the second time is not stopped. That needs control of the host's DNS.
@@ -189,7 +190,8 @@ export async function guardedFetch(
   let url = new URL(input);
   try {
     for (let hop = 0; ; hop++) {
-      await checkFetchTarget(url, policy);
+      // The deadline covers the check too: its DNS lookup can stall as long as a download.
+      await beforeAbort(checkFetchTarget(url, policy), signal);
       const response = await fetch(url, { headers, redirect: "manual", signal });
       const location = response.headers.get("location");
       if (response.status >= 300 && response.status < 400 && location) {
@@ -203,6 +205,18 @@ export async function guardedFetch(
   } catch (err) {
     throw timeoutAware(err, policy, input);
   }
+}
+
+/** `work`, or the signal's reason as soon as it aborts. The work goes on (a DNS lookup cannot
+ *  be cancelled), but nothing waits for it. */
+function beforeAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(signal.reason);
+  let onAbort = (): void => {};
+  const aborted = new Promise<never>((_resolve, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  return Promise.race([work, aborted]).finally(() => signal.removeEventListener("abort", onAbort));
 }
 
 /**

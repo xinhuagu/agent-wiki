@@ -60,28 +60,95 @@ interface Tag {
   end: number;
 }
 
-/** Every element tag in `xml`, in order. A tag cannot contain < or >, so no match looks past
- *  the next one: one pass over the text, however malformed. Comments, processing instructions
- *  and CDATA are not tags here. */
+/** [A-Za-z0-9_.-]: the characters of a name, prefix or local part. */
+function isNameChar(c: number): boolean {
+  return (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c === 95 || c === 46 || c === 45;
+}
+
+/** The end of the run of name characters from `i`, at most `end`. */
+function nameEnd(text: string, i: number, end: number): number {
+  while (i < end && isNameChar(text.charCodeAt(i))) i++;
+  return i;
+}
+
+/**
+ * Every element tag in `xml`, in order. A tag is a "<" with a name after it, up to the next
+ * ">", with no "<" before it. Scanned by index, each character a bounded number of times:
+ * a pattern that can split a run of letters between tag name and attributes tries every
+ * split when no ">" follows, which a crafted part makes take minutes. Comments, processing
+ * instructions and CDATA are not tags here.
+ */
 function* tags(xml: string): Generator<Tag> {
-  for (const m of xml.matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)([^<>]*?)(\/?)>/g)) {
-    yield {
-      name: m[2]!,
-      close: m[1] === "/",
-      selfClose: m[4] === "/",
-      attrs: m[3]!,
-      start: m.index!,
-      end: m.index! + m[0].length,
-    };
+  let gt = -1;
+  for (let lt = xml.indexOf("<"); lt !== -1;) {
+    const next = xml.indexOf("<", lt + 1);
+    // The next ">" moves only forward, so the search for it covers each character once.
+    if (gt < lt) gt = xml.indexOf(">", lt + 1);
+    if (gt === -1) return;
+    if (next === -1 || gt < next) {
+      const tag = readTag(xml, lt, gt);
+      if (tag) yield tag;
+    }
+    lt = next;
   }
 }
 
-/** An element's attributes, keyed by local name (r:id is "id"). */
+/** The tag from "<" at `lt` to ">" at `gt`, or null if no name follows the "<" (or "</"). */
+function readTag(xml: string, lt: number, gt: number): Tag | null {
+  const close = xml.charCodeAt(lt + 1) === 47; // "/"
+  let start = close ? lt + 2 : lt + 1;
+  let end = nameEnd(xml, start, gt);
+  if (end === start) return null;
+  // <x:row>: the local name follows the prefix.
+  if (xml.charCodeAt(end) === 58 /* ":" */ && end + 1 < gt) {
+    const localEnd = nameEnd(xml, end + 1, gt);
+    if (localEnd > end + 1) {
+      start = end + 1;
+      end = localEnd;
+    }
+  }
+  const selfClose = gt > end && xml.charCodeAt(gt - 1) === 47;
+  return {
+    name: xml.slice(start, end),
+    close,
+    selfClose,
+    attrs: xml.slice(end, selfClose ? gt - 1 : gt),
+    start: lt,
+    end: gt + 1,
+  };
+}
+
+/** An element's attributes, keyed by local name (r:id is "id"). Scanned by index, like tags. */
 function attributes(text: string): Map<string, string> {
   const out = new Map<string, string>();
-  for (const m of text.matchAll(/([\w.:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-    const local = m[1]!.slice(m[1]!.lastIndexOf(":") + 1);
-    out.set(local, decodeXml(m[2] ?? m[3] ?? ""));
+  const n = text.length;
+  let i = 0;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    if (!isNameChar(c) && c !== 58) {
+      i++;
+      continue;
+    }
+    // A name (with ":" in it), "=", then a quoted value.
+    let end = i;
+    while (end < n && (isNameChar(text.charCodeAt(end)) || text.charCodeAt(end) === 58)) end++;
+    const name = text.slice(i, end);
+    let j = end;
+    while (j < n && /\s/.test(text[j]!)) j++;
+    if (text[j] !== "=") {
+      i = end;
+      continue;
+    }
+    j++;
+    while (j < n && /\s/.test(text[j]!)) j++;
+    const quote = text[j];
+    const close = quote === '"' || quote === "'" ? text.indexOf(quote, j + 1) : -1;
+    if (close === -1) {
+      i = j;
+      continue;
+    }
+    out.set(name.slice(name.lastIndexOf(":") + 1), decodeXml(text.slice(j + 1, close)));
+    i = close + 1;
   }
   return out;
 }

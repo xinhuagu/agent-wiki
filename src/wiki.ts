@@ -1812,16 +1812,16 @@ _Chronological view of all knowledge in this wiki._
         for (const d of docs) result.failed.push({ path: d.path, error });
         continue;
       }
-      for (const d of docs) {
-        const chain = rawVersionOf(d.path).chain;
-        const now = fresh.find((v) => rawVersionOf(v.path).chain === chain);
-        if (now) {
-          result.updated.push(now);
-          this.log("raw-refresh", now.path, `New version of raw/${now.previous} from ${d.sourceUrl}`);
-        } else {
-          result.unchanged.push(d.path);
-        }
+      // Every new version the fetch wrote counts, also of a file not asked for: an issue
+      // fetched for KEY.md writes KEY.json too, and a page citing that is affected as well.
+      const asked = new Set(docs.map((d) => rawVersionOf(d.path).chain));
+      for (const now of fresh) {
+        if (!asked.has(rawVersionOf(now.path).chain)) result.checked.push(now.previous);
+        result.updated.push(now);
+        this.log("raw-refresh", now.path, `New version of raw/${now.previous} from ${first.sourceUrl}`);
       }
+      const renewed = new Set(fresh.map((v) => rawVersionOf(v.path).chain));
+      for (const d of docs) if (!renewed.has(rawVersionOf(d.path).chain)) result.unchanged.push(d.path);
     }
     return result;
   }

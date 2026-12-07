@@ -130,8 +130,8 @@ describe("raw_ingest mode refresh", () => {
 
   it("imports a Confluence page again as a new version when it was edited, and leaves the page tree alone", async () => {
     const wiki = fresh();
-    const confluence = (html: string, version: number) =>
-      json({ id: "42", title: "Release Checklist", body: { storage: { value: html } }, version: { createdAt: "2026-11-01T10:00:00Z", number: version }, createdAt: "2026-01-01T08:00:00Z" });
+    const confluence = (html: string, version: number, title = "Release Checklist", id = "42") =>
+      json({ id, title, body: { storage: { value: html } }, version: { createdAt: "2026-11-01T10:00:00Z", number: version }, createdAt: "2026-01-01T08:00:00Z" });
     upstream["https://acme.atlassian.net/wiki/api/v2/pages/42?"] = confluence("<p>Tag the release on Friday.</p>", 3);
     upstream["https://acme.atlassian.net/wiki/api/v2/pages/42/attachments"] = json({ results: [] });
     upstream["https://acme.atlassian.net/wiki/api/v2/pages/42/children"] = json({ results: [] });
@@ -160,6 +160,24 @@ describe("raw_ingest mode refresh", () => {
     const again = await call(wiki, "raw_ingest", { mode: "import_confluence", url: "https://acme.atlassian.net/wiki/spaces/ENG/pages/42/Release-Checklist" });
     expect(again.files).toEqual([]);
     expect(again.tree.file).toBe("confluence/ENG/release-checklist_v2.html");
+
+    // Renamed upstream and edited: the page goes on in its chain, not in a file of its new title.
+    upstream["https://acme.atlassian.net/wiki/api/v2/pages/42?"] = confluence("<p>Tag the release on Wednesday.</p>", 5, "Release Process");
+    const renamed = await call(wiki, "raw_ingest", { mode: "refresh" });
+    expect(renamed).toMatchObject({
+      updated: [{ path: "raw/confluence/ENG/release-checklist_v3.html", supersedes: "raw/confluence/ENG/release-checklist_v2.html" }],
+      affected_pages: ["release.md"],
+    });
+    expect(existsSync(join(wiki.config.rawDir, "confluence/ENG/release-process.html"))).toBe(false);
+    expect(meta(wiki, "confluence/ENG/release-checklist_v3.html").description).toBe("Confluence: Release Process");
+
+    // Another page that takes the old title is no version of this one: it gets a name with its id.
+    upstream["https://acme.atlassian.net/wiki/api/v2/pages/43?"] = confluence("<p>Freeze merges a day before.</p>", 1, "Release Checklist", "43");
+    upstream["https://acme.atlassian.net/wiki/api/v2/pages/43/attachments"] = json({ results: [] });
+    upstream["https://acme.atlassian.net/wiki/api/v2/pages/43/children"] = json({ results: [] });
+    const other = await call(wiki, "raw_ingest", { mode: "import_confluence", url: "https://acme.atlassian.net/wiki/spaces/ENG/pages/43/Release-Checklist" });
+    expect(other.files).toEqual(["confluence/ENG/release-checklist-43.html"]);
+    expect(other).not.toHaveProperty("new_versions");
   });
 
   it("imports a Jira issue again as a new version when it changed, not when someone only looked at it", async () => {
@@ -183,13 +201,18 @@ describe("raw_ingest mode refresh", () => {
 
     upstream["https://shop.atlassian.net/rest/api/3/issue/SHOP-7?"] = issue("Open", "2026-12-07T08:00:00.000+0000");
     expect(await call(wiki, "raw_ingest", { mode: "refresh" })).toMatchObject({ checked: 2, updated: [], unchanged: 2 });
+    await call(wiki, "wiki_write", { page: "checkout.md", content: page("Checkout", "The checkout button is hidden on small screens.", "raw/jira/SHOP-7/SHOP-7.json") });
 
     upstream["https://shop.atlassian.net/rest/api/3/issue/SHOP-7?"] = issue("Done", "2026-12-07T08:00:00.000+0000");
     const r = await call(wiki, "raw_ingest", { mode: "refresh", paths: ["raw/jira/SHOP-7/SHOP-7.md"] });
-    expect(r.checked).toBe(1);
-    expect(r.updated).toEqual([{ path: "raw/jira/SHOP-7/SHOP-7_v2.md", supersedes: "raw/jira/SHOP-7/SHOP-7.md" }]);
-    // The JSON export changed as well, written beside it.
-    expect(existsSync(join(wiki.config.rawDir, "jira/SHOP-7/SHOP-7_v2.json"))).toBe(true);
+    // Asked for the Markdown, the fetch writes the JSON export's next version too: it is
+    // reported, and so is the page written from it.
+    expect(r.checked).toBe(2);
+    expect([...r.updated].sort((a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path))).toEqual([
+      { path: "raw/jira/SHOP-7/SHOP-7_v2.json", supersedes: "raw/jira/SHOP-7/SHOP-7.json" },
+      { path: "raw/jira/SHOP-7/SHOP-7_v2.md", supersedes: "raw/jira/SHOP-7/SHOP-7.md" },
+    ]);
+    expect(r.affected_pages).toEqual(["checkout.md"]);
     expect(readFileSync(join(wiki.config.rawDir, "jira/SHOP-7/SHOP-7.md"), "utf-8")).toContain("| Status | Open |"); // immutable
   });
 

@@ -425,7 +425,9 @@ The page's frontmatter is **not** rewritten. Drift is a relationship between a p
 **Upstream changes.** A file fetched from a URL, a Confluence page or a Jira issue changes where it came from, not in `raw/`. `raw_ingest` with `mode: "refresh"` (CLI: `agent-wiki raw-refresh [paths...]`) fetches each again, all of them or those in `paths`, and compares with the latest version of the file:
 
 - what changed is added as the next version (`pricing_v2.html`, `confluence/ENG/release-checklist_v2.html`, `jira/SHOP-7/SHOP-7_v2.md`), so the pages written from the earlier one are `superseded` and land on the worklist;
-- what did not change adds nothing. An HTML page whose text is the same, scripts and markup aside, is unchanged; so is a Jira issue whose fields are the same, when someone last looked at it aside.
+- what did not change adds nothing. An HTML page whose text is the same, scripts and markup aside, is unchanged; so is a Jira issue whose fields are the same, when someone last looked at it aside;
+- a Confluence page renamed upstream goes on in its own chain, found by its page id, not in a file named after its new title. A different page whose title takes a name already in use is written as `<title>-<page id>.html`;
+- a Jira issue is fetched once for its Markdown and JSON files: asking for one reports the other's new version too, with the pages written from it.
 
 ```json
 {

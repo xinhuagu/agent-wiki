@@ -18,6 +18,7 @@ import {
   writeFileSync,
   createWriteStream,
   statSync,
+  readdirSync,
 } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
@@ -25,7 +26,7 @@ import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
-import { latestRawVersion, rawSlot } from "./raw-version.js";
+import { latestRawVersion, rawSlot, rawVersionOf } from "./raw-version.js";
 
 // ── Types ─────────────────────────────────────────────────────
 
@@ -197,6 +198,32 @@ function readMeta(filePath: string): RawMeta | null {
   } catch {
     return null;
   }
+}
+
+/** The sidecars of the Confluence pages under raw/confluence/<space>/, attachments aside. */
+function confluenceMetas(rawDir: string): Array<RawMeta & { sourceUrl: string }> {
+  const out: Array<RawMeta & { sourceUrl: string }> = [];
+  const root = join(rawDir, "confluence");
+  let spaces: string[];
+  try {
+    spaces = readdirSync(root);
+  } catch {
+    return out;
+  }
+  for (const space of spaces) {
+    let names: string[];
+    try {
+      names = readdirSync(join(root, space));
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (!name.endsWith(".meta.yaml")) continue;
+      const meta = readMeta(join(root, space, name.slice(0, -".meta.yaml".length)));
+      if (meta && typeof meta.sourceUrl === "string" && typeof meta.path === "string") out.push(meta as RawMeta & { sourceUrl: string });
+    }
+  }
+  return out;
 }
 
 /** What an import has written so far. */
@@ -551,6 +578,31 @@ export async function confluenceImport(
   const getAttachments = (pid: string) => client.getAttachments(pid);
   const getChildren = (pid: string) => client.getChildren(pid);
 
+  /** The raw file chain each page of this host was imported into before, by page id: a
+   *  page renamed upstream keeps its chain rather than starting one under its new title. */
+  let knownChains: Map<string, string> | undefined;
+  function chainOf(pid: string): string | undefined {
+    if (!knownChains) {
+      knownChains = new Map();
+      // Of two chains for one page, the one fetched into last.
+      const fetchedAt = new Map<string, string>();
+      for (const meta of confluenceMetas(rawDir)) {
+        let at: { host: string; pageId: string };
+        try {
+          at = parseConfluenceUrl(meta.sourceUrl);
+        } catch {
+          continue; // not a page address
+        }
+        if (at.host !== host) continue;
+        const when = String(meta.downloadedAt ?? "");
+        if ((fetchedAt.get(at.pageId) ?? "") > when) continue;
+        fetchedAt.set(at.pageId, when);
+        knownChains.set(at.pageId, rawVersionOf(meta.path).chain);
+      }
+    }
+    return knownChains.get(pid);
+  }
+
   async function downloadAttachment(
     attUrl: string,
     filename: string,
@@ -598,8 +650,18 @@ export async function confluenceImport(
 
     const slug = slugify(page.title);
     const pageUrlPrefix = deployment === "cloud" ? "/wiki/spaces" : "/spaces";
-    const relPath = writeRawVersion(rawDir, `confluence/${space}/${slug}.html`, page.html, {
-      sourceUrl: `https://${host}${pageUrlPrefix}/${space}/pages/${pid}`,
+    const sourceUrl = `https://${host}${pageUrlPrefix}/${space}/pages/${pid}`;
+    // A page seen before goes on in its own chain, whatever its title is now. A new page
+    // takes its title's name, or, when another page holds that name, the name with its id.
+    let chain = chainOf(pid);
+    if (!chain) {
+      chain = `confluence/${space}/${slug}.html`;
+      const holder = latestRawVersion(rawDir, chain);
+      if (holder && readMeta(join(rawDir, holder.path))?.sourceUrl !== sourceUrl) chain = `confluence/${space}/${slug}-${pid}.html`;
+      knownChains!.set(pid, chain);
+    }
+    const relPath = writeRawVersion(rawDir, chain, page.html, {
+      sourceUrl,
       mimeType: "text/html",
       description: `Confluence: ${page.title}`,
       tags: ["confluence", space],

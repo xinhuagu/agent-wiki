@@ -2010,6 +2010,15 @@ describe("wiki.autoLink", () => {
     expect(linksAdded).toBe(2);
   });
 
+  it("links a title written with both in one occurrence", () => {
+    const wiki = freshWiki();
+    wiki.write("sale-kelvin.md", "---\ntitle: Sale Kelvin\n---\nBody.");
+    const content = "---\ntitle: Survey\n---\nSee the ſale Kelvin figures.";
+    const { content: out, linksAdded } = wiki.autoLink(content, "survey.md");
+    expect(out).toContain("[[sale-kelvin|ſale Kelvin]]");
+    expect(linksAdded).toBe(1);
+  });
+
   it("links the same way across many pages, of which few occur in the text", () => {
     const wiki = freshWiki();
     for (let i = 0; i < 300; i++) wiki.write(`topic-${i}.md`, `---\ntitle: Topic Number ${i}\n---\nBody.`);

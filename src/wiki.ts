@@ -3277,22 +3277,26 @@ _Chronological view of all knowledge in this wiki._
     const linked = new Set<string>();
     let linksAdded = 0;
 
+    // Most titles do not occur in the text at all; a substring test says so without
+    // compiling a regex for each. Lower case, then upper, puts every letter that the
+    // regex's case folding matches in one form ("ſ", "s" and "S"; "K", "k" and "K"), one
+    // occurrence mixing them included.
+    const fold = (s: string) => s.toLowerCase().toUpperCase();
+    const folded = candidates.map((c) => fold(c.title));
+
     interface SegMatch { start: number; end: number; matchText: string; slug: string }
 
     const newSegments = segments.map(seg => {
       if (seg.skip) return seg.text;
       const text = seg.text;
-      // Most titles do not occur in the text at all; a substring test says so without
-      // compiling a regex for each. Lower and upper case together catch what the regex's
-      // case folding matches ("ſ" and "s", "K" and "k").
-      const lower = text.toLowerCase();
-      const upper = text.toUpperCase();
+      const foldedText = fold(text);
 
       // Collect every candidate occurrence in this segment
       const allMatches: SegMatch[] = [];
-      for (const { title, slug } of candidates) {
+      for (let i = 0; i < candidates.length; i++) {
+        const { title, slug } = candidates[i]!;
         if (linked.has(slug)) continue;
-        if (!lower.includes(title.toLowerCase()) && !upper.includes(title.toUpperCase())) continue;
+        if (!foldedText.includes(folded[i]!)) continue;
         const re = this.titleRegex(title);
         let m2: RegExpExecArray | null;
         while ((m2 = re.exec(text)) !== null) {

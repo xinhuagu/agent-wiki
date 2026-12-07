@@ -186,9 +186,45 @@ function decodeXml(text: string): string {
   });
 }
 
-/** Cell text as Excel stores it: XML-escaped, and characters XML cannot carry as _xHHHH_. */
-function decodeCellText(text: string): string {
-  return decodeXml(text).replace(/_x([0-9a-f]{4})_/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+/**
+ * The character data of an element's content, `raw` being the text between its tags:
+ * entities decoded, CDATA sections as written, comments and processing instructions left
+ * out. One pass: each search starts where the last one ended.
+ */
+function charData(raw: string): string {
+  if (!raw.includes("<")) return decodeXml(raw);
+  let out = "";
+  let i = 0;
+  while (i < raw.length) {
+    const lt = raw.indexOf("<", i);
+    if (lt === -1) {
+      out += decodeXml(raw.slice(i));
+      break;
+    }
+    out += decodeXml(raw.slice(i, lt));
+    const cdata = raw.startsWith("<![CDATA[", lt);
+    const closer = cdata ? "]]>" : raw.startsWith("<!--", lt) ? "-->" : raw.startsWith("<?", lt) ? "?>" : null;
+    if (!closer) {
+      out += "<"; // a stray "<" in malformed text is kept as text
+      i = lt + 1;
+      continue;
+    }
+    const end = raw.indexOf(closer, lt + 2);
+    const stop = end === -1 ? raw.length : end;
+    if (cdata) out += raw.slice(lt + 9, stop);
+    i = end === -1 ? raw.length : end + closer.length;
+  }
+  return out;
+}
+
+/** Characters XML cannot carry, which Excel writes as _xHHHH_. */
+function decodeExcelEscapes(text: string): string {
+  return text.replace(/_x([0-9a-f]{4})_/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+/** Cell text as Excel stores it: XML character data, with _xHHHH_ escapes. */
+function decodeCellText(raw: string): string {
+  return decodeExcelEscapes(charData(raw));
 }
 
 // ── Package parts ────────────────────────────────────────────────
@@ -615,15 +651,15 @@ function readSheet(xml: string, strings: string[], formats: string[], date1904: 
   const finish = (c: CellState) => {
     let text: string;
     if (c.type === "inlineStr") text = decodeCellText(c.inline ?? "");
-    else if (c.value === undefined || c.value === "") text = c.formula ? `=${decodeXml(c.formula)}` : "";
+    else if (c.value === undefined || c.value === "") text = c.formula ? `=${c.formula}` : "";
     else if (c.type === "s") text = strings[Number(c.value)] ?? "";
     else if (c.type === "b") text = c.value.trim() === "1" ? "TRUE" : "FALSE";
-    else if (c.type === "str" || c.type === "e") text = decodeCellText(c.value);
-    else if (c.type === "d") text = decodeXml(c.value).replace(/T00:00:00(\.0+)?Z?$/, "").replace(/(\.0+)?Z$/, "").replace("T", " ");
+    else if (c.type === "str" || c.type === "e") text = decodeExcelEscapes(c.value);
+    else if (c.type === "d") text = c.value.replace(/T00:00:00(\.0+)?Z?$/, "").replace(/(\.0+)?Z$/, "").replace("T", " ");
     else {
       const n = Number(c.value);
       text = Number.isNaN(n) || c.value.trim() === ""
-        ? decodeXml(c.value)
+        ? c.value
         : formatCellNumber(n, formats[c.style] ?? "General", date1904);
     }
     if (text === "") return;
@@ -660,7 +696,8 @@ function readSheet(xml: string, strings: string[], formats: string[], date1904: 
       case "f":
         if (!cell) break;
         if (tag.close && textFrom >= 0) {
-          cell[tag.name === "v" ? "value" : "formula"] = xml.slice(textFrom, tag.start);
+          // Decoded once here: entities, CDATA, comments.
+          cell[tag.name === "v" ? "value" : "formula"] = charData(xml.slice(textFrom, tag.start));
           textFrom = -1;
         } else if (!tag.close && !tag.selfClose) {
           textFrom = tag.end;

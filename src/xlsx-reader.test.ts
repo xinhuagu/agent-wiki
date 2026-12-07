@@ -288,6 +288,14 @@ describe("readXlsx", () => {
     expect(csv(workbook([{ name: "Notes", rows }]))).toEqual(["42,,,7"]);
   });
 
+  it("reads the character data of an element: CDATA as written, comments left out", () => {
+    const rows = '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>' +
+      '<c r="C1" t="inlineStr"><is><t><![CDATA[x &amp; <y>]]> &amp; z</t></is></c>' +
+      '<c r="D1"><v>4<!-- note -->2</v></c><c r="E1" t="str"><f>A1&amp;<!-- x -->B1</f><v><![CDATA[A & B]]></v></c></row>';
+    const strings = '<si><t><![CDATA[A & B]]></t></si><si><t>Hello<!-- annotation --> world<?pi x?></t></si>';
+    expect(csv(workbook([{ name: "Text", rows }], { strings }))).toEqual(["A & B,Hello world,x &amp; <y> & z,42,A & B"]);
+  });
+
   it("reads XML parts written in UTF-16", () => {
     const zip = new AdmZip(workbook([{ name: "Wide", rows: '<row r="1"><c r="A1"><v>42</v></c><c r="B1" t="inlineStr"><is><t>Grüße</t></is></c></row>' }]));
     const reencode = (name: string, encode: (text: string) => Buffer) => {

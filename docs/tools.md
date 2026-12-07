@@ -12,7 +12,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol. Five of t
 | Ask | `wiki_search` | `{"query":"upload size limit","read_top_n":3}` returns the best pages with their text, and `evidence` says how far to trust the answer: `weak` when the pages disagree or a source has moved on, `abstain` when nothing matches. |
 | See what is due | `wiki_admin` | `{"action":"worklist"}` lists, most urgent first, pages to rewrite because a source changed, pairs of pages to reconcile, reviews that lapsed, code files to parse, and raw files nobody has read. Each item says what to do. |
 
-To see these on real content first, run `agent-wiki init demo --demo` and follow the [README](../README.md#try-it).
+To see these on real content first, run `agent-wiki init demo --demo` and follow the [README](../README.md#try-it-in-two-minutes).
 
 **Only these.** With `tools: core` in `.agent-wiki.yaml` (or `AGENT_WIKI_TOOLS=core` in the server's environment), the MCP server lists these five and `wiki_read`, and `wiki_admin` with six actions: `worklist`, `status`, `lint`, `verify`, `reconcile` and `dispute`. Fewer tools in the list means fewer wrong choices and a shorter prompt for the agent. A call to anything else is refused with a message that names the setting. The default, `tools: all`, lists everything below, and the `agent-wiki` CLI is never limited.
 

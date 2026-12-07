@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import yaml from "js-yaml";
 import { Wiki } from "./wiki.js";
 import {
-  headingsDiffer, nameBefore, numberClaims, pageIdentities, pageSubject, polarClaims, proseOf,
-  sameDate, sameMeasure, sameVersion, unitTable, versionClaims,
+  affirmedClaims, claimProseOf, headingsDiffer, nameBefore, negatedIndex, numberClaims, pageIdentities,
+  pageSubject, polarClaims, proseOf, sameDate, sameMeasure, sameVersion, unitTable, versionClaims,
 } from "./claims.js";
 
 const units = unitTable();
@@ -89,6 +89,20 @@ describe("number claims", () => {
   it("does not read code", () => {
     const text = "Intro.\n\n```\nsleep 30 s\n```\n\nRun `wait 5 s` first.";
     expect(numberClaims(proseOf(text), units)).toEqual([]);
+    expect(numberClaims(claimProseOf(text), units)).toEqual([]);
+  });
+
+  it("does not read a sentence with inline code, which says less without it", () => {
+    // Without the code both would be "Tool T can use", one of them denied.
+    expect(polarClaims(claimProseOf("Tool T can use `Postgres`."), "tool t").claims).toEqual([]);
+    expect(polarClaims(claimProseOf("Tool T cannot use `SQLite`."), "tool t").claims).toEqual([]);
+    expect(numberClaims(claimProseOf("The `alpha` service times out after 30 s."), units)).toEqual([]);
+    // The sentences around it are read, at the same offsets.
+    const text = "Tool T is rate limited. It reads `a.b` first. Tool T needs 2 GB.";
+    const prose = claimProseOf(text);
+    expect(prose).toHaveLength(text.length);
+    expect(polarClaims(prose, "tool t").claims.map((c) => c.excerpt)).toEqual(["Tool T is rate limited"]);
+    expect(numberClaims(prose, units).map((c) => c.excerpt)).toEqual(["Tool T needs 2 GB"]);
   });
 });
 
@@ -136,6 +150,12 @@ describe("statements and their negation", () => {
     expect(off.positive).toBe(false);
     expect(keyOf("Feature F will be disabled in 2.0.")!.key).toBe(keyOf("Feature F will be enabled in 2.0.")!.key);
     expect(keyOf("Feature F is currently unsupported.")!.key).toBe(keyOf("Feature F is currently supported.")!.key);
+  });
+
+  it("does not read a question as the statement it asks about", () => {
+    const negated = negatedIndex(polarClaims("Tool T does not support batch mode.", "tool t").doNegatives);
+    expect(affirmedClaims("Tool T supports batch mode.", "tool t", negated)).toHaveLength(1);
+    expect(affirmedClaims("Tool T supports batch mode?", "tool t", negated)).toEqual([]);
   });
 
   it("reads an antonym as a negation only where it says what the subject is", () => {

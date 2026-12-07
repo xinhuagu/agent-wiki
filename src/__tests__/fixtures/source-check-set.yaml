@@ -193,6 +193,19 @@
       ## Orbit Calendar 3
       The widget is resizable.
 
+- id: subject-named-under-plain-sections
+  expect: [mismatch:date]
+  why: The source names the subject in each statement under headings that name nothing; both statements are about the page.
+  page:
+    title: Kestrel
+    body: Kestrel was released in 2017.
+  sources:
+    raw/about.md: |
+      ## History
+      Kestrel was released in 2018.
+      ## Summary
+      Kestrel was released in 2018.
+
 - id: state-denied-by-source
   expect: [mismatch:negation]
   why: '"is not" against "is", the rest of the sentence the same.'

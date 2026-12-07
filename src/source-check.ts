@@ -39,7 +39,7 @@ import {
   type UnitTable,
   type VersionClaim,
 } from "./claims.js";
-import { mentionsName } from "./claim-text.js";
+import { claimTokens, mentionsName } from "./claim-text.js";
 
 /** The text of one source a page cites. */
 export interface SourceText {
@@ -181,9 +181,10 @@ interface Candidate<C extends { at: number }> {
 /**
  * Of the source statements of a claim, those about the page's subject. A source that gives
  * the claim in several sections gives it for several things ("## Aero 3", "## Aero 4"), and
- * only the sections that name the subject are about the page; a source that gives it in one
- * section, or in none, gives it for what it is about. Each source is read so on its own: two
- * sources that each state the claim once are two statements of it.
+ * only the statements whose section or own sentence names the subject are about the page
+ * ("## History: Kestrel was released in 2018"); a source that gives it in one section, or in
+ * none, gives it for what it is about. Each source is read so on its own: two sources that
+ * each state the claim once are two statements of it.
  */
 function aboutSubject<C extends { at: number }>(candidates: ReadonlyArray<Candidate<C>>, subject: string): Array<Candidate<C>> {
   const bySource = new Map<ReadSource, Array<Candidate<C>>>();
@@ -191,7 +192,9 @@ function aboutSubject<C extends { at: number }>(candidates: ReadonlyArray<Candid
   const pool: Array<Candidate<C>> = [];
   for (const [s, own] of bySource) {
     const sections = own.map((c) => s.sectionAt(c.claim.at));
-    if (new Set(sections).size > 1) pool.push(...own.filter((_, i) => mentionsName(sections[i]!, subject)));
+    const names = (c: Candidate<C>, i: number) =>
+      mentionsName(sections[i]!, subject) || mentionsName(claimTokens(sentenceOf(s.claims, c.claim.at)).join(" "), subject);
+    if (new Set(sections).size > 1) pool.push(...own.filter(names));
     else pool.push(...own);
   }
   return pool;

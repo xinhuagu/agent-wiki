@@ -19,7 +19,7 @@ It has no model of its own. It reads the page and each source with the rules the
 
 Only one source has to agree. A page that follows the 2025 limits and also cites the 2023 limits is not wrong; that two sources disagree is not this check's business.
 
-A statement under a condition heading ("On Linux", "For admins") is compared only with statements under the same condition. A source that gives a figure, a year, a required version or a statement once per section ("## Aero 3 … ## Aero 4 …") is compared only in the sections that name the page's subject; when none does, that source speaks of other things and is left out. Each source is read so on its own: two sources without sections that each state the figure are two statements of it. A page and its source each have a title of their own (`# Nightly Backup`, `# Runbook: nightly backup`): a statement right under a title stands in no section.
+A statement under a condition heading ("On Linux", "For admins") is compared only with statements under the same condition. A source that gives a figure, a year, a required version or a statement once per section ("## Aero 3 … ## Aero 4 …") is compared only in the sections that name the page's subject, and in statements that name it themselves ("## History: Kestrel was released in 2018"); when none does, that source speaks of other things and is left out. Each source is read so on its own: two sources without sections that each state the figure are two statements of it. A page and its source each have a title of their own (`# Nightly Backup`, `# Runbook: nightly backup`): a statement right under a title stands in no section.
 
 **Not in sources.** The page states a year, a measured number or a required version that none of its sources contains in any words: "The battery lasts 12 hours", when the spec sheet gives no battery life in hours. A source contains a value when
 
@@ -73,7 +73,7 @@ Off, nothing is checked, lint empties the index, and search stops reporting what
 
 ## Measured
 
-`src/__tests__/fixtures/source-check-set.yaml` holds 42 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question (of a figure or of a year).
+`src/__tests__/fixtures/source-check-set.yaml` holds 43 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question (of a figure or of a year).
 
 `src/__tests__/source-check-set.test.ts` fails when recall for any kind of finding, or precision for either finding, falls below the baseline:
 

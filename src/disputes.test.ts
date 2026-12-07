@@ -74,6 +74,13 @@ describe("wiki_admin dispute", () => {
     expect(existsSync(join(wiki.config.wikiDir, recorded.dispute_page))).toBe(true);
   });
 
+  it("takes a page however its path is spelled", async () => {
+    const recorded = await dispute({ page_a: "./tool-t.md", page_b: "sub/../tool-t-limits" });
+    expect(recorded).toMatchObject({ ok: true, pages: ["tool-t.md", "tool-t-limits.md"] });
+    expect(await worklist()).toHaveLength(1);
+    expect((await search()).evidence.confidence).toBe("weak");
+  });
+
   it("writes a readable page that says who recorded it and why, and is not read as a third claim", async () => {
     const { dispute_page } = await dispute({ excerpt_a: "Tool T keeps its index in Postgres", claim: "index store" });
     expect(dispute_page).toBe(disputePagePath(["tool-t.md", "tool-t-limits.md"], "index store"));

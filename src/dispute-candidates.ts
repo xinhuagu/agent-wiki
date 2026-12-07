@@ -30,6 +30,7 @@ import {
   type Contradiction,
   type Wiki,
   type WikiPage,
+  pageKey,
 } from "./wiki.js";
 
 /** Where "no conflict" verdicts are kept, in the workspace next to the contradiction index. */
@@ -405,7 +406,7 @@ export function disputeCandidates(wiki: Wiki, args: Record<string, unknown>): Re
   if (args.page !== undefined) {
     const page = typeof args.page === "string" ? wiki.read(args.page) : null;
     if (!page) fail(`no such page "${String(args.page)}". Give the path relative to wiki/, as wiki_search or the worklist shows it.`);
-    focus = page!.path.replace(/\\/g, "/");
+    focus = pageKey(page!.path);
   }
 
   let recorded = 0;

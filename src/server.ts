@@ -43,7 +43,7 @@ import { PluginSet, parsedArtifactStem, summarizeModel, type CodeAnalysisPlugin,
 import { loadWorkspacePlugins, noPluginFor, noPluginsEnabled, pluginNote, workspacePlugins } from "./plugins.js";
 import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf, mergeGraphs } from "./code-graph.js";
 import type { CodeProcedure, CodeRelation, NormalizedCodeModel } from "./code-analysis.js";
-import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./code-graph.js";
+import type { GraphDiagnostic, GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } from "./code-graph.js";
 import { recordDispute, withdrawDispute } from "./disputes.js";
 import { disputeCandidates } from "./dispute-candidates.js";
 import { buildStatus, pagesWithoutSources } from "./status.js";
@@ -1658,9 +1658,9 @@ function summarizeEvidence(edge: GraphEdge): Record<string, unknown> {
   };
 }
 
-function diagnosticNodeIds(diag: { message: string }): Set<string> {
+function diagnosticNodeIds(diag: GraphDiagnostic): Set<string> {
   const matches = diag.message.match(/\b(?:program|copybook|dataset|job|step):[^\s"'`\],)]+/g) ?? [];
-  return new Set(matches);
+  return new Set([...matches, ...(diag.nodes ?? [])]);
 }
 
 function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDepth: number): Record<string, unknown> {
@@ -1700,6 +1700,8 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
   }
 
   const relevantNodeIds = new Set<string>([sourceNode.id, ...impactedIds]);
+  // A diagnostic is about these nodes when its message names one or it lists one in `nodes`
+  // (a PROC that calls itself names the job it was being expanded in there).
   const relevantDiagnostics = graph.diagnostics.filter((diag) =>
     Array.from(diagnosticNodeIds(diag)).some((id) => relevantNodeIds.has(id))
   );

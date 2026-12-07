@@ -8,9 +8,10 @@
  * Such a result is at most `weak`, and says which files to parse (`freshness`).
  */
 
+import { relative, resolve, sep } from "node:path";
 import { codeChains, needsParse, type CodeChain } from "./code-chains.js";
 import type { EvidenceEnvelope } from "./evidence.js";
-import type { Wiki } from "./wiki.js";
+import { safePath, type Wiki } from "./wiki.js";
 
 /** A code file not parsed as it is now. */
 export interface StaleCodeFile {
@@ -39,10 +40,20 @@ function freshness(files: StaleCodeFile[]): CodeFreshness {
   return { current: false, files: ordered.slice(0, MAX_LISTED), total: ordered.length };
 }
 
+/** A path under raw/ as raw/ lists it: `./ORDERS.cbl` and `src/../ORDERS.cbl` are `ORDERS.cbl`. */
+function rawRelative(wiki: Wiki, path: string): string | null {
+  try {
+    return relative(resolve(wiki.config.rawDir), safePath(wiki.config.rawDir, path)).split(sep).join("/");
+  } catch {
+    return null;
+  }
+}
+
 /** For a result read off one file's parsed model, or (live) off the file itself. */
-export function fileFreshness(wiki: Wiki, file: string, opts: { live?: boolean } = {}): CodeFreshness {
-  const chain = codeChains(wiki).chainOf.get(file);
-  if (!chain) return CURRENT;
+export function fileFreshness(wiki: Wiki, path: string, opts: { live?: boolean } = {}): CodeFreshness {
+  const file = rawRelative(wiki, path);
+  const chain = file === null ? undefined : codeChains(wiki).chainOf.get(file);
+  if (!chain || file === null) return CURRENT;
   if (file !== chain.latest) {
     // The question named an earlier version of the file.
     const ready = chain.parsed === chain.latest && !chain.changedSinceParsed;

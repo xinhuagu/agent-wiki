@@ -114,6 +114,8 @@ describe("code_query: results read off one file", () => {
       }]);
       const trace = await ask(wiki, { query_type: "trace_variable", path: "ORDERS.cbl", variable: "WS-TOTAL" });
       expect(trace.evidence.confidence).toBe("weak");
+      // However the path is spelled.
+      expect((await ask(wiki, { query_type: "dataflow_edges", path: "./ORDERS.cbl" })).freshness?.files[0]?.raw).toBe("ORDERS_v2.cbl");
 
       await handleTool(wiki, "code_parse", { path: "ORDERS_v2.cbl" });
       expect((await ask(wiki, { query_type: "dataflow_edges", path: "ORDERS.cbl" })).freshness?.files[0]?.action)
@@ -205,21 +207,27 @@ describe("code_query: results read off the graph", () => {
     }, "cobol,jcl");
   });
 
-  it("are weak when an error was reported on a node the impact reaches", async () => {
+  it("are weak when the job an impact reaches has a step that could not be expanded", async () => {
     await withPlugins(async () => {
       const wiki = fresh();
       wiki.rawAdd("ORDERS.cbl", { content: ORDERS });
-      wiki.rawAdd("BILLING.cbl", { content: BILLING });
-      for (const path of ["ORDERS.cbl", "BILLING.cbl"]) await handleTool(wiki, "code_parse", { path });
-      const file = join(wiki.config.rawDir, "parsed/cobol/knowledge-graph.json");
-      const graph = JSON.parse(readFileSync(file, "utf-8"));
-      graph.diagnostics.push({ severity: "error", message: "program:ORDERS could not be read past line 9" });
-      writeFileSync(file, JSON.stringify(graph));
+      wiki.rawAdd("LOOP.proc", { content: "//LOOP PROC\n//L EXEC LOOP\n" });
+      wiki.rawAdd("NIGHTLY.jcl", { content: "//NIGHTLY JOB\n//PREP EXEC LOOP\n//RUN EXEC PGM=ORDERS\n" });
+      for (const path of ["ORDERS.cbl", "LOOP.proc", "NIGHTLY.jcl"]) await handleTool(wiki, "code_parse", { path });
 
-      const impact = await ask(wiki, { query_type: "impact", node_id: "BILLING" });
+      // The interpreter's error names the PROC, not a node: it is tied to the job by its file.
+      const impact = await ask(wiki, { query_type: "impact", node_id: "ORDERS" }) as Answer & {
+        diagnostics: Array<{ severity: string; message: string; sourceFile?: string; nodes?: string[] }>;
+      };
+      expect(impact.summary).toMatchObject({ affectedNodes: 2, unresolvedNodes: 0, lowerConfidencePaths: 0, errorDiagnostics: 1 });
+      // The error is in the PROC and its message names no node: it reaches the result through the job it was found in.
+      expect(impact.diagnostics.find((d) => d.severity === "error")).toMatchObject({
+        sourceFile: "LOOP.proc",
+        nodes: ["job:NIGHTLY"],
+      });
+      expect(impact.diagnostics.find((d) => d.severity === "error")?.message).toContain("calls itself");
       expect(impact.evidence.confidence).toBe("weak");
-      expect(impact.summary).toMatchObject({ errorDiagnostics: 1 });
       expect(impact.evidence.rationale).toContain("1 error(s) were reported on them");
-    }, "cobol");
+    }, "cobol,jcl");
   });
 });

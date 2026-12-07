@@ -76,6 +76,8 @@ The reading plugin uses the other graph, never its parsed models. From the COBOL
 
 `code_query` `impact` without `language` merges every plugin's graph (`mergeGraphs`): nodes with the same id become one, and edges and diagnostics found twice are kept once.
 
+A graph diagnostic is about the nodes its message names (`program:ORDERS`, `job:NIGHTLY`) and the ones it lists in `nodes`. `impact` reports the diagnostics about the nodes it reaches, and an error among them makes the result `weak`. Give `nodes` when the message cannot name them: the JCL plugin lists the job a PROC or INCLUDE could not be expanded in, since the error is in the PROC's file and the job is short of the steps it would have added.
+
 ### New versions, the worklist and code_query
 
 The worklist (`agent-wiki worklist`, `wiki_admin` `worklist`) knows which raw files a plugin of the workspace parses. Such a file is never an `ingest` item. When the latest version of it has no `<stem>.normalized.json`, because it was never parsed or because `raw_ingest` added `name_v2.ext` after `name.ext` was parsed, it is a `parse` item, whose action is `code_parse` on that version. So is a parsed file whose content changed since (a tool that keeps `raw/` in step with a repository can rewrite one, sidecar hash included): `code_parse` records the file's SHA-256 as `sourceSha256` in the sidecar of each artifact it writes, and the worklist and `code_query` compare it with the file as it is now. An artifact written before this was recorded is not compared. A newer version ranks with the rewrites of a superseded source and a changed file with those of a changed one, by how many pages cite it; a file never parsed ranks with the reviews.

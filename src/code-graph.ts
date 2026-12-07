@@ -102,6 +102,8 @@ export interface GraphDiagnostic {
   message: string;
   sourceFile?: string;
   line?: number;
+  /** Nodes the diagnostic is about that its message does not name (the job a PROC could not be expanded in, say). */
+  nodes?: string[];
 }
 
 /** Get all edges from a given node in a built graph. */

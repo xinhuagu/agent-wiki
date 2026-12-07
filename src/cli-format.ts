@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import { pagesWithoutSources, type WorkspaceStatus } from "./status.js";
 
 /**
@@ -71,16 +72,19 @@ export function formatRawAdd(result: RawAddOutput, requested: string): string {
   return lines.join("\n");
 }
 
-export function formatDemoCreated(target: string, pages: number, raw: number, inbox: string[]): string {
+export function formatDemoCreated(target: string, pages: number, raw: number, inbox: string[], workspace?: string): string {
   const at = target === "." ? "" : ` (cd ${target} first)`;
-  const file = inbox[0] ?? "inbox/setl-schedule.md";
+  // With the data apart from the config, the inbox is not under the directory the reader is in.
+  const apart = workspace !== undefined && resolve(workspace) !== resolve(target);
+  const where = apart ? `${target}, data in ${workspace}` : target;
+  const file = apart ? join(workspace, inbox[0] ?? "inbox/setl-schedule.md") : inbox[0] ?? "inbox/setl-schedule.md";
   return [
-    `Demo workspace created in ${target}: ${pages} pages in wiki/, ${raw} files in raw/, and a newer source in ${file}.`,
+    `Demo workspace created in ${where}: ${pages} pages in wiki/, ${raw} files in raw/, and a newer source in ${file}.`,
     "Its subject, the nightly settlement batch of Kestrel Pay, is invented.",
     "",
     `Try${at}:`,
     '  agent-wiki search "SETL01 posting job"      # an answer, and how far to trust it',
-    `  agent-wiki raw-add ${file.padEnd(25)}# its source changes`,
+    `  agent-wiki raw-add ${file.padEnd(24)} # its source changes`,
     '  agent-wiki search "SETL01 posting job"      # the same answer, no longer vouched for',
     "  agent-wiki worklist                         # what is due now, and why",
     '  agent-wiki search "settlement cutoff"       # an answer that says it is disputed',

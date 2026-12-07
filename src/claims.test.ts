@@ -32,6 +32,15 @@ describe("number claims", () => {
     expect(sameMeasure(measure("holds 1,500 MB."), measure("holds 1.5 GB."))).toBe(true);
   });
 
+  it("finds a large, precisely written measurement equal to itself and to its neighbours in range", () => {
+    const big = measure("Holds 1,000,000,000,000 bytes.");
+    expect(big).toMatchObject({ value: 1e12, half: 0.5 });
+    expect(sameMeasure(big, big)).toBe(true);
+    expect(sameMeasure(big, measure("Holds 1,000,000,000,000.3 bytes."))).toBe(true);
+    expect(sameMeasure(big, measure("Holds 1,000,000,000,001 bytes."))).toBe(false);
+    expect(sameMeasure(measure("Holds 1 TB."), measure("Holds 1,000 GB."))).toBe(true);
+  });
+
   it("keys a number by its whole sentence, with other numbers and years kept", () => {
     expect(measure("Revenue grew 12% in 2023.").key).toBe("revenue grew N % in 2023");
     expect(measure("Service A responds in 120 ms.").label).toBe("service a responds in ? s");

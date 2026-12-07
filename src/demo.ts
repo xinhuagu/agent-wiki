@@ -23,7 +23,7 @@
  */
 
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { Wiki, isSystemPage } from "./wiki.js";
 import { handleTool } from "./server.js";
 
@@ -252,7 +252,10 @@ export interface DemoResult {
  * the config). Refuses a directory that already has pages or raw files.
  */
 export async function createDemo(target: string, workspace?: string): Promise<DemoResult> {
-  const ws = workspace ?? target;
+  // The workspace the wiki will use, as Wiki.loadConfig resolves it: --workspace, else
+  // AGENT_WIKI_WORKSPACE, else the target. The checks below must look where the demo writes.
+  const ws = resolve(workspace || process.env.AGENT_WIKI_WORKSPACE || target);
+  const apart = ws === resolve(target) ? undefined : ws;
   for (const dir of [join(ws, "wiki"), join(ws, "raw")]) {
     const taken = existsSync(dir) && readdirSync(dir, { recursive: true }).some((f) => {
       const name = String(f).replace(/\\/g, "/");
@@ -264,8 +267,8 @@ export async function createDemo(target: string, workspace?: string): Promise<De
     const file = join(ws, "inbox", f.name);
     if (existsSync(file)) throw new Error(`${file} already exists; the demo is created only in an empty workspace`);
   }
-  Wiki.init(target, workspace);
-  const wiki = new Wiki(target, workspace);
+  Wiki.init(target, apart);
+  const wiki = new Wiki(target, apart);
 
   for (const r of RAW_FIRST) wiki.rawAdd(r.name, { content: r.content, description: r.description });
   for (const p of PAGES) wiki.write(p.path, pageText(p));

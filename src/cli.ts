@@ -63,7 +63,7 @@ program
         const { createDemo } = await import("./demo.js");
         const demo = await createDemo(target, ws);
         if (program.opts().json) console.log(JSON.stringify({ ok: true, ...demo }));
-        else console.log(formatDemoCreated(target, demo.pages.length, demo.raw.length, demo.inbox));
+        else console.log(formatDemoCreated(target, demo.pages.length, demo.raw.length, demo.inbox, demo.workspace));
       } catch (err) {
         console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
         process.exit(1);

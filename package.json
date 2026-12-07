@@ -1,7 +1,7 @@
 {
   "name": "@agent-wiki/mcp",
   "version": "0.22.6",
-  "description": "Agent-driven knowledge base — immutable raw sources + mutable wiki + self-checking lint. MCP server, no LLM needed.",
+  "description": "A Git-native knowledge base for agents that shows what changed, what you can trust, and what needs review. MCP server and CLI, no LLM needed.",
   "type": "module",
   "bin": {
     "agent-wiki": "./dist/cli.js",

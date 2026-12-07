@@ -51,16 +51,39 @@ export function formatSearch(result: SearchOutput): string {
   return lines.join("\n");
 }
 
-export function formatDemoCreated(target: string, pages: number, raw: number): string {
+export interface RawAddOutput {
+  document?: { path: string };
+  imported?: number;
+  affected_pages?: string[];
+}
+
+/** `requested` is the name the file was added under; a different path means a new version. */
+export function formatRawAdd(result: RawAddOutput, requested: string): string {
+  if (result.imported !== undefined) return `Added ${result.imported} file(s) to raw/${requested}/.`;
+  const path = result.document?.path ?? requested;
+  const lines = [path === requested ? `Added raw/${path}.` : `Added raw/${path}, a newer version of raw/${requested}.`];
+  const affected = result.affected_pages ?? [];
+  if (affected.length > 0) {
+    lines.push(`${affected.length} page(s) were written from an earlier version and are due for a rewrite:`);
+    for (const page of affected) lines.push(`  ${page}`);
+    lines.push(`-> Check them against raw/${path} and write them again. agent-wiki worklist lists everything that is due.`);
+  }
+  return lines.join("\n");
+}
+
+export function formatDemoCreated(target: string, pages: number, raw: number, inbox: string[]): string {
   const at = target === "." ? "" : ` (cd ${target} first)`;
+  const file = inbox[0] ?? "inbox/setl-schedule.md";
   return [
-    `Demo workspace created in ${target}: ${pages} pages in wiki/, ${raw} files in raw/.`,
+    `Demo workspace created in ${target}: ${pages} pages in wiki/, ${raw} files in raw/, and a newer source in ${file}.`,
     "Its subject, the nightly settlement batch of Kestrel Pay, is invented.",
     "",
     `Try${at}:`,
-    "  agent-wiki worklist                      # four things are due, and why",
-    '  agent-wiki search "settlement cutoff"    # an answer that says it is disputed',
-    '  agent-wiki search "refund policy"        # an honest "not found"',
+    '  agent-wiki search "SETL01 posting job"      # an answer, and how far to trust it',
+    `  agent-wiki raw-add ${file.padEnd(25)}# its source changes`,
+    '  agent-wiki search "SETL01 posting job"      # the same answer, no longer vouched for',
+    "  agent-wiki worklist                         # what is due now, and why",
+    '  agent-wiki search "settlement cutoff"       # an answer that says it is disputed',
   ].join("\n");
 }
 

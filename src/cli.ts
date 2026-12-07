@@ -8,18 +8,22 @@
  *   npx @agent-wiki/mcp --wiki-path /kb  # custom wiki root
  *   npx @agent-wiki/mcp init ./my-kb     # initialize a new knowledge base
  *   npx @agent-wiki/mcp init ./demo --demo  # a workspace with something in it
+ *   npx @agent-wiki/mcp raw-add notes.md # add a source file (or its next version)
  */
 
 import { Command } from "commander";
 import { existsSync, mkdirSync, cpSync, readFileSync, writeFileSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { basename, join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
 import { runServer, handleTool } from "./server.js";
 import { VERSION } from "./version.js";
-import { formatDemoCreated, formatSearch, formatStatus, formatWorklist, type SearchOutput, type WorklistOutput } from "./cli-format.js";
+import {
+  formatDemoCreated, formatRawAdd, formatSearch, formatStatus, formatWorklist,
+  type RawAddOutput, type SearchOutput, type WorklistOutput,
+} from "./cli-format.js";
 import type { WorkspaceStatus } from "./status.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -59,7 +63,7 @@ program
         const { createDemo } = await import("./demo.js");
         const demo = await createDemo(target, ws);
         if (program.opts().json) console.log(JSON.stringify({ ok: true, ...demo }));
-        else console.log(formatDemoCreated(target, demo.pages.length, demo.raw.length));
+        else console.log(formatDemoCreated(target, demo.pages.length, demo.raw.length, demo.inbox));
       } catch (err) {
         console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
         process.exit(1);
@@ -146,6 +150,36 @@ program
     for (const d of docs) {
       const url = d.sourceUrl ? ` (${d.sourceUrl})` : "";
       console.log(`  ${d.path} — ${formatBytes(d.size)}${url}`);
+    }
+  });
+
+// Add a source file
+program
+  .command("raw-add <file>")
+  .description(
+    "Add a source file to raw/. When raw/ already has a file of that name, this one is added as its\n" +
+    "next version (name_v2.md, ...) and the pages written from the earlier one are listed: they are due for a rewrite.",
+  )
+  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("--workspace <path>", "Workspace directory override")
+  .option("--name <name>", "Name in raw/ (default: the file's own name)")
+  .option("-d, --description <text>", "What the file is")
+  .action(async (file: string, opts: { wikiPath: string; workspace?: string; name?: string; description?: string }) => {
+    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+    try {
+      const result = await handleTool(wiki, "raw_add", {
+        filename: opts.name ?? basename(file),
+        source_path: resolve(file),
+        description: opts.description,
+        auto_version: true,
+      });
+      // An image comes back with a picture block for the agent; the text block is the result.
+      const text = typeof result === "string" ? result : result.find((b) => b.type === "text")?.text ?? "{}";
+      if (program.opts().json) console.log(text);
+      else console.log(formatRawAdd(JSON.parse(text) as RawAddOutput, opts.name ?? basename(file)));
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
     }
   });
 

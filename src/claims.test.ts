@@ -290,6 +290,22 @@ describe("in a wiki", () => {
     expect(wiki.contradictionState().active).toEqual([]);
   });
 
+  it("compares each condition a page states, not only its first statement", () => {
+    wiki.write("tool-t.md", page("Tool T", "## On Linux\n\nTool T can run offline.\n\n## On Windows\n\nTool T cannot run offline."));
+    wiki.write("tool-t-platforms.md", page("Tool T Platforms", "## On Linux\n\nTool T can run offline.\n\n## On Windows\n\nTool T can run offline."));
+    const found = wiki.contradictionState().active;
+    expect(found.map((c) => c.kind)).toEqual(["negation"]);
+    expect([found[0]!.excerptA, found[0]!.excerptB].sort()).toEqual(["Tool T can run offline", "Tool T cannot run offline"]);
+  });
+
+  it("does not set a page's other condition against a statement it also makes", () => {
+    wiki.write("tool-t.md", page("Tool T", "## Measured with a cold cache\n\nTool T startup takes 30 ms.\n\n## Measured with a warm cache\n\nTool T startup takes 5 ms."));
+    wiki.write("tool-t-notes.md", page("Tool T Notes", "Tool T startup takes 30 ms."));
+    expect(wiki.contradictionState().active).toEqual([]);
+    wiki.write("tool-t-notes.md", page("Tool T Notes", "Tool T startup takes 80 ms."));
+    expect(wiki.contradictionState().active.map((c) => c.kind)).toEqual(["number"]);
+  });
+
   it("still compares statements under headings that only name sections", () => {
     wiki.write("tool-t.md", page("Tool T", "## Features\n\nTool T can run offline. Tool T supports batch mode."));
     wiki.write("tool-t-limits.md", page("Tool T Limits", "## Limitations\n\nTool T cannot run offline. Tool T does not support batch mode."));

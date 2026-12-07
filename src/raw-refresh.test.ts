@@ -178,6 +178,15 @@ describe("raw_ingest mode refresh", () => {
     const other = await call(wiki, "raw_ingest", { mode: "import_confluence", url: "https://acme.atlassian.net/wiki/spaces/ENG/pages/43/Release-Checklist" });
     expect(other.files).toEqual(["confluence/ENG/release-checklist-43.html"]);
     expect(other).not.toHaveProperty("new_versions");
+
+    // Moved to another space, imported by its new address: the same page, by its id.
+    upstream["https://acme.atlassian.net/wiki/api/v2/pages/42?"] = confluence("<p>Tag the release on Tuesday.</p>", 6, "Release Process");
+    const moved = await call(wiki, "raw_ingest", { mode: "import_confluence", url: "https://acme.atlassian.net/wiki/spaces/OPS/pages/42/Release-Process" });
+    expect(moved).toMatchObject({
+      new_versions: [{ path: "raw/confluence/ENG/release-checklist_v4.html", supersedes: "raw/confluence/ENG/release-checklist_v3.html" }],
+      affected_pages: ["release.md"],
+    });
+    expect(meta(wiki, "confluence/ENG/release-checklist_v4.html").sourceUrl).toBe("https://acme.atlassian.net/wiki/spaces/OPS/pages/42");
   });
 
   it("imports a Jira issue again as a new version when it changed, not when someone only looked at it", async () => {
@@ -214,6 +223,17 @@ describe("raw_ingest mode refresh", () => {
     ]);
     expect(r.affected_pages).toEqual(["checkout.md"]);
     expect(readFileSync(join(wiki.config.rawDir, "jira/SHOP-7/SHOP-7.md"), "utf-8")).toContain("| Status | Open |"); // immutable
+
+    // Imported again by hand without comments: only the Markdown changes, and a later
+    // refresh keeps that setting, though the JSON's sidecar still holds the earlier one.
+    await call(wiki, "raw_ingest", { mode: "import_jira", url: "https://shop.atlassian.net/browse/SHOP-7", include_links: false, include_comments: false });
+    expect(existsSync(join(wiki.config.rawDir, "jira/SHOP-7/SHOP-7_v3.md"))).toBe(true);
+    expect(existsSync(join(wiki.config.rawDir, "jira/SHOP-7/SHOP-7_v3.json"))).toBe(false);
+    upstream["https://shop.atlassian.net/rest/api/3/issue/SHOP-7?"] = issue("Closed", "2026-12-07T08:00:00.000+0000");
+    await call(wiki, "raw_ingest", { mode: "refresh" });
+    const v4 = readFileSync(join(wiki.config.rawDir, "jira/SHOP-7/SHOP-7_v4.md"), "utf-8");
+    expect(v4).toContain("| Status | Closed |");
+    expect(v4).not.toContain("### Kim");
   });
 
   it("prints what changed and what is due", () => {

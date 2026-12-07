@@ -200,6 +200,18 @@ function readMeta(filePath: string): RawMeta | null {
   }
 }
 
+/** Two addresses of one Confluence page: the same host and page id, in whatever space it
+ *  is now (a page moved to another space keeps its id). */
+function samePage(a: string, b: string): boolean {
+  try {
+    const x = parseConfluenceUrl(a);
+    const y = parseConfluenceUrl(b);
+    return x.host === y.host && x.pageId === y.pageId;
+  } catch {
+    return a === b;
+  }
+}
+
 /** The sidecars of the Confluence pages under raw/confluence/<space>/, attachments aside. */
 function confluenceMetas(rawDir: string): Array<RawMeta & { sourceUrl: string }> {
   const out: Array<RawMeta & { sourceUrl: string }> = [];
@@ -237,7 +249,8 @@ interface Written {
  * file is there and holds something else, the content goes to the next version of it
  * (`page_v2.html`); when its latest version holds the same, nothing is written. A file of
  * that name fetched from another address is no version of this one and is left alone, as
- * it always was. Returns the file that holds the content now.
+ * it always was; `sameSource` says which addresses are one (by default, equal ones).
+ * Returns the file that holds the content now.
  */
 function writeRawVersion(
   rawDir: string,
@@ -246,11 +259,12 @@ function writeRawVersion(
   meta: Omit<RawMeta, "path" | "sha256" | "size" | "downloadedAt">,
   written: Written,
   same?: (latest: Buffer, fetched: Buffer) => boolean,
+  sameSource: (before: string, now: string) => boolean = (a, b) => a === b,
 ): string {
   const latest = latestRawVersion(rawDir, relPath);
   if (latest) {
     const before = readMeta(join(rawDir, latest.path));
-    if (before?.sourceUrl && meta.sourceUrl && before.sourceUrl !== meta.sourceUrl) return latest.path;
+    if (before?.sourceUrl && meta.sourceUrl && !sameSource(before.sourceUrl, meta.sourceUrl)) return latest.path;
   }
   const buf = Buffer.from(content);
   const slot = rawSlot(rawDir, relPath, buf, same);
@@ -657,7 +671,8 @@ export async function confluenceImport(
     if (!chain) {
       chain = `confluence/${space}/${slug}.html`;
       const holder = latestRawVersion(rawDir, chain);
-      if (holder && readMeta(join(rawDir, holder.path))?.sourceUrl !== sourceUrl) chain = `confluence/${space}/${slug}-${pid}.html`;
+      const holderUrl = holder ? readMeta(join(rawDir, holder.path))?.sourceUrl : undefined;
+      if (holder && !(holderUrl && samePage(holderUrl, sourceUrl))) chain = `confluence/${space}/${slug}-${pid}.html`;
       knownChains!.set(pid, chain);
     }
     const relPath = writeRawVersion(rawDir, chain, page.html, {
@@ -667,7 +682,7 @@ export async function confluenceImport(
       tags: ["confluence", space],
       ...(page.meta ? { confluence: page.meta } : {}),
       importOptions: { authEnv: opts.authEnv ?? "CONFLUENCE_API_TOKEN" },
-    }, written);
+    }, written, undefined, samePage);
 
     // Download attachments (images, PDFs, etc.)
     const attachments = await getAttachments(pid).catch(() => []);

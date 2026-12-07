@@ -1798,7 +1798,12 @@ _Chronological view of all knowledge in this wiki._
           fresh = next ? [next] : [];
         } else if (kind === "jira") {
           const { jiraImport } = await import("./atlassian.js");
-          const o = first.importOptions ?? {};
+          // The options the issue was last imported with are those of its latest Markdown:
+          // the JSON export is not written again when the issue did not change, so its
+          // sidecar may hold earlier ones.
+          const key = /^jira\/([A-Z][A-Z0-9]+-\d+)\//.exec(rawVersionOf(first.path).chain)![1]!;
+          const markdown = latest.get(`jira/${key}/${key}.md`);
+          const o = (markdown && markdown.sourceUrl === first.sourceUrl ? markdown.importOptions : undefined) ?? first.importOptions ?? {};
           // Linked issues are refreshed as files of their own, not followed from here.
           fresh = (await jiraImport(first.sourceUrl!, this.config.rawDir, this.config.atlassian, { ...o, linkDepth: 0 })).newVersions;
         } else {

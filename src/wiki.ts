@@ -303,6 +303,19 @@ function contradictionPairKey(a: string, b: string): string {
   return [a, b].sort().join("\u0000");
 }
 
+/** Decisions by pair of pages and claim: the reconciliation page, and the subject the
+ *  decision is about when it names one. */
+type Settled = Map<string, Map<string, Array<{ resolution: string; subject?: string }>>>;
+
+/** The reconciliation page that settles `c` under `label`: a decision about its subject,
+ *  or one that names no subject (as pages written before decisions had one do). The same
+ *  label can stand for claims about two things ("Service A requires Java ?" and "Service B
+ *  requires Java ?" are both "requires java ?"); a decision about one settles only it. */
+function settledBy(settled: Settled, c: Contradiction, label: string): string | undefined {
+  return settled.get(contradictionPairKey(c.pageA, c.pageB))?.get(label)
+    ?.find((d) => d.subject === undefined || d.subject === c.subject)?.resolution;
+}
+
 // ── Claim subjects ──────────────────────────────────────────────
 //
 // Two statements contradict each other only when they are about the same thing.
@@ -2594,7 +2607,7 @@ _Chronological view of all knowledge in this wiki._
    */
   private detectContradictions(
     pageMap: Map<string, WikiPage>,
-    settled: Map<string, Map<string, string>>,
+    settled: Settled,
     limit: number,
     /** Only pairs that include this page. */
     focus?: string,
@@ -2691,18 +2704,17 @@ _Chronological view of all knowledge in this wiki._
         }
       }
     };
-    // One contradiction per pair of pages and claim, however many scopes they disagree in.
+    // One contradiction per pair of pages, claim and subject, however many scopes they disagree in.
     const reported = new Set<string>();
     // A contradiction a reconciliation page settles does not count toward the limit:
     // settling the first ones must bring the next ones into view. `alternates` are older
     // labels of the same claim that a reconciliation page may still name.
     const add = (c: Contradiction, alternates: Array<string | undefined> = []): boolean => {
-      const once = `${c.kind}\u0000${c.claim}\u0000${contradictionPairKey(c.pageA, c.pageB)}`;
+      const once = `${c.kind}\u0000${c.claim}\u0000${c.subject ?? ""}\u0000${contradictionPairKey(c.pageA, c.pageB)}`;
       if (reported.has(once)) return true;
       reported.add(once);
-      const byClaim = settled.get(contradictionPairKey(c.pageA, c.pageB));
       for (const label of [c.claim, ...alternates]) {
-        const resolution = label === undefined ? undefined : byClaim?.get(label);
+        const resolution = label === undefined ? undefined : settledBy(settled, c, label);
         if (resolution) {
           reconciled.push({ ...c, claim: label!, resolution });
           return true;
@@ -2832,15 +2844,24 @@ _Chronological view of all knowledge in this wiki._
     truncated: boolean;
   } {
     const pages = pageMap ?? this.buildPageCache();
-    const settled = new Map<string, Map<string, string>>(); // pair -> claim -> resolution page
+    const settled: Settled = new Map();
     for (const [pagePath, page] of pages) {
       if (!isReconciliationPage(page)) continue;
       const pair = (page.frontmatter.reconciles as unknown[]).map(String);
       const claims = page.frontmatter.reconciled_claims;
       if (pair.length !== 2 || !Array.isArray(claims)) continue;
       const key = contradictionPairKey(pair[0]!, pair[1]!);
-      const byClaim = settled.get(key) ?? new Map<string, string>();
-      for (const c of claims) byClaim.set(String(c), pagePath);
+      const byClaim = settled.get(key) ?? new Map();
+      const decisions = Array.isArray(page.frontmatter.decisions)
+        ? (page.frontmatter.decisions as unknown[]).filter((d): d is Record<string, unknown> => d !== null && typeof d === "object")
+        : [];
+      for (const claim of claims.map(String)) {
+        const about = decisions.filter((d) => String(d.claim) === claim);
+        const subjects = about.length > 0 ? about.map((d) => (typeof d.subject === "string" && d.subject !== "" ? d.subject : undefined)) : [undefined];
+        const list = byClaim.get(claim) ?? [];
+        for (const subject of subjects) list.push({ resolution: pagePath, ...(subject !== undefined ? { subject } : {}) });
+        byClaim.set(claim, list);
+      }
       settled.set(key, byClaim);
     }
     let scope = pages;
@@ -2874,7 +2895,7 @@ _Chronological view of all knowledge in this wiki._
       const pair = contradictionPairKey(c.pageA, c.pageB);
       if (seen.has(`${pair}\u0000${c.claim}`)) continue;
       seen.add(`${pair}\u0000${c.claim}`);
-      const resolution = settled.get(pair)?.get(c.claim);
+      const resolution = settledBy(settled, c, c.claim);
       if (resolution && decidedOn(pages.get(resolution), c)) state.reconciled.push({ ...c, resolution });
       else state.active.push(c);
     }

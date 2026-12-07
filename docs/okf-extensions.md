@@ -161,6 +161,7 @@ x-agent-wiki-reconciled-claims:
   - released in year
 x-agent-wiki-decisions:
   - claim: released in year
+    subject: yolo
     winner: yolo-origin.md
     superseded: yolo-history.md
     kept_excerpt: released in 2015
@@ -173,7 +174,12 @@ x-agent-wiki-decisions:
 - `x-agent-wiki-reconciled-claims`: the claims it covers. A new disagreement
   between the same two concepts is not covered and is reported again.
 - `x-agent-wiki-decisions`: one item per claim, with what was kept, what was set
-  aside, and why.
+  aside, and why. `subject` is what the claim is about, when it names a thing: one
+  claim can stand for statements about two things ("requires java ?" for Service A
+  and for Service B), and the decision settles only the one it names. A decision
+  without `subject` settles the claim whatever it is about. For a recorded dispute,
+  the decision settles it only while `kept_excerpt` and `superseded_excerpt` are the
+  dispute's two passages.
 
 The losing concept is not given `status: deprecated` or `superseded_by`. A
 decision is about one claim. The rest of that concept may be right, and

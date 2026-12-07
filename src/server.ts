@@ -2261,6 +2261,9 @@ function reconcilePages(
   // each claim keeps its own winner, quoted evidence and reason.
   type Decision = {
     claim: string;
+    /** What the claim is about, when it names a thing: one label can stand for claims about
+     *  two ("requires java ?" for Service A and for Service B); the decision settles one. */
+    subject?: string;
     winner: string;
     superseded: string;
     kept_excerpt: string;
@@ -2284,6 +2287,7 @@ function reconcilePages(
         .filter((d) => d && typeof d.claim === "string")
         .map((d) => ({
           claim: String(d.claim),
+          ...(typeof d.subject === "string" && d.subject !== "" ? { subject: d.subject } : {}),
           winner: String(d.winner ?? ""),
           superseded: String(d.superseded ?? ""),
           kept_excerpt: String(d.kept_excerpt ?? ""),
@@ -2297,6 +2301,7 @@ function reconcilePages(
   const decidedAt = new Date().toISOString();
   const newDecisions: Decision[] = open.map((c) => ({
     claim: c.claim,
+    ...(c.subject ? { subject: c.subject } : {}),
     winner: winner.path,
     superseded: loser.path,
     kept_excerpt: excerptOf(c, winner),
@@ -2304,8 +2309,9 @@ function reconcilePages(
     note,
     decided_at: decidedAt,
   }));
-  const newClaims = new Set(newDecisions.map((d) => d.claim));
-  const decisions = [...earlierDecisions.filter((d) => !newClaims.has(d.claim)), ...newDecisions];
+  const decisionKey = (d: Decision) => `${d.claim}\u0000${d.subject ?? ""}`;
+  const newClaims = new Set(newDecisions.map(decisionKey));
+  const decisions = [...earlierDecisions.filter((d) => !newClaims.has(decisionKey(d))), ...newDecisions];
   const sourcesLine = (p: WikiPage) => (p.sources.length > 0 ? p.sources.join(", ") : "none listed");
 
   const frontmatter = {
@@ -2313,7 +2319,7 @@ function reconcilePages(
     type: "synthesis",
     synthesis: true,
     reconciles: pair,
-    reconciled_claims: decisions.map((d) => d.claim),
+    reconciled_claims: [...new Set(decisions.map((d) => d.claim))],
     decisions,
     derived_from: pair,
     sources: [...new Set([...a.sources, ...b.sources])],
@@ -2328,7 +2334,7 @@ function reconcilePages(
     "## Decisions",
     "",
     ...decisions.flatMap((d) => [
-      `### ${d.claim}`,
+      `### ${d.claim}${d.subject ? ` (${d.subject})` : ""}`,
       "",
       `- Kept — [[${slugOf(d.winner)}]]: "${d.kept_excerpt}"`,
       `- Superseded — [[${slugOf(d.superseded)}]]: "${d.superseded_excerpt}"`,

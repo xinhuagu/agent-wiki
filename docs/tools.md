@@ -10,7 +10,7 @@ agent-wiki exposes 15 public tools through the Model Context Protocol. Five of t
 | Read it | `raw_read` | `{"filename":"runbook.md"}`. PDF, DOCX, XLSX and PPTX come back as text; long documents page with `pages`, `sheet` or `offset`. |
 | Write what it says | `wiki_write` | `{"page":"upload-size-limit.md","content":"---\ntitle: …\nsources: [raw/runbook.md]\n---\n…"}`. List the raw files in `sources`: the page is sealed against them. The result names any related page that says otherwise (`possible_conflicts`). |
 | Ask | `wiki_search` | `{"query":"upload size limit","read_top_n":3}` returns the best pages with their text, and `evidence` says how far to trust the answer: `weak` when the pages disagree or a source has moved on, `abstain` when nothing matches. |
-| See what is due | `wiki_admin` | `{"action":"worklist"}` lists, most urgent first, pages to rewrite because a source changed, pairs of pages to reconcile, reviews that lapsed, and raw files nobody has read. Each item says what to do. |
+| See what is due | `wiki_admin` | `{"action":"worklist"}` lists, most urgent first, pages to rewrite because a source changed, pairs of pages to reconcile, reviews that lapsed, code files to parse, and raw files nobody has read. Each item says what to do. |
 
 To see these on real content first, run `agent-wiki init demo --demo` and follow the [README](../README.md#try-it).
 
@@ -461,9 +461,10 @@ Lint reports a changed source, a page at odds with its source and a contradictio
 | `rewrite` | A page cites a raw source that is gone, has changed, or has a newer version, or states something otherwise than a source it cites | Read the source, correct the page, write it again |
 | `reconcile` | Two pages state different things (detected, or recorded with `dispute`) | Check both, then `wiki_admin` `reconcile` |
 | `review` | A page was changed after its last review, is past its `stale_after`, or states a value none of its sources contains | Check it; `wiki_admin` `verify` if it holds, rewrite if not |
+| `parse` | A code file whose latest version is not parsed, with a language plugin on: it was never parsed, a newer version was added after it was, or it changed since | `code_parse` it; that writes the pages generated from it and rebuilds the graph |
 | `ingest` | A raw file that no page cites yet | `raw_read` it and write what it adds |
 
-Within a kind, the page that more pages rest on comes first: the ones that link to it and the synthesis pages derived from it (`dependents`). Unread files are listed newest first. A new version of a file that a page already cites appears once, as the reason to rewrite that page.
+Within a kind, the page that more pages rest on comes first: the ones that link to it and the synthesis pages derived from it (`dependents`). Unread files are listed newest first. A new version of a file that a page already cites appears once, as the reason to rewrite that page. A code file is not ingested but parsed: a newer version of one that was parsed ranks with the rewrites of a superseded source, and the pages generated from the earlier version (`type: code`, or under `wiki/<plugin>/`) are not listed for rewrite, since parsing the new version rewrites them. A hand-written page citing the file is.
 
 ```bash
 agent-wiki worklist

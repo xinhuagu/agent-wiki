@@ -12,11 +12,17 @@
  * and what search downgrades are the same state.
  */
 
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { parsedArtifactStem, type CodeAnalysisPlugin, type PluginSet } from "./code-analysis.js";
 import { lifecycleConcerns, okfLifecycle, okfTrust } from "./okf-compat.js";
+import { workspacePlugins } from "./plugins.js";
+import { rawVersionOf } from "./raw-version.js";
 import { computeWikiGraph } from "./wiki-graph.js";
 import { describeSourceDrift, isSystemPage, type Wiki } from "./wiki.js";
 
-export type WorklistKind = "rewrite" | "reconcile" | "review" | "ingest";
+export type WorklistKind = "rewrite" | "reconcile" | "review" | "parse" | "ingest";
+export const WORKLIST_KINDS: readonly WorklistKind[] = ["rewrite", "reconcile", "review", "parse", "ingest"];
 
 export interface WorklistItem {
   kind: WorklistKind;
@@ -43,7 +49,10 @@ export interface Worklist {
 }
 
 /** Base priority per kind: wrong knowledge before unverified knowledge before missing knowledge. */
-const BASE: Record<WorklistKind, number> = { rewrite: 300, reconcile: 200, review: 100, ingest: 0 };
+/** A code file parsed in an earlier version only ranks with the rewrites: the pages, graph
+ *  and lineage built from it describe code that has changed. One never parsed ranks just
+ *  below the reviews and above the files to read: parsing it is mechanical. */
+const BASE: Record<WorklistKind, number> = { rewrite: 300, reconcile: 200, review: 100, parse: 100, ingest: 0 };
 const DRIFT_WEIGHT: Record<string, number> = { missing: 30, changed: 20, superseded: 10 };
 /** A page that says otherwise than its source is wrong now, as surely as one whose source
  *  is gone; more urgent than a source that changed, where the page may still hold. */
@@ -78,13 +87,39 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
   // Dependents break ties inside a kind; they never lift an item into the next kind.
   const weight = (page: string) => Math.min(restingOn(page), 9);
 
+  // Source files a language plugin of the workspace reads: they are parsed, not read and
+  // written up, and a page generated from one is written again by parsing it again.
+  // A page the code tools wrote (of type code, or in a plugin's folder: wiki/cobol/, wiki/jcl/)
+  // is written again by parsing the file again; one written by hand is not.
+  const code = codeChains(wiki);
+  const generated = (page: string) =>
+    pages.get(page)?.frontmatter.type === "code" || code.pluginIds.some((id) => page.startsWith(`${id}/`));
+  const drift = wiki.refreshSourceDriftIndex(pages).pages;
+  // A parsed file that changed on disk since: what was generated from it describes it as it was.
+  const changedSinceParsed = new Set<string>();
+  for (const [page, entries] of Object.entries(drift)) {
+    if (!generated(page)) continue;
+    for (const e of entries) {
+      const file = e.source.replace(/^raw\//, "");
+      if (e.reason === "changed" && code.chainOf.get(file)?.parsed === file) changedSinceParsed.add(file);
+    }
+  }
+  const toParse = (chain: CodeChain) => chain.parsed !== chain.latest || changedSinceParsed.has(chain.latest);
+  // The drift of a generated page is the parse item's, when there is one: parsing writes it again.
+  const reparsed = (page: string, source: string, reason: string) => {
+    if (reason === "missing" || !generated(page)) return false;
+    const chain = code.chainOf.get(source.replace(/^raw\//, ""));
+    return chain !== undefined && toParse(chain);
+  };
+
   // ── rewrite: the page was written against a source that has since moved on, or it says
   //    otherwise than a source it cites ──
-  const drift = wiki.refreshSourceDriftIndex(pages).pages;
   const checked = wiki.refreshSourceCheckIndex(pages).pages;
   const supersedingRaw = new Set<string>();
   const rewrites = new Map<string, WorklistItem>();
-  for (const [page, entries] of Object.entries(drift)) {
+  for (const [page, all] of Object.entries(drift)) {
+    const entries = all.filter((e) => !reparsed(page, e.source, e.reason));
+    if (entries.length === 0) continue;
     const worst = Math.max(...entries.map((e) => DRIFT_WEIGHT[e.reason] ?? 0));
     for (const e of entries) if (e.newerVersion) supersedingRaw.add(e.newerVersion.replace(/^raw\//, ""));
     const n = restingOn(page);
@@ -183,10 +218,49 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
     });
   }
 
+  // ── parse: a code file whose latest version is not parsed, or changed since it was ──
+  for (const chain of code.chains) {
+    if (!toParse(chain)) continue;
+    const file = chain.latest;
+    const action = `code_parse path:"${file}": it parses the file, writes the pages generated from it and rebuilds the ${chain.plugin.id} graph.`;
+    if (chain.parsed === file) {
+      const from = [...pages.values()].filter((p) => p.sources.includes(`raw/${file}`)).length;
+      items.push({
+        kind: "parse",
+        priority: BASE.rewrite + DRIFT_WEIGHT.changed! + Math.min(from, 9),
+        raw: [file],
+        reason: `raw/${file} changed after it was parsed: the pages generated from it, the graph and the lineage describe it as it was.`,
+        action,
+        ...(from > 0 ? { dependents: from } : {}),
+      });
+    } else if (chain.parsed) {
+      // The pages generated from an earlier version rest on it until it is parsed.
+      const earlier = new Set(chain.files.filter((f) => f !== file).map((f) => `raw/${f}`));
+      const from = [...pages.values()].filter((p) => p.sources.some((s) => earlier.has(s))).length;
+      items.push({
+        kind: "parse",
+        priority: BASE.rewrite + DRIFT_WEIGHT.superseded! + Math.min(from, 9),
+        raw: [file],
+        reason: `raw/${file} is a newer version of raw/${chain.parsed}, the version parsed: the pages generated from it, the graph and the lineage describe the earlier one.`,
+        action,
+        ...(from > 0 ? { dependents: from } : {}),
+      });
+    } else {
+      items.push({
+        kind: "parse",
+        priority: BASE.parse,
+        raw: [file],
+        reason: `raw/${file} is ${chain.plugin.languages[0] ?? chain.plugin.id} source and has not been parsed.`,
+        action,
+      });
+    }
+  }
+
   // ── ingest: raw files no page cites yet. A new version of a cited file is already
-  //    listed above as the reason to rewrite that page, and is not repeated here. ──
+  //    listed above as the reason to rewrite that page, and a code file as one to parse;
+  //    neither is repeated here. ──
   const coverage = wiki.rawCoverage({ limit: Number.MAX_SAFE_INTEGER, sort: "newest" });
-  const fresh = coverage.uncovered.filter((r) => !supersedingRaw.has(r.path));
+  const fresh = coverage.uncovered.filter((r) => !supersedingRaw.has(r.path) && !code.files.has(r.path));
   const ingestOrder = new Map<WorklistItem, number>();
   fresh.forEach((r, i) => {
     const item: WorklistItem = {
@@ -208,8 +282,68 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
     b.priority - a.priority ||
     (ingestOrder.get(a) ?? 0) - (ingestOrder.get(b) ?? 0) ||
     (a.page ?? a.raw?.[0] ?? "").localeCompare(b.page ?? b.raw?.[0] ?? ""));
-  const summary = { rewrite: 0, reconcile: 0, review: 0, ingest: 0, total: items.length };
+  const summary = { rewrite: 0, reconcile: 0, review: 0, parse: 0, ingest: 0, total: items.length };
   for (const i of items) summary[i.kind]++;
   const limit = Math.max(1, Math.min(opts.limit ?? 50, 500));
   return { summary, items: wanted.slice(0, limit), truncated: wanted.length > limit };
+}
+
+interface CodeChain {
+  plugin: CodeAnalysisPlugin;
+  /** Every version of the file, under raw/. */
+  files: string[];
+  latest: string;
+  /** The latest version that is parsed, if one is. */
+  parsed: string | null;
+}
+
+/** The workspace's plugins, when they have been loaded: every tool call loads them first. */
+function loadedPlugins(wiki: Wiki): PluginSet | null {
+  try {
+    return workspacePlugins(wiki);
+  } catch {
+    return null;
+  }
+}
+
+/** The code files in raw/ a plugin of the workspace reads, by version chain. */
+function codeChains(wiki: Wiki): {
+  chains: CodeChain[];
+  files: Set<string>;
+  chainOf: Map<string, CodeChain>;
+  pluginIds: string[];
+} {
+  const files = new Set<string>();
+  const plugins = loadedPlugins(wiki);
+  if (!plugins || plugins.list().length === 0) return { chains: [], files, chainOf: new Map(), pluginIds: [] };
+  const byChain = new Map<string, CodeChain & { latestVersion: number; parsedVersion: number }>();
+  for (const doc of wiki.rawList()) {
+    if (doc.path.startsWith("parsed/")) continue;
+    const plugin = plugins.forFile(doc.path);
+    if (!plugin) continue;
+    files.add(doc.path);
+    const { chain, version } = rawVersionOf(doc.path);
+    const key = `${plugin.id}\u0000${chain}`;
+    let c = byChain.get(key);
+    if (!c) {
+      c = { plugin, files: [], latest: doc.path, latestVersion: version, parsed: null, parsedVersion: 0 };
+      byChain.set(key, c);
+    }
+    c.files.push(doc.path);
+    if (version > c.latestVersion) {
+      c.latest = doc.path;
+      c.latestVersion = version;
+    }
+    const parsed = join(wiki.config.rawDir, "parsed", plugin.id, `${parsedArtifactStem(plugin, doc.path)}.normalized.json`);
+    if (version > c.parsedVersion && existsSync(parsed)) {
+      c.parsed = doc.path;
+      c.parsedVersion = version;
+    }
+  }
+  const chains = [...byChain.values()]
+    .map(({ plugin, files: f, latest, parsed }) => ({ plugin, files: f.sort(), latest, parsed }))
+    .sort((a, b) => a.latest.localeCompare(b.latest));
+  const chainOf = new Map<string, CodeChain>();
+  for (const c of chains) for (const f of c.files) chainOf.set(f, c);
+  return { chains, files, chainOf, pluginIds: plugins.list().map((p) => p.id) };
 }

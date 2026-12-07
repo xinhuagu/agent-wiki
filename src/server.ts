@@ -19,7 +19,7 @@ import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs
 import { applyTrust, type TrustedResult, buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, downgradeForSourceMismatch, PROVENANCE_LIMIT } from "./evidence-search.js";
 import { lifecycleConcerns, okfLifecycle, okfTrust, parseOkfTimestamp } from "./okf-compat.js";
 import { rankByCurrency } from "./search-currency.js";
-import { buildWorklist, type WorklistKind } from "./worklist.js";
+import { buildWorklist, WORKLIST_KINDS, type WorklistKind } from "./worklist.js";
 import { importOkfBundle } from "./okf-import.js";
 import { exportOkfBundle } from "./okf-export.js";
 import type { SearchResult } from "./search.js";
@@ -38,7 +38,7 @@ import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } fro
 import matter from "gray-matter";
 import { VERSION } from "./version.js";
 import { RequestQueue } from "./queue.js";
-import { PluginSet, summarizeModel, type CodeAnalysisPlugin, type CodeQuery } from "./code-analysis.js";
+import { PluginSet, parsedArtifactStem, summarizeModel, type CodeAnalysisPlugin, type CodeQuery } from "./code-analysis.js";
 import { loadWorkspacePlugins, noPluginFor, noPluginsEnabled, pluginNote, workspacePlugins } from "./plugins.js";
 import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf, mergeGraphs } from "./code-graph.js";
 import type { CodeProcedure, CodeRelation, NormalizedCodeModel } from "./code-analysis.js";
@@ -598,7 +598,7 @@ export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefin
           "- `reconcile`: Settle a contradiction between two pages. With `page_a` and `page_b` only, returns both claims with each page's sources so you can judge. Add `winner` (one of the two pages) to write a reconciliation page that records the decision and marks the other claim superseded; search then stops flagging that claim. Nothing is decided for you, neither page is edited, and the result is always `inferred`.\n" +
           "- `dispute`: Record that two pages disagree when lint does not see it (\"keeps its index in Postgres\" against \"keeps its index in S3\"). Give `page_a`, `page_b`, `excerpt_a` and `excerpt_b` (each copied word for word from its page), `by` (an OKF actor) and optionally `claim` and `note`. It then counts like a detected contradiction: search lowers confidence, the worklist lists it, `reconcile` settles it. It closes by itself when either passage changes; `withdraw: true` withdraws one recorded by mistake.\n" +
           "- `dispute-candidates`: Pairs of passages from related pages that are likely to be about the same thing, for you to judge: lint finds only the disagreements its patterns know. Each pair has both passages in full, its `id`, and the words they share; best first, `limit` pairs (default 10), optionally only those with `page`. Nothing is judged for you. If a pair disagrees, record it with `dispute`; if not, pass its id in `no_conflict` with `by`, and it is not proposed again until one of its passages changes.\n" +
-          "- `worklist`: What needs attention, most urgent first: pages to rewrite because a cited source changed, pairs of pages to reconcile, reviews that lapsed, raw files no page cites. Each item says why and what to do. Filter with `kind`, cap with `limit`.\n" +
+          "- `worklist`: What needs attention, most urgent first: pages to rewrite because a cited source changed, pairs of pages to reconcile, reviews that lapsed, code files to parse (with a language plugin on), raw files no page cites. Each item says why and what to do. Filter with `kind`, cap with `limit`.\n" +
           "- `status`: The state of the workspace in one answer: pages and how many cite sources, raw files and how many are cited, what is due by kind, when lint last ran, the version. Start here in an unfamiliar workspace.\n" +
           "- `verify`: Record that `by` (an OKF actor such as human:ana) checked `page` against its sources.\n" +
           "- `export`: Write the wiki as an OKF v0.3 bundle to `out`.\n" +
@@ -654,7 +654,7 @@ export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefin
             },
             kind: {
               type: "string",
-              enum: ["rewrite", "reconcile", "review", "ingest"],
+              enum: [...WORKLIST_KINDS],
               description: "[worklist] Only items of this kind. Default: all, most urgent first.",
             },
             limit: {
@@ -1046,12 +1046,6 @@ function normalizeProcedureKind(raw?: string): "section" | "paragraph" | undefin
   const kind = raw.trim().toLowerCase();
   if (kind === "section" || kind === "paragraph") return kind;
   throw new Error(`Unsupported procedure_kind: ${raw}. Expected one of: section, paragraph.`);
-}
-
-/** The name a source file's parsed artifacts are saved under: the plugin's, else the path
- *  without its extension. */
-function parsedArtifactStem(plugin: CodeAnalysisPlugin, filePath: string): string {
-  return plugin.artifactStem ? plugin.artifactStem(filePath) : filePath.replace(/\.[^.]+$/, "");
 }
 
 /**
@@ -3031,13 +3025,13 @@ export async function handleTool(
 
     case "wiki_worklist": {
       const kind = args.kind as string | undefined;
-      if (kind !== undefined && !["rewrite", "reconcile", "review", "ingest"].includes(kind)) {
-        throw new Error(`wiki_admin worklist: unknown kind "${kind}". Expected: rewrite | reconcile | review | ingest`);
+      if (kind !== undefined && !(WORKLIST_KINDS as readonly string[]).includes(kind)) {
+        throw new Error(`wiki_admin worklist: unknown kind "${kind}". Expected: ${WORKLIST_KINDS.join(" | ")}`);
       }
       const list = buildWorklist(wiki, { limit: args.limit as number | undefined, kind: kind as WorklistKind | undefined });
       const s = list.summary;
       const evidence = strongDeterministic(
-        `Worklist from the current state of wiki/ and raw/: ${s.rewrite} to rewrite, ${s.reconcile} to reconcile, ${s.review} to review, ${s.ingest} to ingest.`,
+        `Worklist from the current state of wiki/ and raw/: ${s.rewrite} to rewrite, ${s.reconcile} to reconcile, ${s.review} to review, ${s.parse ? `${s.parse} to parse, ` : ""}${s.ingest} to ingest.`,
       );
       return JSON.stringify({ ...list, evidence }, null, 2);
     }

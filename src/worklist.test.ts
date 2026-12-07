@@ -1,9 +1,11 @@
 import { describe, it, expect, afterAll } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Wiki } from "./wiki.js";
 import { handleTool } from "./server.js";
+import { withPlugins } from "./__tests__/use-plugins.js";
 import { rankByCurrency, CURRENCY_FACTORS } from "./search-currency.js";
 import type { SearchResult } from "./search.js";
 
@@ -30,7 +32,7 @@ describe("wiki_admin worklist", () => {
     wiki.rawAdd("a.pdf", { content: "a" });
     wiki.write("a.md", page("A", "Text.", "sources: [raw/a.pdf]\n"));
     const list = await call(wiki, "wiki_admin", { action: "worklist" });
-    expect(list.summary).toEqual({ rewrite: 0, reconcile: 0, review: 0, ingest: 0, total: 0 });
+    expect(list.summary).toEqual({ rewrite: 0, reconcile: 0, review: 0, parse: 0, ingest: 0, total: 0 });
     expect(list.items).toEqual([]);
     expect(list.evidence).toMatchObject({ confidence: "strong", basis: "deterministic" });
   });
@@ -70,7 +72,7 @@ describe("wiki_admin worklist", () => {
     wiki.rawAdd("new-memo.txt", { content: "memo 2" });
 
     const list = await call(wiki, "wiki_admin", { action: "worklist" });
-    expect(list.summary).toEqual({ rewrite: 3, reconcile: 1, review: 2, ingest: 2, total: 8 });
+    expect(list.summary).toEqual({ rewrite: 3, reconcile: 1, review: 2, parse: 0, ingest: 2, total: 8 });
     const order = list.items.map((i: { kind: string; page?: string; raw?: string[] }) => `${i.kind} ${i.page ?? "raw/" + i.raw![0]}`);
     expect(order).toEqual([
       "rewrite lost.md",            // the source is gone
@@ -254,5 +256,101 @@ describe("search ranking by currency", () => {
     wiki.write("notes-a.md", page("Notes", "Pangolin scales are keratin!", "sources: [raw/p.pdf]\n"));
     const second = await call(wiki, "wiki_search", { query: "pangolin keratin" });
     expect(second.results[0].path).toBe("notes-a.md");
+  });
+});
+
+describe("wiki_admin worklist: code to parse", () => {
+  const program = (moves: string) => [
+    "       IDENTIFICATION DIVISION.",
+    "       PROGRAM-ID. ORDERS.",
+    "       DATA DIVISION.",
+    "       WORKING-STORAGE SECTION.",
+    "       01 WS-COUNT PIC 9(4) VALUE 0.",
+    "       PROCEDURE DIVISION.",
+    `           MOVE ${moves} TO WS-COUNT.`,
+    "           STOP RUN.",
+  ].join("\n");
+
+  it("asks to parse a code file never parsed, and again when a newer version arrives, not to read and rewrite it", async () => {
+    await withPlugins(async () => {
+      const wiki = fresh();
+      wiki.rawAdd("ORDERS.cbl", { content: program("1") });
+      wiki.rawAdd("notes.md", { content: "Orders are counted nightly." });
+      const first = await call(wiki, "wiki_admin", { action: "worklist" });
+      expect(first.summary).toMatchObject({ parse: 1, ingest: 1 });
+      expect(first.items[0]).toEqual({
+        kind: "parse",
+        priority: 100,
+        raw: ["ORDERS.cbl"],
+        reason: "raw/ORDERS.cbl is COBOL source and has not been parsed.",
+        action: 'code_parse path:"ORDERS.cbl": it parses the file, writes the pages generated from it and rebuilds the cobol graph.',
+      });
+      expect(first.items[1]).toMatchObject({ kind: "ingest", raw: ["notes.md"] });
+
+      await call(wiki, "code_parse", { path: "ORDERS.cbl" });
+      // A page written by hand from the program, beside the generated ones.
+      wiki.write("order-count.md", page("Order Count", "The program counts orders.", "sources: [raw/ORDERS.cbl]\n"));
+      const parsed = await call(wiki, "wiki_admin", { action: "worklist" });
+      expect(parsed.summary).toMatchObject({ parse: 0, rewrite: 0 });
+
+      wiki.rawAdd("ORDERS_v2.cbl", { content: program("2") });
+      const newer = await call(wiki, "wiki_admin", { action: "worklist" });
+      const parse = newer.items.filter((i: { kind: string }) => i.kind === "parse");
+      expect(parse).toHaveLength(1);
+      expect(parse[0]).toMatchObject({
+        raw: ["ORDERS_v2.cbl"],
+        reason: "raw/ORDERS_v2.cbl is a newer version of raw/ORDERS.cbl, the version parsed: the pages generated from it, the graph and the lineage describe the earlier one.",
+      });
+      expect(parse[0].priority).toBeGreaterThanOrEqual(310);
+      expect(parse[0].dependents).toBeGreaterThan(1); // the generated pages and the hand-written one
+      // The generated pages are the parse item's; the hand-written page is still to rewrite.
+      const rewrites = newer.items.filter((i: { kind: string }) => i.kind === "rewrite").map((i: { page: string }) => i.page);
+      expect(rewrites).toEqual(["order-count.md"]);
+      expect(newer.items.some((i: { kind: string; raw?: string[] }) => i.kind === "ingest" && i.raw?.[0] === "ORDERS_v2.cbl")).toBe(false);
+
+      await call(wiki, "code_parse", { path: "ORDERS_v2.cbl" });
+      const after = await call(wiki, "wiki_admin", { action: "worklist" });
+      expect(after.summary.parse).toBe(0);
+      expect(after.items.filter((i: { kind: string }) => i.kind === "rewrite").map((i: { page: string }) => i.page)).toEqual(["order-count.md"]);
+      expect((await call(wiki, "wiki_admin", { action: "worklist", kind: "parse" })).items).toEqual([]);
+    }, "cobol");
+  });
+
+  it("asks to parse again a parsed file that changed on disk", async () => {
+    await withPlugins(async () => {
+      const wiki = fresh();
+      wiki.rawAdd("ORDERS.cbl", { content: program("1") });
+      await call(wiki, "code_parse", { path: "ORDERS.cbl" });
+      wiki.write("order-count.md", page("Order Count", "The program counts orders.", "sources: [raw/ORDERS.cbl]\n"));
+      expect((await call(wiki, "wiki_admin", { action: "worklist" })).summary).toMatchObject({ parse: 0, rewrite: 0 });
+
+      // Files in raw/ never change through the tools; a tool that keeps raw/ in step with a
+      // repository may rewrite one, and its sidecar's hash with it.
+      const file = join(wiki.config.rawDir, "ORDERS.cbl");
+      writeFileSync(file, program("3"));
+      const sha = createHash("sha256").update(readFileSync(file)).digest("hex");
+      writeFileSync(`${file}.meta.yaml`, readFileSync(`${file}.meta.yaml`, "utf-8").replace(/^sha256: .*$/m, `sha256: ${sha}`));
+      const list = await call(wiki, "wiki_admin", { action: "worklist" });
+      const parse = list.items.filter((i: { kind: string }) => i.kind === "parse");
+      expect(parse).toHaveLength(1);
+      expect(parse[0]).toMatchObject({
+        raw: ["ORDERS.cbl"],
+        reason: "raw/ORDERS.cbl changed after it was parsed: the pages generated from it, the graph and the lineage describe it as it was.",
+      });
+      expect(parse[0].priority).toBeGreaterThanOrEqual(320);
+      expect(list.items.filter((i: { kind: string }) => i.kind === "rewrite").map((i: { page: string }) => i.page)).toEqual(["order-count.md"]);
+
+      await call(wiki, "code_parse", { path: "ORDERS.cbl" });
+      const after = await call(wiki, "wiki_admin", { action: "worklist" });
+      expect(after.summary.parse).toBe(0);
+      expect(after.items.filter((i: { kind: string }) => i.kind === "rewrite").map((i: { page: string }) => i.page)).toEqual(["order-count.md"]);
+    }, "cobol");
+  });
+
+  it("lists a code file as one to read when no language plugin is on", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("ORDERS.cbl", { content: program("1") });
+    const list = await call(wiki, "wiki_admin", { action: "worklist" });
+    expect(list.summary).toMatchObject({ parse: 0, ingest: 1 });
   });
 });

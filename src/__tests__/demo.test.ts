@@ -43,7 +43,7 @@ describe("init --demo", () => {
   it("has a rewrite, a reconcile, a review and an ingest item, each for the reason it was built for", async () => {
     const { call } = await demo("worklist");
     const list = await call("wiki_admin", { action: "worklist" });
-    expect(list.summary).toEqual({ rewrite: 1, reconcile: 1, review: 1, ingest: 1, total: 4 });
+    expect(list.summary).toEqual({ rewrite: 1, reconcile: 1, review: 1, parse: 0, ingest: 1, total: 4 });
     const byKind = Object.fromEntries(list.items.map((i: { kind: string }) => [i.kind, i]));
     expect(byKind.rewrite).toMatchObject({ page: "nightly-backup.md", raw: ["ops-runbook.md"] });
     expect(byKind.rewrite.reason).toBe('The page says "Snapshots are kept for 14 days" where raw/ops-runbook.md says "Snapshots are kept for 30 days".');
@@ -69,7 +69,7 @@ describe("init --demo", () => {
     expect(after.evidence.rationale).toContain("wiki/snapshot-job.md: raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md)");
 
     const list = await call("wiki_admin", { action: "worklist" });
-    expect(list.summary).toEqual({ rewrite: 2, reconcile: 1, review: 1, ingest: 1, total: 5 });
+    expect(list.summary).toEqual({ rewrite: 2, reconcile: 1, review: 1, parse: 0, ingest: 1, total: 5 });
     expect(list.items.map((i: { kind: string; page?: string }) => `${i.kind} ${i.page}`).slice(0, 2)).toEqual(["rewrite nightly-backup.md", "rewrite snapshot-job.md"]);
     expect(list.items[1]).toMatchObject({ raw: ["backup-schedule_v2.md"] });
   });

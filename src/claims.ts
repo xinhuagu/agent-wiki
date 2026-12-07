@@ -23,6 +23,7 @@ import {
   SUBJECT_POSSESSIVES,
   SUBJECT_PRONOUNS,
 } from "./claim-text.js";
+import { withoutCodeBlocks } from "./okf-compat.js";
 
 // ── What a page is about ─────────────────────────────────────────
 
@@ -100,17 +101,15 @@ export function nameBefore(sentence: string, end: number): string | null {
 
 // ── Text the rules read ──────────────────────────────────────────
 
-/** A fenced code block as CommonMark has it: the fence indented up to three spaces, three or
- *  more backticks or tildes (after backticks, no backtick on the line: "```x```" is inline
- *  code), closed by a fence of the same character at least as long, or by the end of the page. */
-const FENCED_CODE = /^ {0,3}((`|~)\2{2,})(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)(?:\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|(?![\s\S]))|(?![\s\S]))/gm;
 const INLINE_CODE = /`[^`\n]*`/g;
 const blank = (m: string) => m.replace(/[^\n]/g, " ");
 
 /** The page body with code blanked out (offsets kept): a statement in a code block is
- *  an example, not a claim. */
+ *  an example, not a claim. Code blocks are fenced (a fence closes only on one of the same
+ *  character at least as long, or at the end of the page) or indented four spaces or a tab
+ *  after a blank line outside a list. */
 export function proseOf(content: string): string {
-  return content.replace(FENCED_CODE, blank).replace(INLINE_CODE, blank);
+  return withoutCodeBlocks(content).replace(INLINE_CODE, blank);
 }
 
 /**
@@ -120,7 +119,7 @@ export function proseOf(content: string): string {
  * one statement and its denial, and the timeouts of `alpha` and `beta` one number.
  */
 export function claimProseOf(content: string): string {
-  const fenced = content.replace(FENCED_CODE, blank);
+  const fenced = withoutCodeBlocks(content);
   const prose = fenced.replace(INLINE_CODE, blank);
   const spans = [...fenced.matchAll(INLINE_CODE)];
   if (spans.length === 0) return prose;
@@ -508,6 +507,9 @@ export interface VersionClaim extends Scope {
 const REQUIREMENT = /\b(requires|require|needs|need|depends on|depend on)\s+(at least\s+)?((?:\.?[A-Z][\w.+#-]*)(?:\s+[A-Z][\w.+#-]*)?)\s+v?(\d+(?:\.\d+){0,3})(?![\w.])/g;
 /** A verb denied by what comes right before it: "does not", "doesn't", "no longer". */
 const DENIED = /(?:\bnot|\bnever|\bno longer|\bcannot|n['’]t)\s+$/i;
+/** A verb said only to be possible by what comes right before it: "may require", "could
+ *  also need", "possibly requires". */
+const POSSIBLE = /\b(?:may|might|could|would|possibly|perhaps|maybe)\s+(?:(?:also|well|still|even|eventually|soon|then)\s+)?$/i;
 const VERB_FORM: Record<string, string> = { requires: "requires", require: "requires", needs: "needs", need: "needs", "depends on": "depends on", "depend on": "depends on" };
 
 /** "Service Z requires Java 17": what needs which version of what. A list or a range of
@@ -520,8 +522,10 @@ export function versionClaims(text: string, page: string, list: Sentence[] = pag
     // "Service Z requires Java 17?" asks; it states no requirement.
     if (s.mark === "?" || s.mark === "？") continue;
     for (const m of s.text.matchAll(REQUIREMENT)) {
-      // "does not require Java 17" states no requirement; two such never disagree.
-      if (DENIED.test(s.text.slice(0, m.index!))) continue;
+      // "does not require Java 17" states no requirement, nor does "may require Java 17";
+      // two such never disagree.
+      const before = s.text.slice(0, m.index!);
+      if (DENIED.test(before) || POSSIBLE.test(before)) continue;
       let tail = s.text.slice(m.index! + m[0]!.length);
       if (/^\s*(?:,|or|and|to|–|-|\/)\s*v?\d/i.test(tail)) continue;
       const atLeast = m[2] ? " at least" : "";

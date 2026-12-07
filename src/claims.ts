@@ -427,6 +427,8 @@ export interface VersionClaim {
 }
 
 const REQUIREMENT = /\b(requires|require|needs|need|depends on|depend on)\s+(at least\s+)?((?:\.?[A-Z][\w.+#-]*)(?:\s+[A-Z][\w.+#-]*)?)\s+v?(\d+(?:\.\d+){0,3})(?![\w.])/g;
+/** A verb denied by what comes right before it: "does not", "doesn't", "no longer". */
+const DENIED = /(?:\bnot|\bnever|\bno longer|\bcannot|n['’]t)\s+$/i;
 const VERB_FORM: Record<string, string> = { requires: "requires", require: "requires", needs: "needs", need: "needs", "depends on": "depends on", "depend on": "depends on" };
 
 /** "Service Z requires Java 17": what needs which version of what. A list or a range of
@@ -436,6 +438,8 @@ export function versionClaims(text: string, page: string, list: Sentence[] = pag
   if (!/\b(?:requires?|needs?|depends? on)\s/.test(text)) return out;
   for (const s of list) {
     for (const m of s.text.matchAll(REQUIREMENT)) {
+      // "does not require Java 17" states no requirement; two such never disagree.
+      if (DENIED.test(s.text.slice(0, m.index!))) continue;
       let tail = s.text.slice(m.index! + m[0]!.length);
       if (/^\s*(?:,|or|and|to|–|-|\/)\s*v?\d/i.test(tail)) continue;
       const atLeast = m[2] ? " at least" : "";
@@ -497,7 +501,9 @@ const AUX_CLASS: Record<string, string> = {
 /** Words that pair with "not" without denying the rest: "not only", "not necessarily". */
 const HEDGES = new Set(["only", "just", "merely", "necessarily", "exactly", "quite", "yet"]);
 
-/** Words that are "not" plus another: "disabled" is "not enabled". */
+/** Words that are "not" plus another: "disabled" is "not enabled". Only as what the
+ *  subject is ("is disabled", "will be disabled", "is currently unsupported"): "has optional
+ *  dependencies" says nothing against "has required dependencies". */
 const ANTONYMS: Record<string, string> = {
   disabled: "enabled", unavailable: "available", incompatible: "compatible", unsupported: "supported",
   forbidden: "allowed", disallowed: "allowed", optional: "required",
@@ -555,13 +561,16 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
     }
 
     const rest = claimTokens(s.text.slice(ws[restAt]!.at));
-    for (let i = 0; i < Math.min(2, rest.length); i++) {
-      const plain = ANTONYMS[rest[i]!];
-      if (plain) {
-        rest[i] = plain;
-        positive = !positive;
-        break;
-      }
+    // The word that says what the subject is: right after "is"/"was", after "be"/"been"
+    // ("will be", "has been"), or after an adverb there ("is currently").
+    const copula = cls === "is" || cls === "was";
+    const predicateAt = copula && !/ly$|^(?:now|still|also|always)$/.test(rest[0] ?? "") ? 0
+      : rest[0] === "be" || rest[0] === "been" || copula ? 1
+      : -1;
+    const plain = predicateAt >= 0 ? ANTONYMS[rest[predicateAt] ?? ""] : undefined;
+    if (plain) {
+      rest[predicateAt] = plain;
+      positive = !positive;
     }
     if (rest.length === 0) continue;
     claims.push({

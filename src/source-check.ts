@@ -24,6 +24,7 @@ import {
   affirmedClaims,
   headingsOf,
   negatedIndex,
+  numberClaims,
   openHeadings,
   sameDate,
   sameMeasure,
@@ -88,6 +89,12 @@ export interface CheckedPage {
 interface ReadSource {
   source: string;
   claims: TextClaims;
+  /** The text as written. Claims are read from its prose only (a sentence with code in it
+   *  says less than it does), but whether a value is there at all is looked up here: "Build
+   *  with `Node 20`" contains Node 20. */
+  text: string;
+  /** The measured numbers of `text`, code included, read on demand. */
+  allNumbers: () => NumberClaim[];
   /** The text's title heading, in claim tokens joined, or null. */
   title: string | null;
   /** Sections each point of the text stands in, read on demand. */
@@ -99,9 +106,12 @@ interface ReadSource {
 function readSource(s: SourceText, subject: string, units: UnitTable): ReadSource {
   const claims = textClaims(s.text, subject, units);
   const headings = headingsOf(claims.content);
+  let all: NumberClaim[] | undefined;
   return {
     source: s.source,
     claims,
+    text: s.text,
+    allNumbers: () => (all ??= numberClaims(s.text, units)),
     title: titleOf(headings),
     sectionAt: (idx) => openHeadings(headings, idx).map((h) => h.tokens.join(" ")).join(" "),
     scopeAt: (idx) => scopeAt(headings, idx),
@@ -144,7 +154,7 @@ export function checkAgainstSources(page: CheckedPage, sources: readonly SourceT
   for (const d of page.claims.dates) {
     const mismatch = dateMismatch(d, scopeAt(pageHeadings, d.at), title, page.subject, page.claims, read);
     if (mismatch) report(mismatches, mismatch);
-    else if (page.absence && !read.some((s) => hasYear(s.claims.content, d.rawValue.slice(0, 4)))) {
+    else if (page.absence && !read.some((s) => hasYear(s.text, d.rawValue.slice(0, 4)))) {
       report(notInSources, { kind: "date", claim: dateLabel(d), pageSays: sentenceOf(page.claims, d.at), value: d.rawValue });
     }
   }
@@ -160,7 +170,7 @@ export function checkAgainstSources(page: CheckedPage, sources: readonly SourceT
   for (const v of page.claims.versions) {
     const mismatch = versionMismatch(v, title, page.subject, read);
     if (mismatch) report(mismatches, mismatch);
-    else if (page.absence && !read.some((s) => hasVersion(s.claims.content, v.version))) {
+    else if (page.absence && !read.some((s) => hasVersion(s.text, v.version))) {
       report(notInSources, { kind: "version", claim: v.label, pageSays: v.excerpt, value: v.version });
     }
   }
@@ -269,13 +279,13 @@ const BARE_NUMBER = /(?<![\p{L}\p{N}.,])(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d
 /** Whether a source states the measure `n`: a number of its dimension that agrees, or a
  *  number without a unit that agrees in some unit of the dimension. */
 function hasMeasure(s: ReadSource, n: NumberClaim, units: UnitTable): boolean {
-  if (s.claims.numbers.some((c) => c.dim === n.dim && sameMeasure(c, n))) return true;
+  const measured = s.allNumbers();
+  if (measured.some((c) => c.dim === n.dim && sameMeasure(c, n))) return true;
   const factors = [...units.units.values()].filter((u) => u.dim === n.dim).map((u) => u.factor);
   if (factors.length === 0) factors.push(1);
-  const content = s.claims.content;
-  for (const m of content.matchAll(BARE_NUMBER)) {
+  for (const m of s.text.matchAll(BARE_NUMBER)) {
     const at = m.index!;
-    if (s.claims.numbers.some((c) => c.at <= at && at < c.end)) continue;
+    if (measured.some((c) => c.at <= at && at < c.end)) continue;
     const plain = m[1]!.replace(/,/g, "");
     const decimals = plain.includes(".") ? plain.length - plain.indexOf(".") - 1 : 0;
     const value = parseFloat(plain);

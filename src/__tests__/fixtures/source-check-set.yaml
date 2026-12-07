@@ -468,6 +468,24 @@
   sources:
     raw/limits.md: Uploads larger than 50 MB are refused.
 
+- id: version-in-inline-code
+  expect: []
+  why: The source names the version in inline code; it is there all the same.
+  page:
+    title: Kestrel
+    body: Kestrel requires Node 20.
+  sources:
+    raw/build.md: Build Kestrel with `Node 20` or later.
+
+- id: figure-beside-inline-code
+  expect: []
+  why: A sentence with code in it is no claim to compare, but the figure in it is still in the source.
+  page:
+    title: Sync Settings
+    body: Retries wait 30 seconds.
+  sources:
+    raw/config.md: Set `retry_wait` to 30 seconds to slow retries down.
+
 - id: figure-in-code
   expect: []
   why: A value in a code block is an example, not a claim.

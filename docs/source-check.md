@@ -27,6 +27,8 @@ A statement under a condition heading ("On Linux", "For admins") is compared onl
 - a measured number: the source has a number of the same dimension that agrees at the precision written ("about 10 hours" and "9.6 hours"), or a number with no unit that agrees in some unit of the dimension (the 40 under a table header "Duration (minutes)");
 - a version: it appears as a number at least as precise ("20" or "20.11" for "20").
 
+The source is searched as written, code included: "Build Kestrel with `Node 20`" contains Node 20, though a sentence with code in it is no claim to compare.
+
 Such a value may still be right: a total the page adds up, a figure from a source the page forgot to cite. It is listed for someone to check, not for correcting.
 
 ## When it reports what
@@ -73,7 +75,7 @@ Off, nothing is checked, lint empties the index, and search stops reporting what
 
 ## Measured
 
-`src/__tests__/fixtures/source-check-set.yaml` holds 43 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question (of a figure or of a year).
+`src/__tests__/fixtures/source-check-set.yaml` holds 45 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question (of a figure or of a year).
 
 `src/__tests__/source-check-set.test.ts` fails when recall for any kind of finding, or precision for either finding, falls below the baseline:
 

@@ -158,6 +158,45 @@ describe("jobs", () => {
     expect(step.dds[0]!.instream!.lines).toHaveLength(40);
   });
 
+  it("joins a TSO command continued with - or +, and skips comments, in the excerpt and past it", () => {
+    const setup = Array.from({ length: 38 }, (_, k) => ` ALLOC FI(F${k}) DUMMY`);
+    const { jobs } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB",
+          "//TSO EXEC PGM=IKJEFT01",
+          "//SYSTSIN DD *",
+          " DSN SYSTEM(DB2P)",
+          " RUN -",
+          "   PROGRAM(PAYROLL) PLAN(P)",
+          " RUN PROG+",
+          "     RAM(PAYDB3)",
+          " * RUN PROGRAM(OLDPGM)",
+          "*RUN PROGRAM(OLD2)",
+          " RUN PROGRAM(NEWPGM) /* was RUN PROGRAM(OLD3) */",
+          ...setup.slice(0, 31),
+          " RUN -",
+          "   PROGRAM(EDGE)",
+          ...setup,
+          " RUN -",
+          "   PROGRAM(LATE)",
+          " * RUN PROGRAM(OLD4)",
+          "/*",
+        ),
+      },
+      "J.jcl",
+    );
+    const step = jobs[0]!.steps[0]!;
+    expect(step.runs!.map((r) => [r.program, r.line])).toEqual([
+      ["PAYROLL", 5],
+      ["PAYDB3", 7],
+      ["NEWPGM", 11],
+      ["EDGE", 43],
+      ["LATE", 83],
+    ]);
+    expect(step.dds[0]!.instream!.lines).toHaveLength(40);
+  });
+
   it("reads in-stream data to column 80, past where a statement ends", () => {
     const { jobs } = jobsOf(
       {

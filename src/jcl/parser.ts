@@ -268,8 +268,48 @@ function delimiterOf(operands: string): string | undefined {
   return undefined;
 }
 
-/** A line of in-stream data that starts a program: TSO `RUN PROGRAM(...)`. */
+/** A TSO command that starts a program: `RUN PROGRAM(...)`. */
 export const STARTS_PROGRAM = /\bRUN\s+PROG(?:RAM)?\s*\(/i;
+
+/** A record of in-stream data that continues its TSO command on the next record. */
+function continues(text: string): boolean {
+  return !isTsoComment(text) && /[-+]$/.test(text);
+}
+
+/** A comment record of TSO or DSN input: `*` first. */
+function isTsoComment(text: string): boolean {
+  return /^\s*\*/.test(text);
+}
+
+/**
+ * The TSO commands in records of in-stream data (SYSTSIN), as the TSO command processor
+ * reads them: a record ending in `-` continues on the next one, a record ending in `+` too
+ * but from the next one's first non-blank; a record that starts with `*` is a comment, and
+ * so is `/* ...` to its `*\/` or to the end of the record. Each command has the index of
+ * its first record. Records are joined only when they are next to each other.
+ */
+export function tsoCommands(records: Array<{ at: number; text: string }>): Array<{ at: number; text: string }> {
+  const out: Array<{ at: number; text: string }> = [];
+  let open: { at: number; text: string; last: number } | null = null;
+  for (const { at, text } of records) {
+    if (isTsoComment(text)) continue;
+    const clean = text.replace(/\/\*.*?(?:\*\/|$)/g, " ").replace(/\s+$/, "");
+    if (open && open.last === at - 1) {
+      const plus = open.text.endsWith("+");
+      open.text = open.text.slice(0, -1) + (plus ? clean.replace(/^\s+/, "") : clean);
+      open.last = at;
+    } else {
+      if (open) out.push({ at: open.at, text: open.text });
+      open = { at, text: clean, last: at };
+    }
+    if (!/[-+]$/.test(open.text)) {
+      out.push({ at: open.at, text: open.text });
+      open = null;
+    }
+  }
+  if (open) out.push({ at: open.at, text: open.text });
+  return out;
+}
 
 function collectInstream(
   lines: string[],
@@ -279,6 +319,14 @@ function collectInstream(
 ): { instream: JclInstream; next: number } {
   const kept: string[] = [];
   const programLines: Array<{ at: number; text: string }> = [];
+  // The records of the TSO command being read: past the excerpt, a command that starts a
+  // program keeps its records, continuation ones too.
+  let command: Array<{ at: number; text: string }> = [];
+  const endCommand = (): void => {
+    const past = command.filter((r) => r.at >= INSTREAM_KEEP_LINES);
+    if (past.length > 0 && tsoCommands(command).some((c) => STARTS_PROGRAM.test(c.text))) programLines.push(...past);
+    command = [];
+  };
   let total = 0;
   let j = start;
   for (; j < lines.length; j++) {
@@ -289,9 +337,12 @@ function collectInstream(
     }
     if (opts.stopAtSlashes && raw.startsWith("//")) break;
     total++;
-    if (kept.length < INSTREAM_KEEP_LINES) kept.push(record(j).replace(/ +$/, ""));
-    else if (STARTS_PROGRAM.test(raw)) programLines.push({ at: total - 1, text: record(j).replace(/ +$/, "") });
+    const text = record(j).replace(/ +$/, "");
+    if (kept.length < INSTREAM_KEEP_LINES) kept.push(text);
+    command.push({ at: total - 1, text });
+    if (!continues(text)) endCommand();
   }
+  endCommand();
   return { instream: { lines: kept, total, ...(programLines.length > 0 ? { programLines } : {}) }, next: j };
 }
 

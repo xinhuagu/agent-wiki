@@ -41,8 +41,9 @@ export interface JclInstream {
   /** How many lines the data has */
   total: number;
   /**
-   * Lines past the ones kept that start a program (TSO `RUN PROGRAM`), with their index in
-   * the data: the excerpt leaves them out, the steps they start must not.
+   * Lines past the ones kept that are part of a TSO command that starts a program
+   * (`RUN PROGRAM`, with its continuation records), with their index in the data: the
+   * excerpt leaves them out, the steps they start must not.
    */
   programLines?: Array<{ at: number; text: string }>;
 }

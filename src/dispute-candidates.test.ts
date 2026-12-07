@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import yaml from "js-yaml";
 import { Wiki } from "./wiki.js";
 import { handleTool } from "./server.js";
-import { CANDIDATE_VERDICTS_FILE, pagePassages } from "./dispute-candidates.js";
+import { CANDIDATE_VERDICTS_FILE, findCandidates, pagePassages } from "./dispute-candidates.js";
 
 let root: string;
 let wiki: Wiki;
@@ -196,6 +196,23 @@ describe("dispute-candidates", () => {
     expect((await candidates({ limit: 1 })).total).toBe(325);
     expect((await candidates({ page: "s3.md", limit: 1 })).total).toBe(25);
   });
+
+  it("records a verdict on a pair that only one page's search returns", async () => {
+    // Past 200 similar passages the search over all pages reads a window of each word's
+    // list; one page's search reads it all, and its pairs can be judged too.
+    const tail = "while the scheduler rotates old snapshots, verifies checksums, rebuilds bloom filters, trims tombstones, warms caches, reports metrics, retries failed uploads, throttles readers and pages the operator";
+    for (let i = 0; i < 230; i++) {
+      wiki.write(`s${i}.md`, page(`Store ${i}`, `The indexer keeps its segments in store number ${i} and compacts them every night ${tail}.`));
+    }
+    const everywhere = new Set(findCandidates(wiki).all.map((c) => c.id));
+    const focused = findCandidates(wiki, { focus: "s0.md" }).all;
+    expect(focused).toHaveLength(229);
+    const only = focused.find((c) => !everywhere.has(c.id))!;
+    expect(only).toBeDefined();
+    const judged = await candidates({ page: "s0.md", no_conflict: [only.id], by: "human:ana" });
+    expect(judged.recorded_no_conflict).toBe(1);
+    expect(judged.candidates.some((c) => c.id === only.id)).toBe(false);
+  }, 60000);
 
   it("does not take generated, reconciliation or dispute pages as a side", async () => {
     seedDisagreement();

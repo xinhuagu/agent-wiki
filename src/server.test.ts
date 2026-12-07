@@ -148,6 +148,17 @@ describe("server tool: wiki_write + wiki_read", () => {
     expect(page!.content).toContain("Test body.");
   });
 
+  it("overwrites a page whose frontmatter cannot be read", async () => {
+    const wiki = freshWiki();
+    // Auto-linking reads every page first (passing over this one), and the frontmatter parser
+    // remembers what it read, even a failure; without it, the write's own read is the first.
+    wiki.config.autoLink.enabled = false;
+    writeFileSync(join(wiki.config.wikiDir, "broken.md"), `---\ntitle: [unclosed ${Date.now()}\n---\nBody.\n`);
+    const result = JSON.parse(await handleTool(wiki, "wiki_write", { page: "broken.md", content: "---\ntitle: Fixed\ntype: note\n---\nGood." }) as string);
+    expect(result.ok).toBe(true);
+    expect(wiki.read("broken.md")!.title).toBe("Fixed");
+  });
+
   it("returns plain text for small pages (< default limit)", async () => {
     const wiki = freshWiki();
     wiki.write("note-small.md", "---\ntitle: Small\ntype: note\n---\nJust a few lines.");

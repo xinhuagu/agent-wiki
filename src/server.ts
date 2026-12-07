@@ -2799,7 +2799,11 @@ export async function handleTool(
       // Auto-route to matching topic subdirectory
       const resolvedPage = wiki.resolvePagePath(args.page as string, linkedContent);
       const checkConflicts = wiki.config.lint.checkContradictions;
-      const wasDecision = checkConflicts && isDecisionPage(wiki.read(resolvedPage));
+      // A page whose frontmatter cannot be read is not a decision page; the write replaces it.
+      let wasDecision = false;
+      if (checkConflicts) {
+        try { wasDecision = isDecisionPage(wiki.read(resolvedPage)); } catch { /* unreadable: overwritten below */ }
+      }
       const writtenContent = wiki.write(
         resolvedPage,
         linkedContent,

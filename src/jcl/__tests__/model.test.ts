@@ -178,6 +178,24 @@ describe("jobs", () => {
 });
 
 describe("PROCs", () => {
+  it("takes a .proc file with steps and no PROC statement as a cataloged PROC named after its member", () => {
+    const { jobs, diagnostics } = jobsOf(
+      {
+        "PAYPROC.proc": lines("//S EXEC PGM=PAYROLL", "//IN DD DSN=PROD.PAY.IN,DISP=SHR"),
+        "J.jcl": lines("//J JOB", "//CALL EXEC PAYPROC"),
+      },
+      "J.jcl",
+    );
+    const step = jobs[0]!.steps[0]!;
+    expect(step).toMatchObject({ program: "PAYROLL", procs: ["PAYPROC"], path: ["CALL", "S"] });
+    expect(step.unresolvedProc).toBeUndefined();
+    expect(step.dds[0]!.dataset).toEqual({ dsn: "PROD.PAY.IN" });
+    expect(diagnostics.filter((d) => /PAYPROC/.test(d.message))).toEqual([]);
+    expect(buildFileModel(parseJcl(lines("//S EXEC PGM=PAYROLL"), "PAYPROC.proc"))).toMatchObject({ kind: "proc", procs: [{ name: "PAYPROC", steps: 1 }] });
+    // In a .jcl file the same lines are an INCLUDE member.
+    expect(buildFileModel(parseJcl(lines("//S EXEC PGM=PAYROLL"), "STEPS.jcl")).kind).toBe("include");
+  });
+
   const proc = lines(
     "//MYPROC PROC ENV=TEST,OUT=REPORT",
     "//P1 EXEC PGM=READER,PARM='&ENV'",

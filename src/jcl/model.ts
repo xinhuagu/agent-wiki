@@ -747,17 +747,34 @@ function resolveReferbacks(steps: JclStep[], diagnostics: JclDiagnostic[], jobFi
 // Files
 // ---------------------------------------------------------------------------
 
-function fileKind(statements: JclStatement[]): JclFileModel["kind"] {
+/** Whether a file is a job, a cataloged PROC or an INCLUDE member. A cataloged PROC need
+ *  not begin with a PROC statement, so a .proc or .prc file with steps and no JOB statement
+ *  is one; in a .jcl file the same lines are an INCLUDE member. */
+function fileKind(statements: JclStatement[], sourceFile: string): JclFileModel["kind"] {
   const first = statements.find((s) => s.op !== "NULL");
   if (first?.op === "JOB") return "job";
   if (first?.op === "PROC") return "proc";
+  if (PROC_FILE.test(sourceFile) && statements.some((s) => s.op === "EXEC")) return "proc";
   return "include";
 }
+const PROC_FILE = /\.(?:proc|prc)$/i;
 
-/** A cataloged PROC: the file's first PROC statement and what follows it up to PEND. */
+/** A cataloged PROC: the file's first PROC statement and what follows it up to PEND; with
+ *  no PROC statement, the whole file under its member name. */
 export function catalogedProc(sourceFile: string, statements: JclStatement[]): JclProc | null {
   const start = statements.findIndex((s) => s.op === "PROC");
-  if (start < 0) return null;
+  if (start < 0) {
+    if (!PROC_FILE.test(sourceFile)) return null;
+    const pend = statements.findIndex((s) => s.op === "PEND");
+    return {
+      name: memberName(sourceFile),
+      line: statements[0]?.line ?? 1,
+      sourceFile,
+      defaults: {},
+      instream: false,
+      statements: pend < 0 ? statements : statements.slice(0, pend),
+    };
+  }
   const st = statements[start]!;
   let end = start + 1;
   while (end < statements.length && statements[end]!.op !== "PEND") end++;
@@ -780,7 +797,7 @@ export function buildLibrary(files: Array<{ sourceFile: string; statements: JclS
   const diagnostics: JclDiagnostic[] = [];
   const sorted = [...files].sort((a, b) => a.sourceFile.localeCompare(b.sourceFile));
   for (const file of sorted) {
-    const kind = fileKind(file.statements);
+    const kind = fileKind(file.statements, file.sourceFile);
     if (kind === "job") continue;
     const member = memberName(file.sourceFile);
     if (library.includes.has(member)) {
@@ -885,7 +902,7 @@ export function interpretProc(proc: JclProc, library: JclLibrary): { steps: JclS
 /** The model of one file read on its own: PROCs and INCLUDEs in other files are not expanded. */
 export function buildFileModel(ast: JclAst, library: JclLibrary = emptyLibrary()): JclFileModel {
   const diagnostics: JclDiagnostic[] = [...ast.diagnostics];
-  const kind = fileKind(ast.statements);
+  const kind = fileKind(ast.statements, ast.sourceFile);
   const procs: JclFileModel["procs"] = [];
   let jobs: JclJob[] = [];
 

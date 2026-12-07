@@ -25,6 +25,7 @@ import { join, dirname } from "node:path";
 import { createHash } from "node:crypto";
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
+import { latestRawVersion, rawSlot } from "./raw-version.js";
 
 // ── Types ─────────────────────────────────────────────────────
 
@@ -47,16 +48,28 @@ export interface ConfluencePageNode {
   children: ConfluencePageNode[];
 }
 
+/** A raw file an import wrote as the next version of one it wrote before: the page or
+ *  issue changed upstream. */
+export interface NewRawVersion {
+  path: string;
+  /** The version it follows. */
+  previous: string;
+}
+
 export interface ConfluenceImportResult {
   pages: number;
   tree: ConfluencePageNode;
+  /** Files written: new ones and new versions. */
   files: string[];
+  newVersions: NewRawVersion[];
 }
 
 export interface JiraImportResult {
   issueKey: string;
   summary: string;
+  /** Files written: new ones and new versions. */
   files: string[];
+  newVersions: NewRawVersion[];
   linkedIssues: string[];
   importedCount: number;
 }
@@ -99,6 +112,16 @@ interface RawMeta {
    * absent on attachment sidecars and on legacy sidecars from pre-#27 imports.
    */
   confluence?: ConfluenceMeta;
+  /** How the file was imported, so that fetching it again (raw_ingest mode refresh)
+   *  renders it the same way. Names an environment variable, never holds a token. */
+  importOptions?: ImportOptions;
+}
+
+export interface ImportOptions {
+  authEnv?: string;
+  includeComments?: boolean;
+  includeAttachments?: boolean;
+  includeLinks?: boolean;
 }
 
 // ── Helpers ───────────────────────────────────────────────────
@@ -166,6 +189,52 @@ function fmtBytes(bytes: number): string {
 
 function writeMeta(filePath: string, meta: RawMeta): void {
   writeFileSync(filePath + ".meta.yaml", yaml.dump(meta, { lineWidth: 100 }));
+}
+
+function readMeta(filePath: string): RawMeta | null {
+  try {
+    return yaml.load(readFileSync(filePath + ".meta.yaml", "utf-8")) as RawMeta;
+  } catch {
+    return null;
+  }
+}
+
+/** What an import has written so far. */
+interface Written {
+  files: string[];
+  newVersions: NewRawVersion[];
+}
+
+/**
+ * Write what an import fetched as the raw file `relPath`. Raw files are immutable: when the
+ * file is there and holds something else, the content goes to the next version of it
+ * (`page_v2.html`); when its latest version holds the same, nothing is written. A file of
+ * that name fetched from another address is no version of this one and is left alone, as
+ * it always was. Returns the file that holds the content now.
+ */
+function writeRawVersion(
+  rawDir: string,
+  relPath: string,
+  content: string,
+  meta: Omit<RawMeta, "path" | "sha256" | "size" | "downloadedAt">,
+  written: Written,
+  same?: (latest: Buffer, fetched: Buffer) => boolean,
+): string {
+  const latest = latestRawVersion(rawDir, relPath);
+  if (latest) {
+    const before = readMeta(join(rawDir, latest.path));
+    if (before?.sourceUrl && meta.sourceUrl && before.sourceUrl !== meta.sourceUrl) return latest.path;
+  }
+  const buf = Buffer.from(content);
+  const slot = rawSlot(rawDir, relPath, buf, same);
+  if (!slot) return latest!.path;
+  const abs = join(rawDir, slot.path);
+  mkdirSync(dirname(abs), { recursive: true });
+  writeFileSync(abs, buf);
+  writeMeta(abs, { path: slot.path, ...meta, downloadedAt: new Date().toISOString(), sha256: hash(buf), size: buf.length });
+  written.files.push(slot.path);
+  if (slot.previous) written.newVersions.push({ path: slot.path, previous: slot.previous });
+  return slot.path;
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -464,6 +533,8 @@ export async function confluenceImport(
     recursive?: boolean;
     depth?: number;
     authEnv?: string;
+    /** Write the page tree (`_tree.yaml`); false when one page is fetched again. */
+    tree?: boolean;
   } = {}
 ): Promise<ConfluenceImportResult> {
   const { host, pageId, deployment } = parseConfluenceUrl(url);
@@ -472,7 +543,8 @@ export async function confluenceImport(
   const authHeader = resolveAuth(opts.authEnv ?? "CONFLUENCE_API_TOKEN");
   const maxDepth = opts.depth ?? (opts.recursive ? 50 : 0);
   const client = buildConfluenceClient(host, deployment, authHeader, opts.authEnv ?? "CONFLUENCE_API_TOKEN");
-  const files: string[] = [];
+  const written: Written = { files: [], newVersions: [] };
+  const files = written.files;
   let pageCount = 0;
 
   const getPage = (pid: string) => client.getPage(pid);
@@ -525,27 +597,15 @@ export async function confluenceImport(
     pageCount++;
 
     const slug = slugify(page.title);
-    const relPath = `confluence/${space}/${slug}.html`;
-    const absPath = join(rawDir, relPath);
-
-    if (!existsSync(absPath)) {
-      mkdirSync(dirname(absPath), { recursive: true });
-      writeFileSync(absPath, page.html);
-      const h = hash(page.html);
-      const pageUrlPrefix = deployment === "cloud" ? "/wiki/spaces" : "/spaces";
-      writeMeta(absPath, {
-        path: relPath,
-        sourceUrl: `https://${host}${pageUrlPrefix}/${space}/pages/${pid}`,
-        downloadedAt: new Date().toISOString(),
-        sha256: h,
-        size: Buffer.byteLength(page.html),
-        mimeType: "text/html",
-        description: `Confluence: ${page.title}`,
-        tags: ["confluence", space],
-        ...(page.meta ? { confluence: page.meta } : {}),
-      });
-      files.push(relPath);
-    }
+    const pageUrlPrefix = deployment === "cloud" ? "/wiki/spaces" : "/spaces";
+    const relPath = writeRawVersion(rawDir, `confluence/${space}/${slug}.html`, page.html, {
+      sourceUrl: `https://${host}${pageUrlPrefix}/${space}/pages/${pid}`,
+      mimeType: "text/html",
+      description: `Confluence: ${page.title}`,
+      tags: ["confluence", space],
+      ...(page.meta ? { confluence: page.meta } : {}),
+      importOptions: { authEnv: opts.authEnv ?? "CONFLUENCE_API_TOKEN" },
+    }, written);
 
     // Download attachments (images, PDFs, etc.)
     const attachments = await getAttachments(pid).catch(() => []);
@@ -595,11 +655,13 @@ export async function confluenceImport(
   const tree = await importPage(pageId, spaceKey, 0);
 
   // Write tree structure file
-  const treePath = join(rawDir, `confluence/${spaceKey}/_tree.yaml`);
-  mkdirSync(dirname(treePath), { recursive: true });
-  writeFileSync(treePath, yaml.dump(tree, { lineWidth: 100 }));
+  if (opts.tree !== false) {
+    const treePath = join(rawDir, `confluence/${spaceKey}/_tree.yaml`);
+    mkdirSync(dirname(treePath), { recursive: true });
+    writeFileSync(treePath, yaml.dump(tree, { lineWidth: 100 }));
+  }
 
-  return { pages: pageCount, tree, files };
+  return { pages: pageCount, tree, files, newVersions: written.newVersions };
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -649,8 +711,15 @@ export async function jiraImport(
   // ended up using; subsequent requests reuse it without re-probing.
   let apiVersion: "3" | "2" = "3";
   let baseApi = `https://${host}/rest/api/${apiVersion}`;
-  const files: string[] = [];
+  const written: Written = { files: [], newVersions: [] };
+  const files = written.files;
   const imported = new Set<string>();
+  const importOptions: ImportOptions = {
+    authEnv: opts.authEnv ?? "JIRA_API_TOKEN",
+    includeComments: wantComments,
+    includeAttachments: wantAttachments,
+    includeLinks: wantLinks,
+  };
 
   async function api(endpoint: string, allowFallback = false): Promise<any> {
     const resp = await fetch(`${baseApi}${endpoint}`, {
@@ -726,21 +795,15 @@ export async function jiraImport(
     const absDir = join(rawDir, dir);
     mkdirSync(absDir, { recursive: true });
 
-    // ── Save raw JSON ──
-    const jsonStr = JSON.stringify(issue, null, 2);
-    const jsonPath = join(absDir, `${key}.json`);
-    writeFileSync(jsonPath, jsonStr);
-    writeMeta(jsonPath, {
-      path: `${dir}/${key}.json`,
+    // ── Save raw JSON ── (a new version when the issue changed; when someone last
+    // looked at it is no change)
+    writeRawVersion(rawDir, `${dir}/${key}.json`, JSON.stringify(issue, null, 2), {
       sourceUrl: `https://${host}/browse/${key}`,
-      downloadedAt: new Date().toISOString(),
-      sha256: hash(jsonStr),
-      size: Buffer.byteLength(jsonStr),
       mimeType: "application/json",
       description: `Jira: ${key} — ${f.summary ?? ""}`,
       tags: ["jira", key.split("-")[0]!],
-    });
-    files.push(`${dir}/${key}.json`);
+      importOptions,
+    }, written, sameIssue);
 
     // ── Build readable Markdown ──
     const project = key.split("-")[0]!;
@@ -807,12 +870,17 @@ export async function jiraImport(
     if (wantComments) {
       const comments =
         rf.comment?.comments ?? f.comment?.comments ?? [];
+      // The rendered copy may date a comment relative to today; the field has the date.
+      const createdAt = new Map<string, string>(
+        (f.comment?.comments ?? []).filter((c: any) => c.id && c.created).map((c: any) => [c.id, String(c.created)]),
+      );
       if (comments.length > 0) {
         md.push(`## Comments (${comments.length})`);
         md.push("");
         for (const c of comments) {
           const author = c.author?.displayName ?? "Unknown";
-          const date = c.created ? c.created.slice(0, 10) : "—";
+          const created = createdAt.get(c.id) ?? c.created;
+          const date = created ? String(created).slice(0, 10) : "—";
           md.push(`### ${author} — ${date}`);
           md.push("");
           const body =
@@ -844,7 +912,8 @@ export async function jiraImport(
             att.filename,
             join(absDir, "attachments")
           );
-          if (dlPath) {
+          // An attachment already downloaded is kept as it was.
+          if (dlPath && !existsSync(dlPath + ".meta.yaml")) {
             const buf = readFileSync(dlPath);
             const relPath = `${dir}/attachments/${att.filename}`;
             writeMeta(dlPath, {
@@ -889,20 +958,13 @@ export async function jiraImport(
     }
 
     // Save markdown
-    const mdStr = md.join("\n");
-    const mdPath = join(absDir, `${key}.md`);
-    writeFileSync(mdPath, mdStr);
-    writeMeta(mdPath, {
-      path: `${dir}/${key}.md`,
+    writeRawVersion(rawDir, `${dir}/${key}.md`, md.join("\n"), {
       sourceUrl: `https://${host}/browse/${key}`,
-      downloadedAt: new Date().toISOString(),
-      sha256: hash(mdStr),
-      size: Buffer.byteLength(mdStr),
       mimeType: "text/markdown",
       description: `Jira summary: ${key} — ${f.summary ?? ""}`,
       tags: ["jira", project],
-    });
-    files.push(`${dir}/${key}.md`);
+      importOptions,
+    }, written);
 
     // Recurse linked issues
     if (wantLinks && depth < linkDepth) {
@@ -919,9 +981,26 @@ export async function jiraImport(
     issueKey,
     summary: `Imported ${imported.size} issue(s), ${files.length} file(s)`,
     files,
+    newVersions: written.newVersions,
     linkedIssues: [...imported].filter((k) => k !== issueKey),
     importedCount: imported.size,
   };
+}
+
+/** Two exports of an issue are the same issue when its fields are: the rendered copy may
+ *  give dates relative to today ("Yesterday 3:46 PM"), and when someone last looked at the
+ *  issue is no change to it. */
+function sameIssue(a: Buffer, b: Buffer): boolean {
+  const plain = (buf: Buffer): string => {
+    try {
+      const issue = JSON.parse(buf.toString("utf-8"));
+      const { lastViewed: _seen, ...fields } = issue?.fields ?? {};
+      return JSON.stringify({ key: issue?.key, fields });
+    } catch {
+      return buf.toString("utf-8");
+    }
+  };
+  return a.equals(b) || plain(a) === plain(b);
 }
 
 // ── ADF text extraction ───────────────────────────────────────

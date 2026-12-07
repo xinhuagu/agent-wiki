@@ -5,7 +5,8 @@
  * pick the version that describes the system now.
  */
 
-import { extname } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, extname, join } from "node:path";
 
 /** Split "dir/report_v3.xlsx" into its version chain ("dir/report.xlsx") and number. */
 export function rawVersionOf(rawPath: string): { chain: string; version: number } {
@@ -37,4 +38,51 @@ export function latestVersions<T extends { sourceFile: string }>(models: T[]): T
     const { chain, version } = rawVersionOf(model.sourceFile);
     return latest.get(chain) === version;
   });
+}
+
+/** Version `version` of the chain `chain`: "notes.md", 3 → "notes_v3.md"; 1 is the chain itself. */
+export function versionPath(chain: string, version: number): string {
+  if (version <= 1) return chain;
+  const ext = extname(chain);
+  return `${chain.slice(0, chain.length - ext.length)}_v${version}${ext}`;
+}
+
+/** The latest file of the version chain `relPath` belongs to, under `rawDir`: null when the
+ *  chain has no file yet. */
+export function latestRawVersion(rawDir: string, relPath: string): { path: string; version: number } | null {
+  const { chain } = rawVersionOf(relPath);
+  const dir = dirname(chain);
+  let names: string[];
+  try {
+    names = readdirSync(join(rawDir, dir));
+  } catch {
+    return null;
+  }
+  let latest: { path: string; version: number } | null = null;
+  for (const name of names) {
+    if (name.endsWith(".meta.yaml")) continue;
+    const path = dir === "." ? name : `${dir}/${name}`;
+    const v = rawVersionOf(path);
+    if (v.chain !== chain || !statSync(join(rawDir, path), { throwIfNoEntry: false })?.isFile()) continue;
+    if (!latest || v.version > latest.version) latest = { path, version: v.version };
+  }
+  return latest;
+}
+
+/**
+ * Where content fetched again for the raw file `relPath` goes, raw files being immutable:
+ * nowhere when the latest version of its chain already holds the same content, else the
+ * chain's next version, or `relPath` itself when the chain has no file yet. `same` compares
+ * the latest version's bytes with the new content (byte equality by default).
+ */
+export function rawSlot(
+  rawDir: string,
+  relPath: string,
+  content: Buffer,
+  same: (latest: Buffer, fetched: Buffer) => boolean = (a, b) => a.equals(b),
+): { path: string; previous?: string } | null {
+  const latest = latestRawVersion(rawDir, relPath);
+  if (!latest) return { path: relPath };
+  if (same(readFileSync(join(rawDir, latest.path)), content)) return null;
+  return { path: versionPath(rawVersionOf(relPath).chain, latest.version + 1), previous: latest.path };
 }

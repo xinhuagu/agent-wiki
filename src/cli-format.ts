@@ -72,6 +72,37 @@ export function formatRawAdd(result: RawAddOutput, requested: string): string {
   return lines.join("\n");
 }
 
+export interface RawRefreshOutput {
+  checked: number;
+  updated: Array<{ path: string; supersedes: string }>;
+  unchanged: number;
+  failed?: Array<{ path: string; error: string }>;
+  affected_pages?: string[];
+}
+
+export function formatRawRefresh(result: RawRefreshOutput): string {
+  const failed = result.failed ?? [];
+  if (result.checked === 0 && failed.length === 0) {
+    return "No raw file was fetched from a URL, Confluence or Jira: there is nothing to fetch again.";
+  }
+  const lines: string[] = [];
+  if (result.checked > 0) {
+    lines.push(`Fetched ${result.checked} file(s) again: ${result.updated.length} changed upstream, ${result.unchanged} unchanged.`);
+    for (const u of result.updated) lines.push(`  ${u.path}, a newer version of ${u.supersedes}`);
+  }
+  if (failed.length > 0) {
+    lines.push(`${failed.length} could not be fetched:`);
+    for (const f of failed) lines.push(`  ${f.path}: ${f.error}`);
+  }
+  const affected = result.affected_pages ?? [];
+  if (affected.length > 0) {
+    lines.push(`${affected.length} page(s) were written from an earlier version and are due for a rewrite:`);
+    for (const page of affected) lines.push(`  ${page}`);
+    lines.push("-> Check them against the new versions and write them again. agent-wiki worklist lists everything that is due.");
+  }
+  return lines.join("\n");
+}
+
 export function formatDemoCreated(target: string, pages: number, raw: number, inbox: string[], workspace?: string): string {
   const at = target === "." ? "" : ` (cd ${target} first)`;
   // With the data apart from the config, the inbox is not under the directory the reader is in.

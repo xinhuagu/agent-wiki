@@ -28,17 +28,17 @@ import { moveToNativeKeys, withNativeKeys, extractLinks, isExactLink, isOkfReser
 import yaml from "js-yaml";
 import { VERSION } from "./version.js";
 import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONFIG } from "./search.js";
-import { extractText, extractDocument, guessMime } from "./extraction.js";
+import { extractText, extractDocument, guessMime, htmlText } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
 import { claimTokens, dateClaimSubject, mentionsName, resolveReferent, sentenceEnd, sentenceStart } from "./claim-text.js";
-import { rawVersionOf } from "./raw-version.js";
+import { rawSlot, rawVersionOf } from "./raw-version.js";
 export { claimTokens, dateClaimSubject, resolveReferent } from "./claim-text.js";
 import {
   affirmedClaims, frontmatterValues, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
   polarClaims, claimProseOf, sameDate, sameMeasure, sameThing, sameVersion, scopesDiffer, unitTable, versionClaims,
   type ConfiguredUnit, type NumberClaim, type PageClaims, type PolarClaim, type Sentence, type UnitTable, type VersionClaim,
 } from "./claims.js";
-import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
+import type { AtlassianConfig, ConfluenceImportResult, ImportOptions, JiraImportResult, NewRawVersion } from "./atlassian.js";
 import { DEFAULT_FETCH_POLICY, guardedFetch, writeBodyCapped, type FetchPolicy } from "./fetch-guard.js";
 import { EmbeddingUnavailableError } from "./embeddings.js";
 
@@ -67,6 +67,17 @@ export interface RawDocument {
   mimeType?: string;     // best-guess MIME
   description?: string;  // human-readable note
   tags?: string[];       // categorization
+  importOptions?: ImportOptions; // how a Confluence or Jira import fetched it
+}
+
+/** What fetching raw files again from where they came from found (rawRefresh). */
+export interface RawRefreshResult {
+  /** The files fetched again: the latest version of each. */
+  checked: string[];
+  /** New versions, each with the version it follows: the source changed upstream. */
+  updated: NewRawVersion[];
+  unchanged: string[];
+  failed: Array<{ path: string; error: string }>;
 }
 
 export interface LintIssue {
@@ -494,6 +505,27 @@ function resolveBooleanFlag(envValue: string | undefined, yamlValue: unknown, de
 }
 
 /** The error for adding a file to raw/ under a name that is taken. */
+/** Where to download `url` from (an arXiv abstract page is its PDF), and the name the
+ *  file gets in raw/ when none is given. */
+function fetchTarget(url: string): { url: string; filename?: string } {
+  const abs = url.match(/arxiv\.org\/abs\/(\d+\.\d+)(v\d+)?/);
+  if (abs) {
+    const id = abs[1]! + (abs[2] ?? "");
+    return { url: `https://arxiv.org/pdf/${id}.pdf`, filename: `arxiv-${id.replace(/\./g, "-")}.pdf` };
+  }
+  const pdf = url.match(/arxiv\.org\/pdf\/(\d+\.\d+)(v\d+)?/);
+  if (pdf) {
+    const id = pdf[1]! + (pdf[2] ?? "");
+    return { url, filename: `arxiv-${id.replace(/\./g, "-")}.pdf` };
+  }
+  return { url };
+}
+
+/** Two texts with the same words in the same order, however spaced. */
+function sameWords(a: string, b: string): boolean {
+  return a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+}
+
 function rawExists(filename: string): string {
   return `raw/${filename} already exists, and files in raw/ never change. To add a newer copy, call raw_ingest ` +
     `again with auto_version: true (it is stored next to it as a new version); to add a different file, give another filename.`;
@@ -1567,20 +1599,9 @@ _Chronological view of all knowledge in this wiki._
     } = {}
   ): Promise<RawDocument> {
     // ── arXiv smart URL resolution ──
-    let resolvedUrl = url;
-    let inferredFilename = opts.filename;
-
-    const arxivAbsMatch = url.match(/arxiv\.org\/abs\/(\d+\.\d+)(v\d+)?/);
-    const arxivPdfMatch = url.match(/arxiv\.org\/pdf\/(\d+\.\d+)(v\d+)?/);
-
-    if (arxivAbsMatch) {
-      const id = arxivAbsMatch[1]! + (arxivAbsMatch[2] ?? "");
-      resolvedUrl = `https://arxiv.org/pdf/${id}.pdf`;
-      if (!inferredFilename) inferredFilename = `arxiv-${id.replace(/\./g, "-")}.pdf`;
-    } else if (arxivPdfMatch && !inferredFilename) {
-      const id = arxivPdfMatch[1]! + (arxivPdfMatch[2] ?? "");
-      inferredFilename = `arxiv-${id.replace(/\./g, "-")}.pdf`;
-    }
+    const target = fetchTarget(url);
+    const resolvedUrl = target.url;
+    let inferredFilename = opts.filename ?? target.filename;
 
     // ── Infer filename from URL if not provided ──
     if (!inferredFilename) {
@@ -1603,14 +1624,7 @@ _Chronological view of all knowledge in this wiki._
 
     mkdirSync(dirname(rawPath), { recursive: true });
 
-    // ── Download ── every hop checked against the fetch policy (private addresses, redirects)
-    const { response } = await guardedFetch(resolvedUrl, this.config.fetch, {
-      "User-Agent": `agent-wiki/${VERSION}`,
-    });
-
-    if (!response.ok) {
-      throw new Error(`Download failed: ${resolvedUrl} answered HTTP ${response.status} ${response.statusText}. Check the URL; if the site needs a login, download the file yourself and add it with raw_ingest mode add.`);
-    }
+    const response = await this.download(resolvedUrl);
 
     // Update filename extension based on content-type if it was generic
     const contentType = response.headers.get("content-type") ?? "";
@@ -1714,6 +1728,138 @@ _Chronological view of all knowledge in this wiki._
       `Downloaded from ${url} (${formatBytes(buf.length)}, ${mime})`);
 
     return doc;
+  }
+
+  /** Ask for `url`, every hop checked against the fetch policy (private addresses,
+   *  redirects); an answer that is no success is an error. */
+  private async download(url: string): Promise<Response> {
+    const { response } = await guardedFetch(url, this.config.fetch, {
+      "User-Agent": `agent-wiki/${VERSION}`,
+    });
+    if (!response.ok) {
+      throw new Error(`Download failed: ${url} answered HTTP ${response.status} ${response.statusText}. Check the URL; if the site needs a login, download the file yourself and add it with raw_ingest mode add.`);
+    }
+    return response;
+  }
+
+  /**
+   * Fetch raw files again from where they came from: a URL (raw_fetch), a Confluence page or
+   * a Jira issue. What changed upstream is added as the next version of the file
+   * (`page_v2.html`), so that the pages written from the earlier version show up as drifted;
+   * what did not change adds nothing. An HTML page whose text is the same is unchanged,
+   * whatever its markup. Attachments are kept as first downloaded.
+   *
+   * @param paths raw files to fetch again, any version of each; default every file that
+   *   was fetched from somewhere.
+   */
+  async rawRefresh(paths?: string[]): Promise<RawRefreshResult> {
+    // The latest version of each chain fetched from somewhere. Attachments come with their
+    // page or issue; parsed output is derived.
+    const latest = new Map<string, RawDocument>();
+    for (const doc of this.rawList()) {
+      if (!doc.sourceUrl || !/^https?:\/\//i.test(doc.sourceUrl)) continue;
+      if (doc.path.startsWith("parsed/") || /(?:^|\/)attachments\//.test(doc.path)) continue;
+      const { chain, version } = rawVersionOf(doc.path);
+      const have = latest.get(chain);
+      if (!have || rawVersionOf(have.path).version < version) latest.set(chain, doc);
+    }
+    const result: RawRefreshResult = { checked: [], updated: [], unchanged: [], failed: [] };
+    let selected = [...latest.values()].sort((a, b) => a.path.localeCompare(b.path));
+    if (paths && paths.length > 0) {
+      const wanted = [...new Set(paths.map((p) => rawVersionOf(p.trim().replace(/^raw\//, "")).chain))];
+      selected = selected.filter((d) => wanted.includes(rawVersionOf(d.path).chain));
+      for (const chain of wanted) {
+        if (!latest.has(chain)) {
+          result.failed.push({ path: chain, error: `raw/${chain} was not fetched from a URL, Confluence or Jira (or is an attachment): there is nothing to fetch it from again.` });
+        }
+      }
+    }
+
+    // One fetch per page or issue: a Jira issue is kept as KEY.json and KEY.md.
+    const groups = new Map<string, { kind: "jira" | "confluence" | "url"; docs: RawDocument[] }>();
+    for (const doc of selected) {
+      const chain = rawVersionOf(doc.path).chain;
+      const kind = /^jira\/([A-Z][A-Z0-9]+-\d+)\/\1\.(?:json|md)$/.test(chain) ? "jira"
+        : /^confluence\/.+\.html$/.test(chain) && doc.tags?.includes("confluence") ? "confluence"
+        : "url";
+      const key = kind === "url" ? `url\u0000${chain}` : `${kind}\u0000${doc.sourceUrl}`;
+      const group = groups.get(key) ?? { kind, docs: [] };
+      group.docs.push(doc);
+      groups.set(key, group);
+    }
+
+    for (const { kind, docs } of groups.values()) {
+      const first = docs[0]!;
+      result.checked.push(...docs.map((d) => d.path));
+      let fresh: NewRawVersion[];
+      try {
+        if (kind === "url") {
+          const next = await this.refetch(first);
+          fresh = next ? [next] : [];
+        } else if (kind === "jira") {
+          const { jiraImport } = await import("./atlassian.js");
+          const o = first.importOptions ?? {};
+          // Linked issues are refreshed as files of their own, not followed from here.
+          fresh = (await jiraImport(first.sourceUrl!, this.config.rawDir, this.config.atlassian, { ...o, linkDepth: 0 })).newVersions;
+        } else {
+          const { confluenceImport } = await import("./atlassian.js");
+          fresh = (await confluenceImport(first.sourceUrl!, this.config.rawDir, this.config.atlassian, {
+            recursive: false, authEnv: first.importOptions?.authEnv, tree: false,
+          })).newVersions;
+        }
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        for (const d of docs) result.failed.push({ path: d.path, error });
+        continue;
+      }
+      for (const d of docs) {
+        const chain = rawVersionOf(d.path).chain;
+        const now = fresh.find((v) => rawVersionOf(v.path).chain === chain);
+        if (now) {
+          result.updated.push(now);
+          this.log("raw-refresh", now.path, `New version of raw/${now.previous} from ${d.sourceUrl}`);
+        } else {
+          result.unchanged.push(d.path);
+        }
+      }
+    }
+    return result;
+  }
+
+  /** Download a file fetched from a URL again. Its next version when the content changed,
+   *  else null. */
+  private async refetch(doc: RawDocument): Promise<NewRawVersion | null> {
+    const url = doc.sourceUrl!;
+    const response = await this.download(fetchTarget(url).url);
+    const chain = rawVersionOf(doc.path).chain;
+    // Downloaded outside raw/, then kept as the chain's next version or dropped.
+    const tmp = join(this.config.workspace, `.raw-refresh-${process.pid}-${Date.now()}`);
+    try {
+      await writeBodyCapped(response, tmp, this.config.fetch, url);
+      const buf = readFileSync(tmp);
+      const html = /^text\/html\b/i.test(doc.mimeType ?? "") || /\.html?$/i.test(chain);
+      const slot = rawSlot(this.config.rawDir, chain, buf, (a, b) =>
+        a.equals(b) || (html && sameWords(htmlText(a.toString("utf-8")), htmlText(b.toString("utf-8")))));
+      if (!slot || !slot.previous) return null;
+      const full = safePath(this.config.rawDir, slot.path);
+      if (existsSync(full)) throw new Error(rawExists(slot.path));
+      writeFileSync(full, buf);
+      const contentType = response.headers.get("content-type")?.split(";")[0]?.trim();
+      const next: RawDocument = {
+        path: slot.path,
+        sourceUrl: url,
+        downloadedAt: new Date().toISOString(),
+        sha256: createHash("sha256").update(buf).digest("hex"),
+        size: buf.length,
+        mimeType: contentType || doc.mimeType || guessMime(chain),
+        description: doc.description,
+        tags: doc.tags,
+      };
+      writeFileSync(full + ".meta.yaml", yaml.dump(next, { lineWidth: 100 }));
+      return { path: slot.path, previous: slot.previous };
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   }
 
   // ═══════════════════════════════════════════════════════════════

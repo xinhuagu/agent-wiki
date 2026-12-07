@@ -250,13 +250,7 @@ export async function extractDocument(filePath: string, pages?: string, sheet?: 
   }
 
   if (ext === ".html" || ext === ".htm") {
-    const html = readFileSync(filePath, "utf-8");
-    const cleaned = html
-      .replace(/<script[\s\S]*?<\/script>/gi, "")
-      .replace(/<style[\s\S]*?<\/style>/gi, "")
-      .replace(/<[^>]+>/g, "\n")
-      .replace(/\n{3,}/g, "\n\n")
-      .trim();
+    const cleaned = htmlText(readFileSync(filePath, "utf-8"));
     return {
       segments: [{ text: cleaned, source: { file: filePath } }],
       mimeType: "text/html",
@@ -265,6 +259,16 @@ export async function extractDocument(filePath: string, pages?: string, sheet?: 
   }
 
   throw new Error(`Unsupported document format: ${ext}`);
+}
+
+/** The text of an HTML page: scripts, styles and tags taken out. */
+export function htmlText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<[^>]+>/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 // ── Backward-compat flat text extraction ─────────────────────────

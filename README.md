@@ -149,6 +149,7 @@ agent-wiki install claude-code
 ```bash
 agent-wiki search "upload size limit"   # search, and how far to trust the answer
 agent-wiki raw-add notes/runbook.md     # add a source file, or its next version
+agent-wiki raw-refresh                  # fetch URL, Confluence and Jira sources again
 agent-wiki worklist                     # what is due, and why
 agent-wiki status                       # the workspace on one screen
 agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSON arguments
@@ -205,6 +206,7 @@ Instead of retrieving raw fragments every query, your agent compiles, refines, a
 | **Coverage Report** | `raw_coverage` tells the agent which raw sources have not yet been compiled into any wiki page — drives active knowledge completion |
 | **Atlassian Import** | One-command Confluence pages and Jira issues with full hierarchy. Supports both Atlassian Cloud (`*.atlassian.net`) and self-hosted Server / Data Center, with auto-routed API endpoints and Bearer / Basic auth handling. |
 | **File Versioning** | Auto-version same-name files, query latest, list all versions |
+| **Refresh from upstream** | `agent-wiki raw-refresh` fetches URL, Confluence and Jira sources again. What changed becomes the next version of the file, and the pages written from the earlier one are due for a rewrite; what did not change adds nothing. |
 | **Optional language plugins** | Off unless the workspace turns them on. Deterministic parsers that compile source code into pages with provenance, and a graph for impact queries. This version ships COBOL and JCL. See [Optional language plugins](#optional-language-plugins). |
 | **Skill Install** | One-command install as native skill for Claude Code and compatible clients |
 | **Git-Native** | Plain Markdown — diffable, blameable, revertable |

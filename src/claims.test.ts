@@ -142,6 +142,20 @@ describe("number claims", () => {
     expect(polarClaims(claimProseOf("    ```\n\nTool T cannot run offline."), "tool t").claims).toHaveLength(1);
   });
 
+  it("does not read an indented code block, with spaces or a tab, but reads indented text in a list", () => {
+    const read = (text: string) => polarClaims(claimProseOf(text), "tool t").claims.map((c) => c.excerpt);
+    expect(read("Example:\n\n    Tool T cannot run offline.\n\nTool T can run offline.")).toEqual(["Tool T can run offline"]);
+    expect(read("Example:\n\n\tTool T cannot run offline.\n\nTool T can run offline.")).toEqual(["Tool T can run offline"]);
+    // Offsets are kept.
+    const text = "Example:\n\n    Tool T cannot run offline.\n\nTool T can run offline.";
+    expect(proseOf(text)).toHaveLength(text.length);
+    // An indented line that carries on a paragraph or a list item is text.
+    expect(read("Tool T works offline. It syncs later\n    and Tool T cannot run offline.")).toHaveLength(1);
+    expect(read("- Notes:\n\n    Tool T cannot run offline.")).toEqual(["Tool T cannot run offline"]);
+    // A line of an indented block is code whatever it holds, a fence too.
+    expect(read("Example:\n\n    x = 1\n    ```\n\nTool T cannot run offline.")).toEqual(["Tool T cannot run offline"]);
+  });
+
   it("does not read a sentence with inline code, which says less without it", () => {
     // Without the code both would be "Tool T can use", one of them denied.
     expect(polarClaims(claimProseOf("Tool T can use `Postgres`."), "tool t").claims).toEqual([]);
@@ -178,6 +192,17 @@ describe("dates and versions", () => {
     expect(versionClaims("Service Z does not require Java 17.", "service z")).toEqual([]);
     expect(versionClaims("Service Z doesn't need Java 21.", "service z")).toEqual([]);
     expect(versionClaims("Service Z no longer depends on Java 11.", "service z")).toEqual([]);
+  });
+
+  it("does not read a requirement said only to be possible", () => {
+    // "may require Java 17" and "may require Java 21" are two possibilities, not a disagreement.
+    expect(versionClaims("Service Z may require Java 17.", "service z")).toEqual([]);
+    expect(versionClaims("Service Z might need Java 21.", "service z")).toEqual([]);
+    expect(versionClaims("Service Z could depend on Java 11.", "service z")).toEqual([]);
+    expect(versionClaims("Service Z would also require Java 21.", "service z")).toEqual([]);
+    expect(versionClaims("Service Z possibly requires Java 17.", "service z")).toEqual([]);
+    // A word that only holds the letters is not one.
+    expect(versionClaims("Mayday requires Java 17.", "mayday")).toHaveLength(1);
   });
 
   it("does not read a question as a requirement", () => {

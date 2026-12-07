@@ -475,6 +475,19 @@ export function exportOkfBundle(wiki: Wiki, outDir: string, opts: OkfExportOptio
           if (!s || typeof s !== "object" || typeof s.page !== "string" || typeof s.excerpt !== "string") return side;
           return { ...s, excerpt: convertLinks(s.excerpt, s.page.replace(/\\/g, "/"), false) };
         });
+      } else if (key === "decisions" && Array.isArray(value)) {
+        // A decision quotes the kept passage from its winner and the other from the page it
+        // superseded; converted as those pages are, they still match a dispute's excerpts.
+        outFm[EXTENSION_KEYS[key]!] = value.map((decision) => {
+          const d = decision as Record<string, unknown> | null;
+          if (!d || typeof d !== "object") return decision;
+          const out = { ...d };
+          for (const [field, page] of [["kept_excerpt", d.winner], ["superseded_excerpt", d.superseded]] as const) {
+            const excerpt = d[field];
+            if (typeof excerpt === "string" && typeof page === "string") out[field] = convertLinks(excerpt, page.replace(/\\/g, "/"), false);
+          }
+          return out;
+        });
       } else if (EXTENSION_KEYS[key]) {
         outFm[EXTENSION_KEYS[key]!] = value;
       } else {

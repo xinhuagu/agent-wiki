@@ -149,6 +149,8 @@ interface Ctx {
   /** The file whose statements are being run (changes inside an INCLUDE or a PROC) */
   file: string;
   symbols: Symbols;
+  /** Symbols the EXEC that called the PROC being run gave values to; a SET does not change them */
+  execSymbols: ReadonlySet<string>;
   conditions: string[];
   instreamProcs: Map<string, JclProc>;
   steps: StepDraft[];
@@ -224,7 +226,10 @@ function runStatements(list: JclStatement[], ctx: Ctx): void {
 
       case "SET": {
         const ops = parseOperands(st.operands);
-        Object.assign(ctx.symbols, symbolAssignments(ops, ctx.symbols));
+        // In a PROC, a value the calling EXEC gives wins over the PROC's SET.
+        for (const [key, value] of Object.entries(symbolAssignments(ops, ctx.symbols))) {
+          if (!ctx.execSymbols.has(key)) ctx.symbols[key] = value;
+        }
         break;
       }
 
@@ -389,6 +394,7 @@ function runExec(st: JclStatement, ctx: Ctx): void {
     ...ctx,
     file: proc.sourceFile,
     symbols,
+    execSymbols: new Set(Object.keys(assignments)),
     conditions: [...ctx.conditions],
     steps: [],
     current: null,
@@ -556,9 +562,14 @@ function mergeDD(base: DDDraft, over: DDDraft): void {
       const at = order.indexOf(key);
       if (at >= 0) order.splice(at, 1);
     }
-  } else if ("DSN" in over.ops.keywords && over.ops.keywords.DSN!.toUpperCase() !== "NULLFILE") {
-    // Naming a dataset undoes DUMMY.
-    positional = positional.filter((p) => p.trim().toUpperCase() !== "DUMMY");
+  } else if (!overPositional.includes("DUMMY")) {
+    // A dataset, a path or SYSOUT in the override undoes the PROC's DUMMY; NULLFILE and
+    // /dev/null are themselves dummy.
+    const dsn = unquote((over.ops.keywords.DSN ?? "").trim()).toUpperCase();
+    const path = unquote((over.ops.keywords.PATH ?? "").trim());
+    if ((dsn !== "" && dsn !== "NULLFILE") || (path !== "" && path !== "/dev/null") || given("SYSOUT")) {
+      positional = positional.filter((p) => p.trim().toUpperCase() !== "DUMMY");
+    }
   }
   base.ops = { positional, keywords, order };
   if (over.instream) base.instream = over.instream;
@@ -824,6 +835,7 @@ function newCtx(file: string, library: JclLibrary, job: JclJob | null, diagnosti
   return {
     file,
     symbols: {},
+    execSymbols: new Set(),
     conditions: [],
     instreamProcs: new Map(),
     steps: [],

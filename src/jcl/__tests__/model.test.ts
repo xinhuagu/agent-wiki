@@ -154,6 +154,26 @@ describe("jobs", () => {
     expect(step.dds[0]!.instream!.lines).toHaveLength(40);
   });
 
+  it("reads in-stream data to column 80, past where a statement ends", () => {
+    const { jobs } = jobsOf(
+      {
+        "J.jcl": lines(
+          "//J JOB",
+          "//TSO EXEC PGM=IKJEFT01",
+          "//SYSTSIN DD *",
+          `${" ".repeat(60)}RUN PROGRAM(PAYDB2)`,
+          ` DSN SYSTEM(DB2P)${" ".repeat(55)}00020000`,
+          "/*",
+        ),
+      },
+      "J.jcl",
+    );
+    const step = jobs[0]!.steps[0]!;
+    expect(step.runs).toEqual([{ program: "PAYDB2", via: "RUN PROGRAM(PAYDB2) in SYSTSIN", line: 4 }]);
+    // A sequence number in columns 73-80 is not data.
+    expect(step.dds[0]!.instream!.lines).toEqual([`${" ".repeat(60)}RUN PROGRAM(PAYDB2)`, " DSN SYSTEM(DB2P)"]);
+  });
+
   it("drops a PROC's in-stream data when the job puts a dataset in its place", () => {
     const { jobs } = jobsOf(
       {
@@ -253,6 +273,51 @@ describe("PROCs", () => {
     expect(p2!.params).toMatchObject({ PARM: "'Z'", TIME: "5" });
     expect(p1!.params.TIME).toBe("5");
     expect(diagnostics.map((d) => d.message)).toEqual([expect.stringContaining("names step P9, which PROC MYPROC does not have")]);
+  });
+
+  it("undoes a PROC's DUMMY with a path or SYSOUT, but not with /dev/null or NULLFILE", () => {
+    const { jobs } = jobsOf(
+      {
+        "OUTP.proc": lines("//OUTP PROC", "//S EXEC PGM=RPT", "//OUT DD DUMMY", "//IN DD DUMMY", "//LOG DD DUMMY", "//NUL DD DUMMY", "//  PEND"),
+        "J.jcl": lines(
+          "//J JOB",
+          "//STEP1 EXEC OUTP",
+          "//S.OUT DD PATH='/u/app/report',PATHOPTS=OWRONLY",
+          "//S.IN DD PATH='/dev/null'",
+          "//S.LOG DD SYSOUT=*",
+          "//S.NUL DD DSN=NULLFILE",
+        ),
+      },
+      "J.jcl",
+    );
+    const dds = jobs[0]!.steps[0]!.dds;
+    const dd = (name: string) => dds.find((d) => d.name === name)!;
+    expect(dd("OUT").dummy).toBeUndefined();
+    expect(dd("OUT").dataset).toEqual({ dsn: "/u/app/report", path: true });
+    expect(dd("LOG").dummy).toBeUndefined();
+    expect(dd("LOG").sysout).toBe("*");
+    expect(dd("IN").dummy).toBe(true);
+    expect(dd("NUL").dummy).toBe(true);
+  });
+
+  it("keeps the values the calling EXEC gives over a SET in the PROC", () => {
+    const { jobs } = jobsOf(
+      {
+        "P.proc": lines(
+          "//P PROC",
+          "//  SET PG=OLDPGM,HLQ=TEST,ENV=T",
+          "//S EXEC PGM=&PG",
+          "//IN DD DSN=&HLQ..INPUT.&ENV,DISP=SHR",
+          "//  PEND",
+        ),
+        "J.jcl": lines("//J JOB", "//STEP1 EXEC P,PG=NEWPGM,HLQ=PROD"),
+      },
+      "J.jcl",
+    );
+    const step = jobs[0]!.steps[0]!;
+    expect(step.program).toBe("NEWPGM");
+    // ENV is not on the EXEC, so the PROC's SET gives it.
+    expect(step.dds[0]!.dataset!.dsn).toBe("PROD.INPUT.T");
   });
 
   it("expands in-stream PROCs, nested PROCs, and records a PROC that was not parsed", () => {

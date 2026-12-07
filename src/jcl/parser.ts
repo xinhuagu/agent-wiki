@@ -6,7 +6,8 @@
  * and comments after it. Columns 72 to 80 are not part of a statement.
  * A statement continues on the next line when its operand field ends with a
  * comma, or when a quoted string runs to column 71. In-stream data after
- * `DD *` or `DD DATA` is collected with the DD, never read as statements.
+ * `DD *` or `DD DATA` is collected with the DD, never read as statements; its
+ * records are read to column 80, less a sequence number in columns 73 to 80.
  */
 
 import type { JclAst, JclDiagnostic, JclInstream, JclStatement } from "./types.js";
@@ -32,17 +33,28 @@ export function parseJcl(source: string, sourceFile: string): JclAst {
   let sawLongLine = false;
   let i = 0;
 
-  const text = (n: number): string => {
-    const raw = lines[n] ?? "";
+  const noteLong = (n: number, raw: string, read: string): void => {
     if (raw.length > 80 && !sawLongLine) {
       sawLongLine = true;
       diagnostics.push({
         severity: "warning",
-        message: `Line ${n + 1} is longer than 80 columns. JCL reads only columns 1 to 71 of a line; the rest was ignored.`,
+        message: `Line ${n + 1} is longer than 80 columns. JCL reads only ${read} of a line; the rest was ignored.`,
         line: n + 1,
       });
     }
+  };
+  /** The text of a statement line: columns 1 to 71. */
+  const text = (n: number): string => {
+    const raw = lines[n] ?? "";
+    noteLong(n, raw, "columns 1 to 71");
     return raw.slice(0, TEXT_END).replace(/\t/g, " ");
+  };
+  /** A record of in-stream data: the 80-column card, without a sequence number in 73 to 80. */
+  const record = (n: number): string => {
+    const raw = lines[n] ?? "";
+    noteLong(n, raw, "columns 1 to 80 of in-stream data");
+    const card = raw.slice(0, 80).replace(/\t/g, " ");
+    return /^\d{8}$/.test(card.slice(72)) ? card.slice(0, 72) : card;
   };
 
   while (i < lines.length) {
@@ -68,7 +80,7 @@ export function parseJcl(source: string, sourceFile: string): JclAst {
       }
       // Data with no DD statement in front of it: the system reads it as //SYSIN DD *.
       const previousStep = [...statements].reverse().find((s) => s.op === "EXEC");
-      const data = collectInstream(lines, i, { dlm: "/*", stopAtSlashes: true }, text);
+      const data = collectInstream(lines, i, { dlm: "/*", stopAtSlashes: true }, record);
       if (previousStep) {
         statements.push({
           line: lineNo,
@@ -201,7 +213,7 @@ export function parseJcl(source: string, sourceFile: string): JclAst {
       const kind = instreamKind(operands);
       if (kind) {
         const dlm = delimiterOf(operands) ?? "/*";
-        const data = collectInstream(lines, i, { dlm, stopAtSlashes: kind === "*" && dlm === "/*" }, text);
+        const data = collectInstream(lines, i, { dlm, stopAtSlashes: kind === "*" && dlm === "/*" }, record);
         statement.instream = data.instream;
         i = data.next;
       }
@@ -263,7 +275,7 @@ function collectInstream(
   lines: string[],
   start: number,
   opts: { dlm: string; stopAtSlashes: boolean },
-  text: (n: number) => string,
+  record: (n: number) => string,
 ): { instream: JclInstream; next: number } {
   const kept: string[] = [];
   const programLines: Array<{ at: number; text: string }> = [];
@@ -277,8 +289,8 @@ function collectInstream(
     }
     if (opts.stopAtSlashes && raw.startsWith("//")) break;
     total++;
-    if (kept.length < INSTREAM_KEEP_LINES) kept.push(text(j).replace(/ +$/, ""));
-    else if (STARTS_PROGRAM.test(raw)) programLines.push({ at: total - 1, text: text(j).replace(/ +$/, "") });
+    if (kept.length < INSTREAM_KEEP_LINES) kept.push(record(j).replace(/ +$/, ""));
+    else if (STARTS_PROGRAM.test(raw)) programLines.push({ at: total - 1, text: record(j).replace(/ +$/, "") });
   }
   return { instream: { lines: kept, total, ...(programLines.length > 0 ? { programLines } : {}) }, next: j };
 }

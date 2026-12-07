@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { parseJcl } from "../parser.js";
 import { buildFileModel, buildLibrary, interpretJobs, interpretProc, parseDataset, parseDisp, dispUse, substituteSymbols } from "../model.js";
-import type { CobolProgramInfo } from "../graph.js";
+import { populateGraphFromJcl, stepNodeId, type CobolProgramInfo } from "../graph.js";
+import { KnowledgeGraphBuilder } from "../../cobol/graph.js";
 import type { JclDiagnostic, JclJob } from "../types.js";
 import { ddDirection, generateBatchFlowPage, generateJobPage, generateProcPage } from "../wiki-gen.js";
 import { resolveBundlePath } from "../../okf-compat.js";
@@ -370,6 +371,37 @@ describe("PROCs", () => {
     expect(ddDirection(first(loader), loader.steps[0]!, new Map())).toEqual({ writes: true, reads: false });
     const flow = generateBatchFlowPage([writer, reader], [], programs, 0).content;
     expect(flow).toMatch(/\| `PROD\.DATA` \|[^\n]*WRITE\.S[^\n]*READ\.S/);
+  });
+
+  it("reads no dataset concatenated after a DUMMY, as the system reads none", () => {
+    const files = {
+      "S.jcl": lines(
+        "//SORTJOB JOB",
+        "//S EXEC PGM=SORT",
+        "//SORTIN DD DUMMY",
+        "//  DD DSN=PROD.UNUSED,DISP=SHR",
+        "//IN2 DD DSN=PROD.FIRST,DISP=SHR",
+        "//  DD DUMMY",
+        "//  DD DSN=PROD.AFTER,DISP=SHR",
+      ),
+      "W.jcl": lines("//WRITE JOB", "//S EXEC PGM=W", "//A DD DSN=PROD.UNUSED,DISP=MOD", "//B DD DSN=PROD.AFTER,DISP=MOD", "//C DD DSN=PROD.FIRST,DISP=MOD"),
+    };
+    const sort = jobsOf(files, "S.jcl").jobs[0]!;
+    const writer = jobsOf(files, "W.jcl").jobs[0]!;
+    const builder = new KnowledgeGraphBuilder();
+    populateGraphFromJcl(builder, [sort, writer]);
+    const read = builder.edgesFrom(stepNodeId(sort, sort.steps[0]!)).filter((e) => e.kind === "READS_WRITES").map((e) => e.to);
+    expect(read).toEqual(["dataset:PROD.FIRST"]);
+    const flow = generateBatchFlowPage([writer, sort], [], new Map(), 0).content;
+    expect(flow).toMatch(/\| `PROD\.FIRST` \| WRITE\.S \| SORTJOB\.S \|/);
+    expect(flow).not.toMatch(/PROD\.(UNUSED|AFTER)[^\n]*SORTJOB/);
+    const page = generateJobPage(sort, new Map()).content;
+    const datasets = page.slice(page.indexOf("## Datasets"), page.indexOf("## Step details"));
+    expect(datasets).toContain("PROD.FIRST");
+    expect(datasets).not.toMatch(/PROD\.(UNUSED|AFTER)/);
+    // The step's DD table still shows every statement, and says the ones after DUMMY are not read.
+    expect(page).toMatch(/\| ↳ \| `PROD\.UNUSED` \|[^\n]*not read, after DUMMY/);
+    expect(page).toMatch(/\| ↳ \| `PROD\.AFTER` \|[^\n]*not read, after DUMMY/);
   });
 
   it("takes a UNIX file's direction from its access mode when PATHOPTS also creates or appends", () => {

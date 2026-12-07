@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CodeAnalysisPlugin, CodeDiagnostic, CodeRelation, NormalizedCodeModel } from "../code-analysis.js";
 import { KnowledgeGraphBuilder, serializeGraph, type SerializedGraph } from "../cobol/graph.js";
-import { cobolPrograms, populateGraphFromJcl, stepNodeId, stepPrograms } from "./graph.js";
+import { cobolPrograms, ddEntries, populateGraphFromJcl, stepNodeId, stepPrograms } from "./graph.js";
 import { buildFileModel, buildLibrary, interpretJobs, interpretProc, memberName, type JclLibrary } from "./model.js";
 import { parseJcl } from "./parser.js";
 import type { JclAst, JclDiagnostic, JclFileModel, JclJob, JclProc } from "./types.js";
@@ -85,7 +85,7 @@ function jclToNormalized(model: JclFileModel): NormalizedCodeModel {
       for (const dd of step.dds) {
         const ddLoc = { line: dd.line, column: 1 };
         normalized.symbols.push({ name: `${stepName}.${dd.name}`, kind: "dd", dataType: dd.dataset?.dsn ?? (dd.sysout !== undefined ? "SYSOUT" : dd.instream ? "in-stream" : dd.dummy ? "DUMMY" : undefined), loc: ddLoc });
-        for (const entry of [dd, ...(dd.concatenated ?? [])]) {
+        for (const entry of ddEntries(dd)) {
           if (!entry.dataset) continue;
           normalized.relations.push({
             type: "dataset",

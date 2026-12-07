@@ -64,11 +64,18 @@ function describeUse(dd: JclDD): string {
   return `${disp}${dd.use ? ` (${dd.use})` : ""}`;
 }
 
+/** The DD and the datasets concatenated to it that are read: none from the first DUMMY on, as
+ *  the system treats every dataset concatenated after a DUMMY as dummy too. */
+export function ddEntries(dd: JclDD): JclDD[] {
+  const all = [dd, ...(dd.concatenated ?? [])];
+  const dummy = all.findIndex((entry) => entry.dummy);
+  return dummy < 0 ? all : all.slice(0, dummy);
+}
+
 function ddDatasets(dd: JclDD): Array<{ dd: JclDD; index: number }> {
   const out: Array<{ dd: JclDD; index: number }> = [];
-  if (dd.dataset) out.push({ dd, index: 0 });
-  (dd.concatenated ?? []).forEach((c, k) => {
-    if (c.dataset) out.push({ dd: c, index: k + 1 });
+  ddEntries(dd).forEach((entry, k) => {
+    if (entry.dataset) out.push({ dd: entry, index: k });
   });
   return out;
 }
@@ -279,7 +286,6 @@ export function populateGraphFromJcl(
             }
             continue;
           }
-          if (dd.dummy) continue;
           for (const { dd: entry } of ddDatasets(dd)) {
             builder.addEdge({
               from: programId,

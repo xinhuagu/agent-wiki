@@ -7,7 +7,7 @@
 
 import { posix } from "node:path";
 import type { CobolProgramInfo } from "./graph.js";
-import { NON_DATA_DDS, SYSTEM_PROGRAMS, jobPagePath, procPagePath, stepPrograms } from "./graph.js";
+import { NON_DATA_DDS, SYSTEM_PROGRAMS, ddEntries, jobPagePath, procPagePath, stepPrograms } from "./graph.js";
 import { memberName } from "./model.js";
 import type { JclDD, JclDiagnostic, JclJob, JclProc, JclStep } from "./types.js";
 
@@ -264,7 +264,7 @@ export function generateJobPage(
   for (const step of job.steps) {
     for (const dd of step.dds) {
       if (NON_DATA_DDS.has(dd.name)) continue;
-      for (const entry of [dd, ...(dd.concatenated ?? [])]) {
+      for (const entry of ddEntries(dd)) {
         if (!entry.dataset) continue;
         datasetRows.push(`| \`${cell(datasetLabel(entry))}\`${entry.dataset.temporary ? " (temporary)" : ""} | ${cell(step.path.join("."))} | ${cell(dd.name)} | ${cell(dispText(entry))} | ${entry.use ?? "—"} |`);
       }
@@ -308,8 +308,10 @@ export function generateJobPage(
       const where = dd.sourceFile === job.sourceFile ? String(dd.line) : `${dd.sourceFile}:${dd.line}`;
       const change = dd.overridden === "override" ? " (overridden by the job)" : dd.overridden === "added" ? " (added by the job)" : "";
       lines.push(`| ${cell(dd.name)}${change} | ${cell(ddWhat(dd))} | ${cell(dispText(dd))} | ${dd.use ?? "—"} | ${cell(where)} |`);
+      const read = ddEntries(dd);
       for (const c of dd.concatenated ?? []) {
-        lines.push(`| ↳ | ${cell(ddWhat(c))} | ${cell(dispText(c))} | ${c.use ?? "—"} | ${cell(c.sourceFile === job.sourceFile ? String(c.line) : `${c.sourceFile}:${c.line}`)} |`);
+        const use = read.includes(c) ? c.use ?? "—" : c.dummy ? "—" : "not read, after DUMMY";
+        lines.push(`| ↳ | ${cell(ddWhat(c))} | ${cell(dispText(c))} | ${use} | ${cell(c.sourceFile === job.sourceFile ? String(c.line) : `${c.sourceFile}:${c.line}`)} |`);
       }
     }
     lines.push("");
@@ -496,7 +498,7 @@ export function generateBatchFlowPage(
     for (const step of job.steps) {
       for (const dd of step.dds) {
         if (NON_DATA_DDS.has(dd.name)) continue;
-        for (const entry of [dd, ...(dd.concatenated ?? [])]) {
+        for (const entry of ddEntries(dd)) {
           if (!entry.dataset || entry.dataset.temporary) continue;
           const name = entry.dataset.member ? `${entry.dataset.dsn}(${entry.dataset.member})` : entry.dataset.dsn;
           const h = byDataset.get(name) ?? { dataset: name, writers: [], readers: [], others: [] };

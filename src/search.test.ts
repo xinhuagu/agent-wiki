@@ -488,6 +488,23 @@ describe("SearchEngine", () => {
     expect(results[0]!.path).toBe("concept-yolo.md");
   });
 
+  it("invalidate sees a page the caller changed in place", () => {
+    const page = makePage({ path: "a.md", title: "Alpha", content: "alpha content", tags: ["first"], frontmatter: { owner: "ana" } });
+    const engine = new SearchEngine();
+    engine.setLoader(() => [page]);
+    expect(engine.search("alpha").map((r) => r.path)).toEqual(["a.md"]);
+
+    page.content = "zebra content";
+    engine.invalidate();
+    expect(engine.search("zebra").map((r) => r.path)).toEqual(["a.md"]);
+
+    page.tags.push("quokka");
+    page.frontmatter.owner = "wombat";
+    page.title = "Narwhal";
+    engine.invalidate();
+    for (const word of ["quokka", "wombat", "narwhal"]) expect(engine.search(word).map((r) => r.path), word).toEqual(["a.md"]);
+  });
+
   it("no duplicate results", () => {
     const results = engineWithPages().search("model overview");
     const paths = results.map((r) => r.path);

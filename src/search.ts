@@ -282,18 +282,21 @@ export function expandTerms(terms: string[]): string[] {
 // ── Search Document Builder ───────────────────────────────────────
 
 /** Build a SearchDoc from a WikiPage. */
-export function buildSearchDoc(page: WikiPage): SearchDoc {
-  const slug = basename(page.path, extname(page.path));
-
-  const frontmatterText = Object.entries(page.frontmatter)
+/** The frontmatter values search reads, as one text: the keys a page has fields for are left out. */
+function frontmatterText(page: WikiPage): string {
+  return Object.entries(page.frontmatter)
     .filter(([k]) => !["title", "type", "tags", "created", "updated", "sources", "derived_from"].includes(k))
     .map(([, v]) => String(v))
     .join(" ");
+}
+
+export function buildSearchDoc(page: WikiPage): SearchDoc {
+  const slug = basename(page.path, extname(page.path));
+  const frontmatterTerms = tokenize(frontmatterText(page));
 
   const titleTerms = tokenize(page.title);
   const tagTerms = page.tags.flatMap((t) => tokenize(t));
   const slugTerms = tokenize(slug);
-  const frontmatterTerms = tokenize(frontmatterText);
   const bodyTerms = tokenize(page.content);
 
   return {
@@ -322,19 +325,30 @@ interface PreparedDoc {
   doc: SearchDoc;
   counts: Array<[FieldName, Map<string, number>]>;
   seenTerms: string[];
+  /** The page's values the document was built from (searchInputs). */
+  inputs: string[];
+}
+
+/** Every value of a page that its search document is built from. */
+function searchInputs(page: WikiPage): string[] {
+  return [page.path, page.title, String(page.type), String(page.updated ?? ""), page.content, page.tags.join("\u0000"), frontmatterText(page)];
 }
 
 /**
  * Tokenizing is most of what building the index costs, and every write rebuilds it.
  * Wiki.read returns the same page object while the page's file is unchanged, so keyed by
- * that object an unchanged page is tokenized once. The index built from prepared
- * documents is the one built from scratch, in the same order.
+ * that object an unchanged page is tokenized once. A page object can also be changed in
+ * place, so a prepared document is used only while the values it was built from are the
+ * page's values still; comparing them costs little next to tokenizing (an unchanged
+ * content is the same string). The index built from prepared documents is the one built
+ * from scratch, in the same order.
  */
 const preparedDocs = new WeakMap<WikiPage, PreparedDoc>();
 
 function prepareDoc(page: WikiPage): PreparedDoc {
+  const inputs = searchInputs(page);
   const hit = preparedDocs.get(page);
-  if (hit) return hit;
+  if (hit && hit.inputs.every((v, i) => v === inputs[i])) return hit;
   const doc = buildSearchDoc(page);
   const fieldTermsMap: Record<FieldName, string[]> = {
     title: doc.fields.titleTerms,
@@ -353,7 +367,7 @@ function prepareDoc(page: WikiPage): PreparedDoc {
     }
     counts.push([field, termCounts]);
   }
-  const prepared = { doc, counts, seenTerms: [...seenTerms] };
+  const prepared = { doc, counts, seenTerms: [...seenTerms], inputs };
   preparedDocs.set(page, prepared);
   return prepared;
 }

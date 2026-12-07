@@ -196,7 +196,7 @@ ENDJSON
 - **Wiki pages are mutable** — they represent compiled knowledge that improves over time.
 - **Auto-classification**: `wiki_write` automatically infers `type` and `tags` if missing from frontmatter.
 - **Auto-routing**: Root-level pages are automatically routed to matching topic subdirectories.
-- **System pages** (`index.md`, `log.md`, `timeline.md`, `*/index.md`) cannot be deleted.
+- **System pages** (`index.md`, `log.md`, `timeline.md`, `*/index.md`) cannot be deleted, and the root `log.md` cannot be written: it is the operation log.
 - **Lint regularly** — `wiki_lint` catches contradictions, orphans, broken links, and integrity issues.
 - Most tool outputs are **JSON** (e.g. `wiki_list`, `wiki_search`, `raw_add`). Exceptions: `wiki_read` returns raw Markdown content; missing-page lookups return plain text error messages.
 

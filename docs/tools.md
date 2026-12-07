@@ -31,8 +31,8 @@ To see these on real content first, run `agent-wiki init demo --demo` and follow
 | Tool | Description |
 |------|-------------|
 | `wiki_read` | Read a page (frontmatter + Markdown). Pass `pages: [...]` to read multiple pages in one request — saves N-1 round trips vs individual reads. |
-| `wiki_write` | Create or update a page (auto-timestamps, auto-classify, auto-route to nested dirs, auto-link). Triggers index rebuild. Pass `return_content: true` to get the final page content back — eliminates a follow-up `wiki_read`. Response includes `autoLinked` count, and `possible_conflicts` when the page disagrees with a related page ([Contradictions](#contradictions)). |
-| `wiki_delete` | Delete a page (guards system pages). Triggers index rebuild — stale indexes and empty dirs are cleaned up. |
+| `wiki_write` | Create or update a page (auto-timestamps, auto-classify, auto-route to nested dirs, auto-link). Triggers index rebuild. Pass `return_content: true` to get the final page content back — eliminates a follow-up `wiki_read`. Response includes `autoLinked` count, and `possible_conflicts` when the page disagrees with a related page ([Contradictions](#contradictions)). Refuses the root `log.md`, which agent-wiki only appends to. |
+| `wiki_delete` | Delete a page. Refuses system pages, however the path is spelled. Triggers index rebuild — stale indexes and empty dirs are cleaned up. |
 | `wiki_list` | List pages, filter by entity type or tag |
 | `wiki_graph` | Query the `[[wikilink]]` graph between pages. Select `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, or `shortest_path`. Read-only; built from the pages on every call. See [`wiki_graph` query types](#wiki_graph-query-types). |
 | `wiki_search` | Full-text search with BM25 scoring, synonym expansion, fuzzy matching, and CJK support. Use `type` or `tags` to filter without a separate `wiki_list` call. Optional hybrid BM25+vector mode: enable `search.hybrid: true` in `.agent-wiki.yaml`, then run `wiki_admin` with `action: "rebuild"` to embed all pages. Returns `knowledge_gap` when no results found — includes suggested page slug, title, type, and tags for `wiki_write`. |
@@ -554,7 +554,25 @@ Pages written in upstream [Open Knowledge Format](https://github.com/open-knowle
 
 The consequence is the rule of §5.3: when a page that a human reviewed is rewritten, `generated.at` moves past the review, and the page is unverified until someone reviews the new text. The earlier review stays in the file as history.
 
-The tier is an advisory signal, not access control. Whoever can call the tool can record a review under any actor name; each review is written to the operation log.
+**Known limit: agent-wiki does not check who recorded a review.** `by` is checked for its form, not for who is calling. Anyone who can call `wiki_admin` or run the CLI can record `human:ana`. The page is then human-reviewed everywhere the tier is read: `okf.trust_tier` on search results, `min_trust: "human-reviewed"`, and the graph viewer's colours. `verify` is in the `tools: core` set, so an agent can do this by mistake as easily as on purpose. The tool description and the agent skill tell an agent to use `human:` only when a person said they reviewed the page; nothing enforces it.
+
+A `human:` review can get into a page without a person in three ways:
+
+- An agent calls `verify` with a `human:` actor.
+- Someone edits the `verified` list in the page file. `wiki_write` drops `generated` and `verified` from the frontmatter it is given, but an editor or a script that writes the file directly does not go through `wiki_write`.
+- An OKF bundle is imported with reviews in it. Import copies the files as they are.
+
+What is on record:
+
+- Every `verify` call adds a line to `wiki/log.md` with the time, the page and the actor as given. The line records the claim, not who made the call.
+- The log only grows through the tools. `wiki_write` refuses the root `log.md`, `wiki_delete` refuses every system page, and `init` on an existing workspace keeps the log. Anyone who can write the file directly can still change it.
+- A `verified` event with no `verify` line in the log was written into the file directly or came in with an imported bundle.
+
+Until reviews are tied to an identity agent-wiki can check, such as a signed review, treat the tier as a signal for sorting and for lowering confidence, which is all agent-wiki itself uses it for. To make it hold more:
+
+- **Keep `wiki/` under version control and review its changes.** A new entry under `verified` shows in the diff, and the commit says who made it. If anything depends on the tier, protect the branch so these changes need a reviewer.
+- **Let people record their own reviews** with `agent-wiki verify <page> --by human:<id>`. An agent records a check it ran as `process:<id>` or its own `<producer>/<version>`; those give `machine-confirmed` at most.
+- **Do not use the tier as an approval or access gate.** `min_trust` lowers a search envelope from `strong` to `weak`; it does not keep a page from anyone.
 
 **Importing a bundle.** `agent-wiki import <path>` (or `wiki_admin` with `action: "import"`) brings a whole OKF v0.3 bundle into `wiki/`. `<path>` is a directory or a `.zip`; a tarball has to be unpacked first.
 

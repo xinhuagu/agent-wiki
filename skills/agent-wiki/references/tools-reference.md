@@ -143,7 +143,7 @@ Either `page` or `pages` is required. Large pages (>200 lines) return paginated 
 
 ### wiki_write
 
-Create or update a wiki page. Auto-classifies type/tags if missing. Auto-routes to topic subdirectories.
+Create or update a wiki page. Auto-classifies type/tags if missing. Auto-routes to topic subdirectories. The root `log.md` cannot be written: agent-wiki only appends to it.
 
 ```json
 {
@@ -185,7 +185,7 @@ Delete a wiki page.
 }
 ```
 
-Cannot delete system pages: index.md, log.md, timeline.md, */index.md
+Cannot delete system pages: index.md, log.md, timeline.md, evidence-report.md, */index.md
 
 ### wiki_list
 

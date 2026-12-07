@@ -176,6 +176,7 @@ describe("dispute-candidates", () => {
     expect(all.total).toBe(15);
     const one = await candidates({ page: "s3.md" });
     expect(one.total).toBe(5);
+    expect((await candidates({ page: "./s3.md" })).total).toBe(5);
     expect(one.candidates.every((c) => c.page_a === "s3.md")).toBe(true);
 
     const long = Array.from({ length: 40 }, (_, k) => `Sentence ${k} says the indexer keeps segments.`).join(" ");

@@ -24,6 +24,7 @@ import {
   normalizePassage,
   type Wiki,
   type WikiPage,
+  pageKey,
 } from "./wiki.js";
 
 const fail = (message: string): never => {
@@ -41,7 +42,7 @@ function loadPage(wiki: Wiki, args: Record<string, unknown>, name: string): Wiki
   const given = text(args, name, true);
   const page = wiki.read(given);
   if (!page) return fail(`no such page "${given}". Give the path relative to wiki/, as wiki_search or the worklist shows it.`);
-  const path = page.path.replace(/\\/g, "/");
+  const path = pageKey(page.path);
   if (isSystemPage(path)) fail(`${path} is a generated page; a dispute is between two pages that state something`);
   if (isReconciliationPage(page) || isDisputePage(page)) {
     fail(`${path} records a decision or a dispute itself; name the two pages it is about`);

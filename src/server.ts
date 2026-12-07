@@ -2916,7 +2916,11 @@ export async function handleTool(
     }
 
     case "wiki_delete": {
-      const wasDecision = isDecisionPage(isSystemPage(args.page as string) ? null : wiki.read(args.page as string));
+      // A page whose frontmatter cannot be read is not a decision page; it is deleted all the same.
+      let wasDecision = false;
+      if (!isSystemPage(args.page as string)) {
+        try { wasDecision = isDecisionPage(wiki.read(args.page as string)); } catch { /* unreadable */ }
+      }
       const existed = wiki.delete(args.page as string);
       if (existed && !opts?.skipRebuild) wiki.rebuildIndex();
       // A deleted page no longer disputes anything; search must stop citing it.

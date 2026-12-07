@@ -100,7 +100,10 @@ export function nameBefore(sentence: string, end: number): string | null {
 
 // ── Text the rules read ──────────────────────────────────────────
 
-const FENCED_CODE = /^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm;
+/** A fenced code block as CommonMark has it: the fence indented up to three spaces, three or
+ *  more backticks or tildes (after backticks, no backtick on the line: "```x```" is inline
+ *  code), closed by a fence of the same character at least as long, or by the end of the page. */
+const FENCED_CODE = /^ {0,3}((`|~)\2{2,})(?:(?<=`)[^`\n]*|(?<=~)[^\n]*)(?:\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|(?![\s\S]))|(?![\s\S]))/gm;
 const INLINE_CODE = /`[^`\n]*`/g;
 const blank = (m: string) => m.replace(/[^\n]/g, " ");
 

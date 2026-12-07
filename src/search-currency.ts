@@ -111,7 +111,8 @@ function applyFactors(
     if (c.drifted) { factor *= CURRENCY_FACTORS.drifted; reasons.push("cited source has moved on"); }
     if (reasons.length === 0) continue;
     r.relevance = r.score;
-    r.score = r.score * factor;
+    // Rounded as hybrid scores are, so a demoted score does not print as 33.455999999999996.
+    r.score = Math.round(r.score * factor * 10000) / 10000;
     r.demoted = reasons;
   }
   return changedAt;

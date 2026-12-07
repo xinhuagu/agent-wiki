@@ -604,9 +604,15 @@ export class Wiki {
     }
   }
 
-  /** Load and parse all wiki pages from disk. Used as search index loader. */
+  /**
+   * The pages search indexes: every page but the generated ones (index, log, timeline,
+   * evidence report, folder indexes). Those repeat what the pages say, or say what was done
+   * to them; as hits they crowd out the page that holds the answer, and the length of the
+   * log would shift every score.
+   */
   private loadAllPages(): WikiPage[] {
     return this.listAllPages()
+      .filter((p) => !isSystemPage(p))
       .map((p) => this.read(p))
       .filter((p): p is WikiPage => p !== null);
   }

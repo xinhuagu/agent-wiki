@@ -259,6 +259,15 @@ describe("search ranking by currency", () => {
   });
 });
 
+/** Files in raw/ never change through the tools; a tool that keeps raw/ in step with a
+ *  repository may rewrite one, and its sidecar's hash with it. */
+function rewriteRaw(wiki: Wiki, name: string, content: string): void {
+  const file = join(wiki.config.rawDir, name);
+  writeFileSync(file, content);
+  const sha = createHash("sha256").update(readFileSync(file)).digest("hex");
+  writeFileSync(`${file}.meta.yaml`, readFileSync(`${file}.meta.yaml`, "utf-8").replace(/^sha256: .*$/m, `sha256: ${sha}`));
+}
+
 describe("wiki_admin worklist: code to parse", () => {
   const program = (moves: string) => [
     "       IDENTIFICATION DIVISION.",
@@ -324,12 +333,7 @@ describe("wiki_admin worklist: code to parse", () => {
       wiki.write("order-count.md", page("Order Count", "The program counts orders.", "sources: [raw/ORDERS.cbl]\n"));
       expect((await call(wiki, "wiki_admin", { action: "worklist" })).summary).toMatchObject({ parse: 0, rewrite: 0 });
 
-      // Files in raw/ never change through the tools; a tool that keeps raw/ in step with a
-      // repository may rewrite one, and its sidecar's hash with it.
-      const file = join(wiki.config.rawDir, "ORDERS.cbl");
-      writeFileSync(file, program("3"));
-      const sha = createHash("sha256").update(readFileSync(file)).digest("hex");
-      writeFileSync(`${file}.meta.yaml`, readFileSync(`${file}.meta.yaml`, "utf-8").replace(/^sha256: .*$/m, `sha256: ${sha}`));
+      rewriteRaw(wiki, "ORDERS.cbl", program("3"));
       const list = await call(wiki, "wiki_admin", { action: "worklist" });
       const parse = list.items.filter((i: { kind: string }) => i.kind === "parse");
       expect(parse).toHaveLength(1);
@@ -344,6 +348,27 @@ describe("wiki_admin worklist: code to parse", () => {
       const after = await call(wiki, "wiki_admin", { action: "worklist" });
       expect(after.summary.parse).toBe(0);
       expect(after.items.filter((i: { kind: string }) => i.kind === "rewrite").map((i: { page: string }) => i.page)).toEqual(["order-count.md"]);
+    }, "cobol");
+  });
+
+  it("lists a generated page that parsing no longer writes, once the file is parsed as it is", async () => {
+    await withPlugins(async () => {
+      const wiki = fresh();
+      wiki.rawAdd("ORDERS.cbl", { content: program("1") });
+      await call(wiki, "code_parse", { path: "ORDERS.cbl" });
+      expect(wiki.read("cobol/programs/orders.md")).not.toBeNull();
+
+      // The program is renamed in the file: its page is now another one.
+      rewriteRaw(wiki, "ORDERS.cbl", program("1").replace("PROGRAM-ID. ORDERS.", "PROGRAM-ID. ORDERTOT."));
+      expect((await call(wiki, "wiki_admin", { action: "worklist", kind: "parse" })).items).toHaveLength(1);
+
+      await call(wiki, "code_parse", { path: "ORDERS.cbl" });
+      expect(wiki.read("cobol/programs/ordertot.md")).not.toBeNull();
+      const after = await call(wiki, "wiki_admin", { action: "worklist" });
+      expect(after.summary.parse).toBe(0);
+      const rewrites = after.items.filter((i: { kind: string }) => i.kind === "rewrite").map((i: { page: string }) => i.page);
+      expect(rewrites).toContain("cobol/programs/orders.md");
+      expect(rewrites).not.toContain("cobol/programs/ordertot.md");
     }, "cobol");
   });
 

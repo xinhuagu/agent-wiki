@@ -3260,14 +3260,17 @@ export async function handleTool(
       // Persist parsed artifacts
       const stem = parsedArtifactStem(plugin, filePath);
       const lang = plugin.id;
-      wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.ast.json`, JSON.stringify(ast, null, 2));
-      wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.normalized.json`, JSON.stringify(normalized, null, 2));
-      wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.summary.json`, JSON.stringify(summary, null, 2));
+      // Which content of the file this is the parsed form of, as the pages citing it seal it:
+      // the worklist and code_query compare it with the file as it is now.
+      const parsedFrom = { sourceSha256: wiki.sourceSeals([`raw/${filePath}`])[`raw/${filePath}`] };
+      wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.ast.json`, JSON.stringify(ast, null, 2), parsedFrom);
+      wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.normalized.json`, JSON.stringify(normalized, null, 2), parsedFrom);
+      wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.summary.json`, JSON.stringify(summary, null, 2), parsedFrom);
 
       // Language-specific model (richer than normalized — e.g. COBOL PIC clauses)
       if (plugin.extractLanguageModel) {
         const langModel = plugin.extractLanguageModel(ast);
-        wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.model.json`, JSON.stringify(langModel, null, 2));
+        wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.model.json`, JSON.stringify(langModel, null, 2), parsedFrom);
       }
 
       // Write wiki pages, unless a newer version of the file is parsed already: then the

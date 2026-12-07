@@ -95,17 +95,10 @@ export function buildWorklist(wiki: Wiki, opts: { limit?: number; kind?: Worklis
   const generated = (page: string) =>
     pages.get(page)?.frontmatter.type === "code" || code.pluginIds.some((id) => page.startsWith(`${id}/`));
   const drift = wiki.refreshSourceDriftIndex(pages).pages;
-  // A parsed file that changed on disk since: what was generated from it describes it as it was.
-  const changedSinceParsed = new Set<string>();
-  for (const [page, entries] of Object.entries(drift)) {
-    if (!generated(page)) continue;
-    for (const e of entries) {
-      const file = e.source.replace(/^raw\//, "");
-      if (e.reason === "changed" && code.chainOf.get(file)?.parsed === file) changedSinceParsed.add(file);
-    }
-  }
-  const toParse = (chain: CodeChain) => chain.parsed !== chain.latest || changedSinceParsed.has(chain.latest);
-  // The drift of a generated page is the parse item's, when there is one: parsing writes it again.
+  const toParse = (chain: CodeChain) => chain.parsed !== chain.latest || chain.changedSinceParsed;
+  // The drift of a generated page is the parse item's, when there is one: parsing writes it
+  // again. Once the file is parsed as it is, a generated page still drifting is one parsing
+  // no longer writes (a program renamed, say), and it is listed for rewrite.
   const reparsed = (page: string, source: string, reason: string) => {
     if (reason === "missing" || !generated(page)) return false;
     const chain = code.chainOf.get(source.replace(/^raw\//, ""));
@@ -295,6 +288,8 @@ interface CodeChain {
   latest: string;
   /** The latest version that is parsed, if one is. */
   parsed: string | null;
+  /** The latest version is parsed, but its content changed after it was. */
+  changedSinceParsed: boolean;
 }
 
 /** The workspace's plugins, when they have been loaded: every tool call loads them first. */
@@ -316,7 +311,7 @@ function codeChains(wiki: Wiki): {
   const files = new Set<string>();
   const plugins = loadedPlugins(wiki);
   if (!plugins || plugins.list().length === 0) return { chains: [], files, chainOf: new Map(), pluginIds: [] };
-  const byChain = new Map<string, CodeChain & { latestVersion: number; parsedVersion: number }>();
+  const byChain = new Map<string, Omit<CodeChain, "changedSinceParsed"> & { latestVersion: number; parsedVersion: number }>();
   for (const doc of wiki.rawList()) {
     if (doc.path.startsWith("parsed/")) continue;
     const plugin = plugins.forFile(doc.path);
@@ -341,7 +336,16 @@ function codeChains(wiki: Wiki): {
     }
   }
   const chains = [...byChain.values()]
-    .map(({ plugin, files: f, latest, parsed }) => ({ plugin, files: f.sort(), latest, parsed }))
+    .map(({ plugin, files: f, latest, parsed }) => {
+      let changedSinceParsed = false;
+      if (parsed !== null && parsed === latest) {
+        // Recorded by code_parse; an artifact parsed before it was recorded says nothing.
+        const was = wiki.parsedArtifactSourceSha(`parsed/${plugin.id}/${parsedArtifactStem(plugin, latest)}.normalized.json`);
+        const now = wiki.sourceSeals([`raw/${latest}`])[`raw/${latest}`];
+        changedSinceParsed = was !== undefined && now !== undefined && was !== now;
+      }
+      return { plugin, files: f.sort(), latest, parsed, changedSinceParsed };
+    })
     .sort((a, b) => a.latest.localeCompare(b.latest));
   const chainOf = new Map<string, CodeChain>();
   for (const c of chains) for (const f of c.files) chainOf.set(f, c);

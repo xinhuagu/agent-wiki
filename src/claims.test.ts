@@ -110,6 +110,10 @@ describe("dates and versions", () => {
     expect(versionClaims("It requires at least Node.js 18 or later.", "cli")[0]).toMatchObject({ label: "requires at least node.js ? or later" });
     expect(versionClaims("Service Z requires Java 17 or 21.", "service z")).toEqual([]);
     expect(versionClaims("Service Z requires Java 17-21.", "service z")).toEqual([]);
+    // A requirement denied is not one: "does not require Java 17" and "… Java 21" agree.
+    expect(versionClaims("Service Z does not require Java 17.", "service z")).toEqual([]);
+    expect(versionClaims("Service Z doesn't need Java 21.", "service z")).toEqual([]);
+    expect(versionClaims("Service Z no longer depends on Java 11.", "service z")).toEqual([]);
   });
 });
 
@@ -130,6 +134,18 @@ describe("statements and their negation", () => {
     const off = keyOf("Encryption at rest is disabled by default.")!;
     expect(on.key).toBe(off.key);
     expect(off.positive).toBe(false);
+    expect(keyOf("Feature F will be disabled in 2.0.")!.key).toBe(keyOf("Feature F will be enabled in 2.0.")!.key);
+    expect(keyOf("Feature F is currently unsupported.")!.key).toBe(keyOf("Feature F is currently supported.")!.key);
+  });
+
+  it("reads an antonym as a negation only where it says what the subject is", () => {
+    // The adjective describes what the subject has or does, not the subject: both can hold.
+    const optional = keyOf("Plugin P has optional dependencies.")!;
+    const required = keyOf("Plugin P has required dependencies.")!;
+    expect([optional.positive, required.positive]).toEqual([true, true]);
+    const unsupported = keyOf("Tool T can run unsupported versions.")!;
+    expect(unsupported.positive).toBe(true);
+    expect(unsupported.key).not.toBe(keyOf("Tool T can run supported versions.")!.key);
   });
 
   it("passes over questions, conditions, clauses before the subject and hedges", () => {

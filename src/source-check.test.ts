@@ -7,7 +7,7 @@
 
 import { describe, it, expect, afterAll } from "vitest";
 import AdmZip from "adm-zip";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Wiki, SOURCE_CHECK_INDEX_FILE, SOURCE_TEXT_CACHE_DIR } from "./wiki.js";
@@ -156,6 +156,21 @@ describe("source check in the wiki", () => {
     expect(url).not.toHaveProperty("not_in_sources");
     const synthesis = await write(wiki, "b.md", "---\ntitle: B\ntype: synthesis\nsynthesis: true\nsources: [raw/limits.md]\n---\nRetries wait 30 seconds.");
     expect(synthesis).not.toHaveProperty("not_in_sources");
+  });
+
+  it("counts a document with no text to extract (a scanned PDF) as unread", async () => {
+    const wiki = fresh();
+    wiki.rawAdd("limits.md", { content: "Uploads larger than 50 MB are refused." });
+    const [scan] = [wiki.rawAdd("scan.pdf", { content: "%PDF-1.4 scanned pages, no text layer" })].flat();
+    // What extraction keeps for a PDF of pictures: nothing.
+    const cache = join(wiki.config.workspace, SOURCE_TEXT_CACHE_DIR);
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, `${scan!.sha256}.txt`), "\n  \n");
+    const r = await write(wiki, "a.md", page("A", "Uploads larger than 50 MB are refused. Retries wait 30 seconds.",
+      "sources: [raw/limits.md, raw/scan.pdf]\n"));
+    expect(r).not.toHaveProperty("not_in_sources"); // the 30 seconds may be in the scan
+    expect(wiki.checkPageSources("a.md", wiki.read("a.md")!)).toEqual({ mismatches: [], notInSources: [], unchecked: ["raw/scan.pdf"] });
+    expect(readFileSync(join(cache, `${scan!.sha256}.txt`), "utf-8")).toBe("\n  \n"); // kept, not extracted again
   });
 
   it("skips pages it does not judge: generated from code, reconciliation pages, pages with no readable source", async () => {

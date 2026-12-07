@@ -144,6 +144,16 @@
       ## Aero 4
       Charging to full takes 55 minutes.
 
+- id: two-sources-both-differ
+  expect: [mismatch:number]
+  why: Two sources without sections each state the figure once, and neither agrees with the page; each source is read on its own.
+  page:
+    title: Nightly Backup
+    body: Snapshots are kept for 30 days.
+  sources:
+    raw/runbook.md: Snapshots are kept for 14 days.
+    raw/retention.md: Snapshots are kept for 14 days. Older ones are deleted.
+
 - id: state-denied-by-source
   expect: [mismatch:negation]
   why: '"is not" against "is", the rest of the sentence the same.'
@@ -360,6 +370,19 @@
     raw/platforms.md: |
       ## On Windows
       Lumen Notes can run offline.
+
+- id: release-year-under-another-condition
+  expect: [not-in-sources:date]
+  why: The page and the source give the year for different systems, so the years are no mismatch; the page's year is in no source all the same.
+  page:
+    title: Quill
+    body: |
+      ## On Linux
+      Quill was released in 2017.
+  sources:
+    raw/history.md: |
+      ## On Windows
+      Quill was released in 2018.
 
 # ── What the check does not judge ────────────────────────────────
 

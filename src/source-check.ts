@@ -8,8 +8,8 @@
  * - mismatch: the page and a source state the same thing (same claim key, same scope) with
  *   different values, and no source states it with the page's value. A source that gives
  *   one value per section ("## Aero 3", "## Aero 4") is compared only in the sections that
- *   name the page's subject; when none does, the source is about other things and nothing
- *   is reported.
+ *   name the page's subject; when none does, that source is about other things and is left
+ *   out.
  * - not in sources: the page gives a year, a measured number or a required version that no
  *   source contains in any words. Only when every source the page cites could be read and
  *   the page is not a synthesis (`absence`): a figure may come from a URL the check did not
@@ -28,6 +28,7 @@ import {
   sameDate,
   sameMeasure,
   sameVersion,
+  scopeAt,
   scopesDiffer,
   textClaims,
   type DateClaim,
@@ -91,6 +92,8 @@ interface ReadSource {
   title: string | null;
   /** Sections each point of the text stands in, read on demand. */
   sectionAt: (idx: number) => string;
+  /** The scope of a point of the text (scopeAt). */
+  scopeAt: (idx: number) => Scope;
 }
 
 function readSource(s: SourceText, subject: string, units: UnitTable): ReadSource {
@@ -101,6 +104,7 @@ function readSource(s: SourceText, subject: string, units: UnitTable): ReadSourc
     claims,
     title: titleOf(headings),
     sectionAt: (idx) => openHeadings(headings, idx).map((h) => h.tokens.join(" ")).join(" "),
+    scopeAt: (idx) => scopeAt(headings, idx),
   };
 }
 
@@ -125,7 +129,8 @@ function scopesDifferAcross(a: Scope, titleA: string | null, b: Scope, titleB: s
 /** Compare a page with the sources it cites. */
 export function checkAgainstSources(page: CheckedPage, sources: readonly SourceText[], units: UnitTable): SourceCheck {
   const read = sources.map((s) => readSource(s, page.subject, units));
-  const title = titleOf(headingsOf(page.claims.content));
+  const pageHeadings = headingsOf(page.claims.content);
+  const title = titleOf(pageHeadings);
   const mismatches: SourceMismatch[] = [];
   const notInSources: NotInSources[] = [];
   const reported = new Set<string>();
@@ -137,7 +142,7 @@ export function checkAgainstSources(page: CheckedPage, sources: readonly SourceT
   };
 
   for (const d of page.claims.dates) {
-    const mismatch = dateMismatch(d, page.claims, read);
+    const mismatch = dateMismatch(d, scopeAt(pageHeadings, d.at), title, page.claims, read);
     if (mismatch) report(mismatches, mismatch);
     else if (page.absence && !read.some((s) => hasYear(s.claims.content, d.rawValue.slice(0, 4)))) {
       report(notInSources, { kind: "date", claim: dateLabel(d), pageSays: sentenceOf(page.claims, d.at), value: d.rawValue });
@@ -170,11 +175,13 @@ export function checkAgainstSources(page: CheckedPage, sources: readonly SourceT
 /** "released in ?", as the other claims are labelled. */
 const dateLabel = (d: DateClaim) => d.label.replace(/\byear\b/, "?");
 
-function dateMismatch(d: DateClaim, page: TextClaims, read: readonly ReadSource[]): SourceMismatch | null {
+function dateMismatch(d: DateClaim, scope: Scope, title: string | null, page: TextClaims, read: readonly ReadSource[]): SourceMismatch | null {
   let first: { source: ReadSource; claim: DateClaim } | null = null;
   for (const s of read) {
     for (const c of s.claims.dates) {
       if (c.label !== d.label || c.subject !== d.subject) continue;
+      // "## On Linux: released in 2017" and "## On Windows: released in 2018" are two dates.
+      if (scopesDifferAcross(scope, title, s.scopeAt(c.at), s.title)) continue;
       if (sameDate(c.rawValue, d.rawValue)) return null;
       first ??= { source: s, claim: c };
     }
@@ -211,12 +218,15 @@ function numberMismatch(n: NumberClaim, title: string | null, subject: string, r
   }
   if (candidates.length === 0) return null;
   // A source that gives the claim in several sections gives it for several things; only
-  // the sections that name the page's subject are about the page.
-  let pool = candidates;
-  if (new Set(candidates.map((c) => `${c.source.source}\u0000${c.section}`)).size > 1) {
-    pool = candidates.filter((c) => mentionsName(c.section, subject));
-    if (pool.length === 0) return null;
+  // the sections that name the page's subject are about the page. Each source is read so
+  // on its own: two sources that each state the claim once are two statements of it.
+  const pool: typeof candidates = [];
+  for (const s of read) {
+    const own = candidates.filter((c) => c.source === s);
+    if (new Set(own.map((c) => c.section)).size > 1) pool.push(...own.filter((c) => mentionsName(c.section, subject)));
+    else pool.push(...own);
   }
+  if (pool.length === 0) return null;
   if (pool.some((c) => sameMeasure(c.claim, n))) return null;
   const first = pool[0]!;
   return {

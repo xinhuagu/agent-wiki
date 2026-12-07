@@ -19,7 +19,7 @@ It has no model of its own. It reads the page and each source with the rules the
 
 Only one source has to agree. A page that follows the 2025 limits and also cites the 2023 limits is not wrong; that two sources disagree is not this check's business.
 
-A statement under a condition heading ("On Linux", "For admins") is compared only with statements under the same condition. A source that gives one value per section ("## Aero 3 … ## Aero 4 …") is compared only in the sections that name the page's subject; when none does, the source speaks of other things and nothing is reported. A page and its source each have a title of their own (`# Nightly Backup`, `# Runbook: nightly backup`): a statement right under a title stands in no section.
+A statement under a condition heading ("On Linux", "For admins") is compared only with statements under the same condition. A source that gives one value per section ("## Aero 3 … ## Aero 4 …") is compared only in the sections that name the page's subject; when none does, that source speaks of other things and is left out. Each source is read so on its own: two sources without sections that each state the figure are two statements of it. A page and its source each have a title of their own (`# Nightly Backup`, `# Runbook: nightly backup`): a statement right under a title stands in no section.
 
 **Not in sources.** The page states a year, a measured number or a required version that none of its sources contains in any words: "The battery lasts 12 hours", when the spec sheet gives no battery life in hours. A source contains a value when
 
@@ -58,7 +58,7 @@ The findings are kept in `.source-check-index.json` in the workspace. `wiki_writ
 
 ## Documents
 
-PDF, DOCX, XLSX and PPTX sources are read from text extracted once per file content and kept in `.source-text-cache/<sha256>.txt`, which ignores itself in Git. `wiki_write` extracts the documents its page cites, `lint` and `rebuild` those of every page; `rebuild` also drops kept text no page cites any more. A spreadsheet or CSV file is read one cell at a time, and each sheet as a section of its own, so that "Free" and "Uploads larger than 50 MB are refused" in one row are not read as one sentence.
+PDF, DOCX, XLSX and PPTX sources are read from text extracted once per file content and kept in `.source-text-cache/<sha256>.txt`, which ignores itself in Git. `wiki_write` extracts the documents its page cites, `lint` and `rebuild` those of every page; `rebuild` also drops kept text no page cites any more. A spreadsheet or CSV file is read one cell at a time, and each sheet as a section of its own, so that "Free" and "Uploads larger than 50 MB are refused" in one row are not read as one sentence. A document that yields no text (a scanned PDF) counts as a source that could not be read.
 
 At most 512 KiB of a source's text is read. Past that, mismatches are still reported from what was read, and absence is not concluded.
 
@@ -73,7 +73,7 @@ Off, nothing is checked, lint empties the index, and search stops reporting what
 
 ## Measured
 
-`src/__tests__/fixtures/source-check-set.yaml` holds 36 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question.
+`src/__tests__/fixtures/source-check-set.yaml` holds 38 labelled cases: a page, the text of its sources, and the findings expected. They cover the rules above and the cases where the check must stay quiet: units converted, a rounded figure, the figure in a table, the year in other words, one of several sections, another condition, sources that disagree among themselves, a synthesis, a source that could not be read, a value in a code block, a question.
 
 `src/__tests__/source-check-set.test.ts` fails when recall for any kind of finding, or precision for either finding, falls below the baseline:
 
@@ -89,4 +89,4 @@ A labelled set written alongside the rules measures that the rules do what they 
 - A statement said in other words is not compared: "Snapshots are deleted after a month" and "Snapshots are kept for 30 days" are two claims to the check. Not-in-sources then says whether the figure is anywhere in the source.
 - A section of a source that names another model is only recognised as such when the source gives the claim in more than one section. A source with a single "## Aero 3" section is compared with an "Aero 5" page.
 - Not-in-sources finds a value anywhere in the source, also where it means something else: "20" in "Node 20" counts for "20 minutes". This keeps the finding quiet when in doubt.
-- Scanned PDFs have no text to extract; they stay unread.
+- Scanned PDFs have no text to extract; they stay unread, so a page that cites one gets no not-in-sources finding.

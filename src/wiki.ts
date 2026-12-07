@@ -3269,6 +3269,8 @@ _Chronological view of all knowledge in this wiki._
         const cached = sha ? join(this.config.workspace, SOURCE_TEXT_CACHE_DIR, `${sha}.txt`) : null;
         if (!cached || !existsSync(cached)) return null;
         text = readFileSync(cached, "utf-8");
+        // A document with no text to extract (a scanned PDF) was not read, whatever it says.
+        if (text.trim() === "") return null;
       } else if (isTextMime(this.rawMime(rawPath, full))) {
         text = readFileSync(full, "utf-8");
       } else {

@@ -150,6 +150,12 @@ describe("formatCellNumber", () => {
     [60, "yyyy-mm-dd", "1900-02-29"],
     [61, "yyyy-mm-dd", "1900-03-01"],
     [0.99999999, "hh:mm:ss", "00:00:00"],
+    // Fractional seconds, as many digits as the format asks for (Excel shows up to three).
+    [0.000001, "hh:mm:ss.000", "00:00:00.086"],
+    [45000.5000058, "yyyy-mm-dd hh:mm:ss.0", "2023-03-15 12:00:00.5"],
+    [1.0000116, "[h]:mm:ss.00", "24:00:01.00"],
+    [0.99999999, "hh:mm:ss.000", "23:59:59.999"],
+    [0.999999999, "hh:mm:ss.0", "00:00:00.0"],
   ])("date %s with %s → %s", (value, format, expected) => {
     expect(formatCellNumber(value, format)).toBe(expected);
   });
@@ -286,6 +292,14 @@ describe("readXlsx", () => {
     const book = readXlsx(zip.toBuffer());
     expect(book.sheetNames).toEqual(["Q1 > Q2"]);
     expect(book.sheets.map((s) => s.csv)).toEqual(["7"]);
+  });
+
+  it("shows a formula's cached empty string as blank, and its text only when it has no result", () => {
+    const rows = '<row r="1"><c r="A1"><v>1</v></c>' +
+      '<c r="B1" t="str"><f>IF(TRUE,&quot;&quot;,&quot;value&quot;)</f><v></v></c>' +
+      '<c r="C1"><f>SUM(A1:A3)</f></c><c r="D1" t="str"><f>X1</f></c>' +
+      '<c r="E1" t="str"><f>Y1</f><v/></c><c r="F1"><v>2</v></c></row>';
+    expect(csv(workbook([{ name: "Formulas", rows }]))).toEqual(["1,,=SUM(A1:A3),=X1,,2"]);
   });
 
   it("does not read tags inside comments, processing instructions or CDATA", () => {

@@ -380,17 +380,24 @@ function formatDate(serial: number, code: string, date1904: boolean): string {
   const hasTime = elapsed || /[hs]|am\/pm|a\/p/i.test(code);
   const hasDate = !elapsed && (/[yd]/i.test(code) || (/m/i.test(code) && !hasTime));
   const withSeconds = /s/i.test(code);
-  const clock = (totalSeconds: number) => {
+  // "ss.000": fractions of a second, at most three digits as in Excel. Time is counted in
+  // those units, so rounding (and a carry into the next day) happens at the shown precision.
+  const decimals = Math.min(/s+\]?\.(0+)/i.exec(code)?.[1]?.length ?? 0, 3);
+  const scale = 10 ** decimals;
+  const perDay = 86400 * scale;
+  const clock = (units: number) => {
+    const totalSeconds = Math.floor(units / scale);
     const h = Math.floor(totalSeconds / 3600);
     const m = Math.floor(totalSeconds / 60) % 60;
-    return `${pad2(h)}:${pad2(m)}${withSeconds ? `:${pad2(totalSeconds % 60)}` : ""}`;
+    const fraction = decimals > 0 ? `.${String(units % scale).padStart(decimals, "0")}` : "";
+    return `${pad2(h)}:${pad2(m)}${withSeconds ? `:${pad2(totalSeconds % 60)}${fraction}` : ""}`;
   };
 
-  if (elapsed) return `${serial < 0 ? "-" : ""}${clock(Math.round(Math.abs(serial) * 86400))}`;
+  if (elapsed) return `${serial < 0 ? "-" : ""}${clock(Math.round(Math.abs(serial) * perDay))}`;
   let days = Math.floor(serial);
-  let seconds = Math.round((serial - days) * 86400);
-  if (seconds >= 86400) { seconds -= 86400; days += 1; }
-  if (!hasDate) return clock(seconds);
+  let units = Math.round((serial - days) * perDay);
+  if (units >= perDay) { units -= perDay; days += 1; }
+  if (!hasDate) return clock(units);
 
   let date: string;
   if (!date1904 && days === 60) {
@@ -401,7 +408,7 @@ function formatDate(serial: number, code: string, date1904: boolean): string {
     const d = new Date(base + (!date1904 && days < 60 ? days + 1 : days) * 86_400_000);
     date = `${String(d.getUTCFullYear()).padStart(4, "0")}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
   }
-  return hasTime ? `${date} ${clock(seconds)}` : date;
+  return hasTime ? `${date} ${clock(units)}` : date;
 }
 
 const isDigitSlot = (c: FormatChar | undefined) => !!c && !c.literal && /[0#?]/.test(c.ch);
@@ -654,6 +661,8 @@ function readSheet(xml: string, strings: string[], formats: string[], date1904: 
   const finish = (c: CellState) => {
     let text: string;
     if (c.type === "inlineStr") text = decodeCellText(c.inline ?? "");
+    // A string result is kept even when empty (=IF(...,"",...)); the formula shows only without one.
+    else if (c.type === "str" && c.value !== undefined) text = decodeExcelEscapes(c.value);
     else if (c.value === undefined || c.value === "") text = c.formula ? `=${c.formula}` : "";
     else if (c.type === "s") text = strings[Number(c.value)] ?? "";
     else if (c.type === "b") text = c.value.trim() === "1" ? "TRUE" : "FALSE";
@@ -702,6 +711,8 @@ function readSheet(xml: string, strings: string[], formats: string[], date1904: 
           // Decoded once here: entities, CDATA, comments.
           cell[tag.name === "v" ? "value" : "formula"] = charData(xml.slice(textFrom, tag.start));
           textFrom = -1;
+        } else if (tag.selfClose && tag.name === "v") {
+          cell.value = ""; // <v/>: a result, and it is empty
         } else if (!tag.close && !tag.selfClose) {
           textFrom = tag.end;
         }

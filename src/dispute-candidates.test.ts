@@ -187,6 +187,16 @@ describe("dispute-candidates", () => {
     expect(cut.passage_a).toMatch(/keeps segments\. …$/);
   });
 
+  it("still pairs passages whose shared words are all common to many passages", async () => {
+    // Past 25 similar passages every shared word is too common to search by; the passages
+    // are still paired through their least common words.
+    for (let i = 0; i < 26; i++) {
+      wiki.write(`s${i}.md`, page(`Store ${i}`, `The indexer keeps its segments in store number ${i} and compacts them every night.`));
+    }
+    expect((await candidates({ limit: 1 })).total).toBe(325);
+    expect((await candidates({ page: "s3.md", limit: 1 })).total).toBe(25);
+  });
+
   it("does not take generated, reconciliation or dispute pages as a side", async () => {
     seedDisagreement();
     wiki.write("resolution.md", `---\ntitle: R\ntype: synthesis\ntags: [search]\nreconciles: [indexer.md, storage.md]\nreconciled_claims: [other]\n---\nThe indexer keeps its segments in S3 and compacts them every night.\n`);

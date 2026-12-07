@@ -530,6 +530,27 @@ describe("PROCs", () => {
     expect(step.dds[0]!.dataset!.dsn).toBe("PROD.INPUT.T");
   });
 
+  it("keeps a PROC's defaults over a SET in the PROC, in a job and on the PROC's own page", () => {
+    const files = {
+      "P.proc": lines(
+        "//P PROC PG=PAYROLL,HLQ=PROD",
+        "//  SET PG=OLDPGM,HLQ=TEST,ENV=T",
+        "//S EXEC PGM=&PG",
+        "//IN DD DSN=&HLQ..INPUT.&ENV,DISP=SHR",
+        "//  PEND",
+      ),
+      "J.jcl": lines("//J JOB", "//STEP1 EXEC P"),
+    };
+    const step = jobsOf(files, "J.jcl").jobs[0]!.steps[0]!;
+    expect(step.program).toBe("PAYROLL");
+    // ENV has no default on the PROC statement, so the SET gives it.
+    expect(step.dds[0]!.dataset!.dsn).toBe("PROD.INPUT.T");
+    const { library } = buildLibrary([parseJcl(files["P.proc"], "P.proc")]);
+    const own = interpretProc(library.procs.get("P")!, library).steps[0]!;
+    expect(own.program).toBe("PAYROLL");
+    expect(own.dds[0]!.dataset!.dsn).toBe("PROD.INPUT.T");
+  });
+
   it("expands in-stream PROCs, nested PROCs, and records a PROC that was not parsed", () => {
     const { jobs, diagnostics } = jobsOf(
       {

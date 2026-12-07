@@ -7,7 +7,8 @@
  *   operands (`&HLQ..DATA` → `PROD.DATA`); `&&NAME` stays a temporary dataset.
  * - EXEC PROC= is expanded from an in-stream PROC or a cataloged PROC (a
  *   parsed file of its own), nested up to 15 levels. The values: SET, then the
- *   PROC's defaults, then the EXEC statement's assignments, the later winning.
+ *   PROC's defaults, then the EXEC statement's assignments, the later winning; a
+ *   SET inside the PROC does not change what the PROC defaults or the EXEC assigns.
  * - DD statements after a PROC call override or add DD statements in the PROC's
  *   steps (`PSTEP.DDNAME`); an unqualified one goes to the step the last
  *   qualified one named, or to the first step.
@@ -152,8 +153,9 @@ interface Ctx {
   /** Files read besides the one being run: INCLUDE members and the cataloged PROCs called,
    *  here and in the PROCs called (one set for the whole run) */
   filesRead: Set<string>;
-  /** Symbols the EXEC that called the PROC being run gave values to; a SET does not change them */
-  execSymbols: ReadonlySet<string>;
+  /** Symbols of the PROC being run that the calling EXEC assigns or the PROC statement
+   *  defaults: a SET in the PROC does not change them (EXEC, then PROC, then SET) */
+  fixedSymbols: ReadonlySet<string>;
   conditions: string[];
   instreamProcs: Map<string, JclProc>;
   steps: StepDraft[];
@@ -229,9 +231,10 @@ function runStatements(list: JclStatement[], ctx: Ctx): void {
 
       case "SET": {
         const ops = parseOperands(st.operands);
-        // In a PROC, a value the calling EXEC gives wins over the PROC's SET.
+        // In a PROC, the value the calling EXEC gives, or else the PROC statement's default,
+        // wins over the PROC's SET.
         for (const [key, value] of Object.entries(symbolAssignments(ops, ctx.symbols))) {
-          if (!ctx.execSymbols.has(key)) ctx.symbols[key] = value;
+          if (!ctx.fixedSymbols.has(key)) ctx.symbols[key] = value;
         }
         break;
       }
@@ -399,7 +402,7 @@ function runExec(st: JclStatement, ctx: Ctx): void {
     ...ctx,
     file: proc.sourceFile,
     symbols,
-    execSymbols: new Set(Object.keys(assignments)),
+    fixedSymbols: new Set([...Object.keys(proc.defaults), ...Object.keys(assignments)]),
     conditions: [...ctx.conditions],
     steps: [],
     current: null,
@@ -852,7 +855,7 @@ function newCtx(file: string, library: JclLibrary, job: JclJob | null, diagnosti
     file,
     symbols: {},
     filesRead: new Set(),
-    execSymbols: new Set(),
+    fixedSymbols: new Set(),
     conditions: [],
     instreamProcs: new Map(),
     steps: [],
@@ -921,6 +924,7 @@ export function interpretProc(proc: JclProc, library: JclLibrary): { steps: JclS
   const diagnostics: JclDiagnostic[] = [];
   const ctx = newCtx(proc.sourceFile, library, null, diagnostics);
   ctx.symbols = { ...proc.defaults };
+  ctx.fixedSymbols = new Set(Object.keys(proc.defaults));
   // The member is what EXEC finds a cataloged PROC by: another member may share its PROC
   // statement's name without being it.
   ctx.procChain = [memberName(proc.sourceFile)];

@@ -165,20 +165,44 @@ describe("JCL through code_parse and code_query", () => {
     expect(jclIssues).toEqual([]);
   });
 
-  it("links a PROC called by its member name to the page named after its PROC statement", async () => {
-    // Member OUTER, whose PROC statement says INNER: EXEC OUTER finds it, its page is inner.md.
+  it("names a PROC's page after its member, which is what EXEC finds, whatever its PROC statement says", async () => {
+    // Member OUTER, whose PROC statement says INNER: EXEC OUTER finds it, its page is outer.md.
     wiki.rawAdd("OUTER.proc", { content: "//INNER    PROC\n//S1       EXEC PGM=IEFBR14\n//         PEND\n" });
     wiki.rawAdd("ALIASJOB.jcl", { content: "//ALIASJOB JOB (ACCT01),'ALIAS'\n//STEP1    EXEC OUTER\n" });
     await parseAll(["OUTER.proc", "ALIASJOB.jcl"]);
 
     const job = page("jcl/jobs/aliasjob.md");
-    expect(job).toContain("| 1 | STEP1.S1 | IEFBR14 (system) | [OUTER](../procs/inner.md) |");
-    expect(job).toContain("- [OUTER](../procs/inner.md): cataloged, `OUTER.proc`, PROC statement INNER");
-    expect(existsSync(join(tmp, "wiki", "jcl/procs/outer.md"))).toBe(false);
-    expect(page("jcl/procs/inner.md")).toContain("- [ALIASJOB](../jobs/aliasjob.md), step STEP1");
-    expect(page("jcl/batch-flow.md")).toContain("[OUTER](procs/inner.md)");
+    expect(job).toContain("| 1 | STEP1.S1 | IEFBR14 (system) | [OUTER](../procs/outer.md) |");
+    expect(job).toContain("- [OUTER](../procs/outer.md): cataloged, `OUTER.proc`, PROC statement INNER");
+    expect(existsSync(join(tmp, "wiki", "jcl/procs/inner.md"))).toBe(false);
+    const proc = page("jcl/procs/outer.md");
+    expect(proc).toContain("# PROC OUTER");
+    expect(proc).toContain("its PROC statement names it INNER");
+    expect(proc).toContain("- [ALIASJOB](../jobs/aliasjob.md), step STEP1");
+    expect(page("jcl/batch-flow.md")).toContain("[OUTER](procs/outer.md)");
 
     const lint = JSON.parse((await handleTool(wiki, "wiki_lint", {})) as string) as { issues: Array<{ page: string; category: string }> };
     expect(lint.issues.filter((i) => i.page.startsWith("jcl/"))).toEqual([]);
+  });
+
+  it("gives two members with the same PROC statement a page each, linked from their own callers", async () => {
+    wiki.rawAdd("PROCA.proc", { content: "//COMMON   PROC\n//S1       EXEC PGM=PGMA\n//         PEND\n" });
+    wiki.rawAdd("PROCB.proc", { content: "//COMMON   PROC\n//S1       EXEC PGM=PGMB\n//         PEND\n" });
+    wiki.rawAdd("JOBA.jcl", { content: "//JOBA     JOB (ACCT01),'A'\n//STEP1    EXEC PROCA\n" });
+    wiki.rawAdd("JOBB.jcl", { content: "//JOBB     JOB (ACCT01),'B'\n//STEP1    EXEC PROCB\n" });
+    await parseAll(["PROCA.proc", "PROCB.proc", "JOBA.jcl", "JOBB.jcl"]);
+
+    const a = page("jcl/procs/proca.md");
+    const b = page("jcl/procs/procb.md");
+    expect(a).toContain("PGMA");
+    expect(a).not.toContain("PGMB");
+    expect(a).toMatch(/sources:\n  - raw\/PROCA\.proc\n[a-z]/);
+    expect(a).toContain("- [JOBA](../jobs/joba.md), step STEP1");
+    expect(a).not.toContain("JOBB");
+    expect(b).toContain("PGMB");
+    expect(b).toContain("- [JOBB](../jobs/jobb.md), step STEP1");
+    expect(existsSync(join(tmp, "wiki", "jcl/procs/common.md"))).toBe(false);
+    expect(page("jcl/jobs/joba.md")).toContain("[PROCA](../procs/proca.md)");
+    expect(page("jcl/jobs/jobb.md")).toContain("[PROCB](../procs/procb.md)");
   });
 });

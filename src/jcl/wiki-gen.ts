@@ -8,6 +8,7 @@
 import { posix } from "node:path";
 import type { CobolProgramInfo } from "./graph.js";
 import { NON_DATA_DDS, SYSTEM_PROGRAMS, jobPagePath, procPagePath, stepPrograms } from "./graph.js";
+import { memberName } from "./model.js";
 import type { JclDD, JclDiagnostic, JclJob, JclProc, JclStep } from "./types.js";
 
 type Page = { path: string; content: string };
@@ -193,8 +194,14 @@ export function diagnosticsForJob(
 
 /** The page of a cataloged PROC a job calls: named after its PROC statement, which may
  *  differ from the member name the job calls it by. */
+/** A cataloged PROC's page is named after its member: that is what EXEC finds it by, and two
+ *  members may hold PROC statements of the same name. */
+function catalogedProcPage(sourceFile: string): string {
+  return procPagePath(memberName(sourceFile));
+}
+
 function usedProcPage(used: JclJob["procsUsed"][number]): string {
-  return procPagePath(used.procName ?? used.name);
+  return used.sourceFile ? catalogedProcPage(used.sourceFile) : procPagePath(used.name);
 }
 
 // ---------------------------------------------------------------------------
@@ -371,14 +378,16 @@ export function generateProcPage(
   usedBy: Array<{ job: string; step: string }>,
   filesRead: string[] = [],
 ): Page {
-  const path = procPagePath(proc.name);
+  const member = memberName(proc.sourceFile);
+  const path = catalogedProcPage(proc.sourceFile);
   const sources = new Set<string>([proc.sourceFile]);
   addStepSources(sources, steps, filesRead);
-  const lines = frontmatter(`PROC ${proc.name}`, "code", ["jcl", "proc"], [...sources]);
+  const lines = frontmatter(`PROC ${member}`, "code", ["jcl", "proc"], [...sources]);
 
-  lines.push(`# PROC ${proc.name}`);
+  lines.push(`# PROC ${member}`);
   lines.push("");
-  lines.push(`Cataloged procedure in \`${proc.sourceFile}\` (line ${proc.line}), ${steps.length} step${steps.length === 1 ? "" : "s"}. Part of the ${link(path, BATCH_FLOW_PAGE, "batch flow")}.`);
+  const named = proc.name !== member ? `; its PROC statement names it ${proc.name}` : "";
+  lines.push(`Cataloged procedure in \`${proc.sourceFile}\` (line ${proc.line}), ${steps.length} step${steps.length === 1 ? "" : "s"}${named}. Part of the ${link(path, BATCH_FLOW_PAGE, "batch flow")}.`);
   lines.push("");
 
   const defaults = Object.entries(proc.defaults);

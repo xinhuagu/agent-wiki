@@ -149,8 +149,13 @@ export interface JclJob {
   jcllib?: string[];
   /** INCLUDE members, and whether they were found among the parsed files */
   includes: Array<{ member: string; line: number; resolved: boolean }>;
-  /** PROCs the job calls: in-stream (defined in the file) or cataloged (another parsed file) */
-  procsUsed: Array<{ name: string; kind: "in-stream" | "cataloged" | "unresolved"; sourceFile?: string }>;
+  /**
+   * PROCs the job calls: in-stream (defined in the file) or cataloged (another parsed file).
+   * `procName`: for a cataloged PROC called by its member name when its PROC statement
+   * names it otherwise (member OUTER holding `//INNER PROC`), the statement's name, which
+   * its page is named after.
+   */
+  procsUsed: Array<{ name: string; kind: "in-stream" | "cataloged" | "unresolved"; sourceFile?: string; procName?: string }>;
 }
 
 export interface JclProc {

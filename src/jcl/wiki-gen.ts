@@ -149,6 +149,12 @@ export function diagnosticsForJob(
   });
 }
 
+/** The page of a cataloged PROC a job calls: named after its PROC statement, which may
+ *  differ from the member name the job calls it by. */
+function usedProcPage(used: JclJob["procsUsed"][number]): string {
+  return procPagePath(used.procName ?? used.name);
+}
+
 // ---------------------------------------------------------------------------
 // Job page
 // ---------------------------------------------------------------------------
@@ -195,7 +201,7 @@ export function generateJobPage(
         : step.procs?.length
           ? step.procs.map((p) => {
               const used = job.procsUsed.find((u) => u.name === p);
-              return used?.kind === "cataloged" ? link(path, procPagePath(p), p) : p;
+              return used?.kind === "cataloged" ? link(path, usedProcPage(used), p) : p;
             }).join(" → ")
           : "—";
       const where = step.sourceFile === job.sourceFile ? String(step.line) : `${step.sourceFile}:${step.line}`;
@@ -274,7 +280,7 @@ export function generateJobPage(
     lines.push("## PROCs");
     lines.push("");
     for (const used of job.procsUsed) {
-      if (used.kind === "cataloged") lines.push(`- ${link(path, procPagePath(used.name), used.name)}: cataloged, \`${used.sourceFile}\``);
+      if (used.kind === "cataloged") lines.push(`- ${link(path, usedProcPage(used), used.name)}: cataloged, \`${used.sourceFile}\`${used.procName ? `, PROC statement ${used.procName}` : ""}`);
       else if (used.kind === "in-stream") lines.push(`- ${used.name}: in-stream, defined in this job`);
       else lines.push(`- ${used.name}: not parsed; parse the file that defines it to expand the steps that call it`);
     }
@@ -422,7 +428,7 @@ export function generateBatchFlowPage(
     for (const job of jobs) {
       const programNames = [...new Set(job.steps.flatMap((s) => stepPrograms(s).map((r) => r.program)))];
       const programsCell = programNames.map((p) => programCell(path, p, programs)).join(", ") || "—";
-      const procsCell = job.procsUsed.map((p) => (p.kind === "cataloged" ? link(path, procPagePath(p.name), p.name) : p.kind === "unresolved" ? `${p.name} (not parsed)` : p.name)).join(", ") || "—";
+      const procsCell = job.procsUsed.map((p) => (p.kind === "cataloged" ? link(path, usedProcPage(p), p.name) : p.kind === "unresolved" ? `${p.name} (not parsed)` : p.name)).join(", ") || "—";
       lines.push(`| ${link(path, jobPagePath(job.name), job.name)} | \`${cell(job.sourceFile)}\` | ${job.steps.length} | ${cell(programsCell)} | ${cell(procsCell)} |`);
     }
   }

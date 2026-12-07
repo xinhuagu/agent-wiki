@@ -216,8 +216,11 @@ export const jclPlugin: CodeAnalysisPlugin = {
     for (const proc of procs) {
       const usedBy: Array<{ job: string; step: string }> = [];
       for (const job of jobs) {
+        // The names this job calls the PROC by: its member name, or its PROC statement's.
+        const names = new Set(job.procsUsed.filter((u) => u.kind === "cataloged" && u.sourceFile === proc.sourceFile).map((u) => u.name));
+        if (names.size === 0) continue;
         for (const step of job.steps) {
-          const at = step.procs?.indexOf(proc.name) ?? -1;
+          const at = step.procs?.findIndex((n) => names.has(n)) ?? -1;
           if (at < 0) continue;
           const caller = step.path.slice(0, at + 1).join(".");
           if (!usedBy.some((u) => u.job === job.name && u.step === caller)) usedBy.push({ job: job.name, step: caller });

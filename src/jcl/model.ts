@@ -342,7 +342,7 @@ function runExec(st: JclStatement, ctx: Ctx): void {
   if (ctx.job && !ctx.job.procsUsed.some((p) => p.name === procName)) {
     ctx.job.procsUsed.push(
       proc
-        ? { name: procName, kind: inStream ? "in-stream" : "cataloged", sourceFile: proc.sourceFile }
+        ? { name: procName, kind: inStream ? "in-stream" : "cataloged", sourceFile: proc.sourceFile, ...(proc.name !== procName ? { procName: proc.name } : {}) }
         : { name: procName, kind: "unresolved" },
     );
   }

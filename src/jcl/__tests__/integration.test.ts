@@ -164,4 +164,21 @@ describe("JCL through code_parse and code_query", () => {
     const jclIssues = lint.issues.filter((i) => i.page.startsWith("jcl/"));
     expect(jclIssues).toEqual([]);
   });
+
+  it("links a PROC called by its member name to the page named after its PROC statement", async () => {
+    // Member OUTER, whose PROC statement says INNER: EXEC OUTER finds it, its page is inner.md.
+    wiki.rawAdd("OUTER.proc", { content: "//INNER    PROC\n//S1       EXEC PGM=IEFBR14\n//         PEND\n" });
+    wiki.rawAdd("ALIASJOB.jcl", { content: "//ALIASJOB JOB (ACCT01),'ALIAS'\n//STEP1    EXEC OUTER\n" });
+    await parseAll(["OUTER.proc", "ALIASJOB.jcl"]);
+
+    const job = page("jcl/jobs/aliasjob.md");
+    expect(job).toContain("| 1 | STEP1.S1 | IEFBR14 (system) | [OUTER](../procs/inner.md) |");
+    expect(job).toContain("- [OUTER](../procs/inner.md): cataloged, `OUTER.proc`, PROC statement INNER");
+    expect(existsSync(join(tmp, "wiki", "jcl/procs/outer.md"))).toBe(false);
+    expect(page("jcl/procs/inner.md")).toContain("- [ALIASJOB](../jobs/aliasjob.md), step STEP1");
+    expect(page("jcl/batch-flow.md")).toContain("[OUTER](procs/inner.md)");
+
+    const lint = JSON.parse((await handleTool(wiki, "wiki_lint", {})) as string) as { issues: Array<{ page: string; category: string }> };
+    expect(lint.issues.filter((i) => i.page.startsWith("jcl/"))).toEqual([]);
+  });
 });

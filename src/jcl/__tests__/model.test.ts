@@ -372,6 +372,61 @@ describe("PROCs", () => {
     expect(flow).toMatch(/\| `PROD\.DATA` \|[^\n]*WRITE\.S[^\n]*READ\.S/);
   });
 
+  it("takes a UNIX file's direction from its access mode when PATHOPTS also creates or appends", () => {
+    const files = {
+      "W.jcl": lines(
+        "//W JOB",
+        "//S EXEC PGM=BPXBATCH",
+        "//A DD PATH='/u/a',PATHOPTS=(ORDWR,OCREAT)",
+        "//B DD PATH='/u/b',PATHOPTS=(OWRONLY,OCREAT)",
+        "//C DD PATH='/u/c',PATHOPTS=(ORDONLY,OCREAT)",
+        "//D DD PATH='/u/d',PATHOPTS=(OAPPEND,ORDWR)",
+        "//E DD PATH='/u/e',PATHOPTS=(OWRONLY,OAPPEND)",
+        "//F DD PATH='/u/f',PATHOPTS=OCREAT",
+        "//G DD PATH='/u/g',PATHOPTS=OAPPEND",
+      ),
+      "O.jcl": lines("//O JOB", "//S EXEC PGM=BPXBATCH", "//OUT DD PATH='/u/a',PATHOPTS=OWRONLY"),
+    };
+    const job = jobsOf(files, "W.jcl").jobs[0]!;
+    const other = jobsOf(files, "O.jcl").jobs[0]!;
+    const use = (name: string) => job.steps[0]!.dds.find((d) => d.name === name)!.use;
+    expect(["A", "B", "C", "D", "E", "F", "G"].map(use)).toEqual(["updates", "creates", "reads", "updates", "extends", "creates", "extends"]);
+    const flow = generateBatchFlowPage([job, other], [], new Map(), 0).content;
+    // W opens /u/a for reading and writing, so it reads what O writes.
+    expect(flow).toContain("| `/u/a` | W.S, O.S | W.S |");
+    expect(flow).toMatch(/J\d\["O"\][\s\S]*J\d -->\|"\/u\/a"\| J\d/);
+  });
+
+  it("lists among a page's sources the COBOL programs whose files it reports on", () => {
+    const files = {
+      "W.jcl": lines("//WRITE JOB", "//S EXEC PGM=WRITER", "//OUT DD DSN=PROD.DATA,DISP=OLD"),
+      "R.jcl": lines("//READ JOB", "//S EXEC PGM=READER", "//IN DD DSN=PROD.DATA,DISP=OLD", "//LOG DD DSN=PROD.LOG,DISP=SHR"),
+      "M.jcl": lines("//MISS JOB", "//S EXEC PGM=LOGGER"),
+    };
+    const writer = jobsOf(files, "W.jcl").jobs[0]!;
+    const reader = jobsOf(files, "R.jcl").jobs[0]!;
+    const missing = jobsOf(files, "M.jcl").jobs[0]!;
+    const program = (sourceFile: string, ddname: string, mode: string): CobolProgramInfo => ({
+      resolved: true,
+      sourceFile,
+      files: [{ file: "F", assign: ddname, ddname, openModes: mode ? [mode] : [], line: 1 }],
+    });
+    const programs = new Map([
+      ["WRITER", program("cobol/W.cbl", "OUT", "OUTPUT")],
+      ["READER", program("cobol/R.cbl", "IN", "INPUT")],
+      ["LOGGER", program("cobol/L.cbl", "LOG", "EXTEND")],
+      ["UNUSED", program("cobol/U.cbl", "OUT", "OUTPUT")],
+    ]);
+    const sources = (content: string) => content.match(/^sources: (.*)$/m)![1]!;
+    const flow = generateBatchFlowPage([writer, reader, missing], [], programs, 0).content;
+    expect(flow).toMatch(/\| `PROD\.DATA` \| WRITE\.S \| READ\.S \|/);
+    expect(sources(flow)).toBe('["raw/M.jcl", "raw/R.jcl", "raw/W.jcl", "raw/cobol/R.cbl", "raw/cobol/W.cbl"]');
+    // A job page reports a file the program opens that the step has no DD for.
+    expect(sources(generateJobPage(missing, programs).content)).toBe('["raw/M.jcl", "raw/cobol/L.cbl"]');
+    // Nothing on WRITE's page comes from WRITER's source.
+    expect(sources(generateJobPage(writer, programs).content)).toBe('["raw/W.jcl"]');
+  });
+
   it("encodes a name's # in the links to its page, and the link reaches that page", () => {
     const files = {
       "PAY.jcl": lines("//PAY#1 JOB", "//S EXEC PAY@P"),

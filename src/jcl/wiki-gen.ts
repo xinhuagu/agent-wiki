@@ -92,21 +92,13 @@ function runsWhen(step: JclStep): string {
  *  graph has that: DISP says how the dataset is allocated and shared, not which way data goes.
  *  Without it, DISP or PATHOPTS; where they leave it open (OLD, ORDWR), both or neither. */
 export function ddDirection(dd: JclDD, step: JclStep, programs: Map<string, CobolProgramInfo>): { writes: boolean; reads: boolean } {
-  const opened = (): { writes: boolean; reads: boolean } | null => {
-    const modes = new Set<string>();
-    for (const { program } of stepPrograms(step)) {
-      for (const file of programs.get(program)?.files ?? []) {
-        if (file.ddname === dd.name) file.openModes.forEach((m) => modes.add(m));
-      }
-    }
-    if (modes.size === 0) return null;
+  const modes = new Set(programsOpening(dd, step, programs).flatMap((p) => p.files.filter((f) => f.ddname === dd.name).flatMap((f) => f.openModes)));
+  if (modes.size > 0) {
     return {
       writes: modes.has("OUTPUT") || modes.has("EXTEND") || modes.has("I-O"),
       reads: modes.has("INPUT") || modes.has("I-O"),
     };
-  };
-  const byProgram = opened();
-  if (byProgram) return byProgram;
+  }
   switch (dd.use) {
     case "reads":
       return { writes: false, reads: true };
@@ -119,6 +111,31 @@ export function ddDirection(dd: JclDD, step: JclStep, programs: Map<string, Cobo
     default:
       return { writes: false, reads: false };
   }
+}
+
+/** The parsed programs a step runs that say how they open the file bound to this DD. */
+function programsOpening(dd: JclDD, step: JclStep, programs: Map<string, CobolProgramInfo>): CobolProgramInfo[] {
+  const out: CobolProgramInfo[] = [];
+  for (const program of new Set(stepPrograms(step).map((r) => r.program))) {
+    const info = programs.get(program);
+    if (info?.files.some((f) => f.ddname === dd.name && f.openModes.length > 0)) out.push(info);
+  }
+  return out;
+}
+
+/** The COBOL sources behind a job page's notes on files a program opens that its step has no
+ *  DD for. */
+function missingDdSources(job: JclJob, programs: Map<string, CobolProgramInfo>): string[] {
+  const files: string[] = [];
+  for (const step of job.steps) {
+    for (const { program } of stepPrograms(step)) {
+      const info = programs.get(program);
+      if (!info?.resolved || !info.sourceFile) continue;
+      const missing = info.files.some((f) => f.ddname && f.openModes.length > 0 && !step.dds.some((d) => d.name === f.ddname));
+      if (missing) files.push(info.sourceFile);
+    }
+  }
+  return files;
 }
 
 /** Every file a page about these steps was built from: the steps' and DDs' files (a
@@ -191,7 +208,7 @@ export function generateJobPage(
   inStreamProcs: JclProc[] = [],
 ): Page {
   const path = jobPagePath(job.name);
-  const lines = frontmatter(`Job ${job.name}`, "code", ["jcl", "job"], stepSources(job));
+  const lines = frontmatter(`Job ${job.name}`, "code", ["jcl", "job"], [...stepSources(job), ...missingDdSources(job, programs)]);
 
   lines.push(`# Job ${job.name}`);
   lines.push("");
@@ -437,7 +454,9 @@ export function generateBatchFlowPage(
   const sources = new Set<string>();
   for (const job of jobs) stepSources(job).forEach((s) => sources.add(s));
   for (const proc of procs) sources.add(proc.sourceFile);
-  const lines = frontmatter("Batch Flow", "synthesis", ["jcl", "batch-flow", "knowledge-graph"], [...sources]);
+  // The frontmatter goes on last: the COBOL programs whose OPEN modes set a direction are
+  // sources too, and they are known once the datasets are read.
+  const lines: string[] = [];
 
   lines.push("# Batch Flow");
   lines.push("");
@@ -471,6 +490,7 @@ export function generateBatchFlowPage(
           const name = entry.dataset.member ? `${entry.dataset.dsn}(${entry.dataset.member})` : entry.dataset.dsn;
           const h = byDataset.get(name) ?? { dataset: name, writers: [], readers: [], others: [] };
           const direction = ddDirection(entry, step, programs);
+          for (const p of programsOpening(entry, step, programs)) if (p.sourceFile) sources.add(p.sourceFile);
           const at = `${job.name}.${step.path.join(".")}`;
           if (direction.writes && !h.writers.includes(at)) h.writers.push(at);
           if (direction.reads && !h.readers.includes(at)) h.readers.push(at);
@@ -555,5 +575,6 @@ export function generateBatchFlowPage(
   }
   lines.push("");
 
-  return { path, content: lines.join("\n") };
+  const head = frontmatter("Batch Flow", "synthesis", ["jcl", "batch-flow", "knowledge-graph"], [...sources]);
+  return { path, content: [...head, ...lines].join("\n") };
 }

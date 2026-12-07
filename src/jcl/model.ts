@@ -628,13 +628,15 @@ export function dispUse(disp: JclDisp): DatasetUse {
   }
 }
 
+/** How PATHOPTS opens a UNIX file. The access mode says which way data goes; OCREAT and
+ *  OAPPEND only say more about a file opened for writing, or stand in when no mode is given. */
 function pathUse(pathopts: string | undefined): DatasetUse {
   const opts = subparameters(pathopts ?? "").map((o) => o.trim().toUpperCase());
+  if (opts.includes("ORDWR")) return "updates";
+  if (opts.includes("ORDONLY")) return "reads";
   if (opts.includes("OAPPEND")) return "extends";
   if (opts.includes("OCREAT")) return "creates";
-  if (opts.includes("ORDONLY")) return "reads";
   if (opts.includes("OWRONLY")) return "writes";
-  if (opts.includes("ORDWR")) return "updates";
   return "unknown";
 }
 

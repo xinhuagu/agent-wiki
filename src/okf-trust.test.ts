@@ -190,6 +190,23 @@ describe("wiki_admin verify", () => {
     await expect(call(wiki, "wiki_admin", { action: "verify", by: "human:ana" })).rejects.toThrow(/"page" is required/);
     await expect(call(wiki, "wiki_admin", { action: "verify", page: "metrics/margin.md" })).rejects.toThrow(/"by" is required/);
   });
+
+  it("keeps the review in the operation log: a write cannot replace the log", async () => {
+    const wiki = fresh();
+    wiki.write("pangolin-facts.md", PAGE("Pangolins have scales."));
+    await call(wiki, "wiki_admin", { action: "verify", page: "pangolin-facts.md", by: "human:ana" });
+    const logPath = join(wiki.config.wikiDir, "log.md");
+    const before = readFileSync(logPath, "utf-8");
+    expect(before).toContain("| verify | pangolin-facts.md | Verified by human:ana |");
+
+    for (const page of ["log.md", "./log.md", "LOG.md"]) {
+      await expect(call(wiki, "wiki_write", { page, content: "---\ntitle: Operation Log\ntype: log\n---\n# Operation Log\n" }), page)
+        .rejects.toThrow(/log\.md is the operation log/);
+    }
+    expect(readFileSync(logPath, "utf-8")).toBe(before);
+    // A log.md in a folder is an ordinary page.
+    expect((await call(wiki, "wiki_write", { page: "notes/log.md", content: "---\ntitle: Trip log\n---\nDay one.\n" })).ok).toBe(true);
+  });
 });
 
 describe("trust tier in the search envelope", () => {

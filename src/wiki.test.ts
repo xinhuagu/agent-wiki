@@ -55,6 +55,18 @@ describe("Wiki.init", () => {
     expect(existsSync(join(TEST_ROOT, "wiki", "timeline.md"))).toBe(true);
   });
 
+  it("keeps the operation log when a workspace is initialized again", () => {
+    const wiki = freshWiki();
+    wiki.write("orders.md", "---\ntitle: Orders\n---\nOrders ship in two days.");
+    wiki.verify("orders.md", "human:ana");
+    const before = readFileSync(join(TEST_ROOT, "wiki", "log.md"), "utf-8");
+    Wiki.init(TEST_ROOT);
+    const after = readFileSync(join(TEST_ROOT, "wiki", "log.md"), "utf-8");
+    expect(after.startsWith(before)).toBe(true);
+    expect(after.slice(before.length)).toMatch(/^\| .* \| init \| — \| Knowledge base initialized again \|\n$/);
+    expect(after).toContain("| verify | orders.md | Verified by human:ana |");
+  });
+
   it("creates .agent-wiki.yaml config", () => {
     freshWiki();
     expect(existsSync(join(TEST_ROOT, ".agent-wiki.yaml"))).toBe(true);
@@ -1394,6 +1406,16 @@ describe("wiki.delete", () => {
     expect(() => wiki.delete("index.md")).toThrow();
     expect(() => wiki.delete("log.md")).toThrow();
     expect(() => wiki.delete("timeline.md")).toThrow();
+  });
+
+  it("refuses system pages however the path is spelled", () => {
+    const wiki = freshWiki();
+    const log = readFileSync(join(wiki.config.wikiDir, "log.md"), "utf-8");
+    for (const page of ["./log.md", "notes/../log.md", "LOG.md", "./timeline.md", "Evidence-Report.md", "./notes/index.md"]) {
+      expect(() => wiki.delete(page), page).toThrow(/cannot be deleted/);
+    }
+    expect(existsSync(join(wiki.config.wikiDir, "timeline.md"))).toBe(true);
+    expect(readFileSync(join(wiki.config.wikiDir, "log.md"), "utf-8")).toBe(log);
   });
 });
 

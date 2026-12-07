@@ -156,6 +156,32 @@ describe("number claims", () => {
     expect(read("Example:\n\n    x = 1\n    ```\n\nTool T cannot run offline.")).toEqual(["Tool T cannot run offline"]);
   });
 
+  it("does not read code in a span that crosses a line break", () => {
+    const text = "See `An example\nTool T cannot run offline.\nEnd of example` here.\n\nTool T can run offline.";
+    expect(polarClaims(claimProseOf(text), "tool t").claims.map((c) => c.excerpt)).toEqual(["Tool T can run offline"]);
+    expect(proseOf(text)).not.toContain("cannot");
+    expect(proseOf(text)).toHaveLength(text.length);
+  });
+
+  it("reads a sentence wrapped over lines as one, but not across a list item, heading or table row", () => {
+    const read = (text: string) => polarClaims(claimProseOf(text), "tool t").claims;
+    const linux = read("Tool T can run offline\non Linux.");
+    const windows = read("Tool T cannot run offline\non Windows.");
+    expect(linux.map((c) => c.excerpt)).toEqual(["Tool T can run offline on Linux"]);
+    expect(linux[0]!.key).not.toBe(windows[0]!.key);
+    const text = "Tool T can run offline\non Linux.";
+    expect(claimProseOf(text)).toHaveLength(text.length);
+    // A list ending "or 21" on the next line is still a list.
+    expect(versionClaims(claimProseOf("Service Z requires Java 17\nor 21."), "service z")).toEqual([]);
+    // Each list item, heading and table row is a block of its own.
+    expect(read("- Tool T can run offline\n- Tool T cannot sync").map((c) => c.excerpt)).toEqual(["- Tool T can run offline", "- Tool T cannot sync"]);
+    expect(read("## Tool T can run offline\nTool T cannot sync.").map((c) => c.excerpt)).toEqual(["Tool T cannot sync"]);
+    expect(read("Tool T cannot sync\n=====\nTool T can run offline.").map((c) => c.excerpt)).toEqual(["Tool T cannot sync", "Tool T can run offline"]);
+    expect(claimProseOf("| a | b |\n|---|---|\n| Tool T | 2 GB |")).toContain("\n|---|---|\n");
+    // A list item's wrapped line carries on the item.
+    expect(read("- Tool T can run offline\n  on Linux.").map((c) => c.excerpt)).toEqual(["- Tool T can run offline   on Linux"]);
+  });
+
   it("does not read a sentence with inline code, which says less without it", () => {
     // Without the code both would be "Tool T can use", one of them denied.
     expect(polarClaims(claimProseOf("Tool T can use `Postgres`."), "tool t").claims).toEqual([]);

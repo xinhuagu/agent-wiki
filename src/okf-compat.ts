@@ -165,7 +165,7 @@ const CONTAINER_PREFIX_RE = /^(?:\s*>)*\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(?:\s*>)*
 const FENCE_OPEN_RE = /^(`{3,}|~{3,})(.*)$/;
 // A code span: a run of backticks, content, the same run again. It may cross a line
 // break but not a blank line, which ends the paragraph.
-const CODE_SPAN_RE = /(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g;
+export const CODE_SPAN_RE = /(`+)(?!`)((?:(?!\n[ \t]*\n)[\s\S])*?[^`])\1(?!`)/g;
 // Backslash escapes: a backslash before ASCII punctuation stands for that character.
 const BACKSLASH_ESCAPE_RE = /\\([!-/:-@[-`{-~])/g;
 

@@ -209,6 +209,12 @@ describe("statements and their negation", () => {
     const optional = keyOf("Plugin P has optional dependencies.")!;
     const required = keyOf("Plugin P has required dependencies.")!;
     expect([optional.positive, required.positive]).toEqual([true, true]);
+    // What can be done is not denied by its opposite being possible too.
+    const enable = keyOf("Tool T can be enabled.")!;
+    const disable = keyOf("Tool T can be disabled.")!;
+    expect([enable.positive, disable.positive]).toEqual([true, true]);
+    expect(enable.key).not.toBe(disable.key);
+    expect(keyOf("Tool T cannot be enabled.")!.key).toBe(enable.key);
     const unsupported = keyOf("Tool T can run unsupported versions.")!;
     expect(unsupported.positive).toBe(true);
     expect(unsupported.key).not.toBe(keyOf("Tool T can run supported versions.")!.key);

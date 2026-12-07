@@ -541,6 +541,8 @@ export interface VersionClaim extends Scope {
   named: boolean;
   version: string;
   excerpt: string;
+  /** Where its sentence starts in the text. */
+  at: number;
 }
 
 const REQUIREMENT = /\b(requires|require|needs|need|depends on|depend on)\s+(at least\s+)?((?:\.?[A-Z][\w.+#-]*)(?:\s+[A-Z][\w.+#-]*)?)\s+v?(\d+(?:\.\d+){0,3})(?![\w.])/g;
@@ -583,6 +585,7 @@ export function versionClaims(text: string, page: string, list: Sentence[] = pag
         named: subject.named,
         version: m[4]!,
         excerpt: s.text.trim(),
+        at: s.at,
         ...scopeAt(headings, s.at),
       });
     }
@@ -608,6 +611,8 @@ export interface PolarClaim extends Scope {
   named: boolean;
   positive: boolean;
   excerpt: string;
+  /** Where its sentence starts in the text. */
+  at: number;
 }
 
 /** Auxiliaries a statement can be negated at, and the class two of them must share to be
@@ -681,6 +686,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
         named: subject.named,
         positive,
         excerpt: s.text.trim(),
+        at: s.at,
         ...scopeAt(headings, s.at),
       };
       if (!positive) doNegatives.push(claim);
@@ -710,6 +716,7 @@ export function polarClaims(text: string, page: string, list: Sentence[] = pageS
       named: subject.named,
       positive,
       excerpt: s.text.trim(),
+      at: s.at,
       ...scopeAt(headings, s.at),
     });
   }
@@ -777,7 +784,7 @@ export function affirmedClaims(text: string, page: string, negated: NegatedIndex
         .find((c) => c !== undefined);
       if (hit) {
         headings ??= headingsOf(text);
-        out.push({ ...hit, named: subject.named, positive: true, excerpt: s.text.trim(), ...scopeAt(headings, s.at) });
+        out.push({ ...hit, named: subject.named, positive: true, excerpt: s.text.trim(), at: s.at, ...scopeAt(headings, s.at) });
         break;
       }
     }

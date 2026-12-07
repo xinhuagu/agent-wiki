@@ -154,6 +154,45 @@
     raw/runbook.md: Snapshots are kept for 14 days.
     raw/retention.md: Snapshots are kept for 14 days. Older ones are deleted.
 
+- id: date-of-other-models
+  expect: [not-in-sources:date]
+  why: The source gives the year for two other models, one section each; neither is about the page's model.
+  page:
+    title: Aero 5
+    body: The tablet was released in 2017.
+  sources:
+    raw/history.md: |
+      ## Aero 3
+      The tablet was released in 2018.
+      ## Aero 4
+      The tablet was released in 2019.
+
+- id: version-of-other-releases
+  expect: [not-in-sources:version]
+  why: The source gives the required runtime of two other releases, one section each.
+  page:
+    title: Pebble 2
+    body: The desktop app requires Node 20.
+  sources:
+    raw/requirements.md: |
+      ## Pebble 1
+      The desktop app requires Node 16.
+      ## Pebble 3
+      The desktop app requires Node 22.
+
+- id: state-of-other-releases
+  expect: []
+  why: The source says what holds for two other releases, one section each; it says nothing of the page's.
+  page:
+    title: Orbit Calendar 2
+    body: The widget is not resizable.
+  sources:
+    raw/widgets.md: |
+      ## Orbit Calendar 1
+      The widget is resizable.
+      ## Orbit Calendar 3
+      The widget is resizable.
+
 - id: state-denied-by-source
   expect: [mismatch:negation]
   why: '"is not" against "is", the rest of the sentence the same.'

@@ -142,7 +142,7 @@ export function checkAgainstSources(page: CheckedPage, sources: readonly SourceT
   };
 
   for (const d of page.claims.dates) {
-    const mismatch = dateMismatch(d, scopeAt(pageHeadings, d.at), title, page.claims, read);
+    const mismatch = dateMismatch(d, scopeAt(pageHeadings, d.at), title, page.subject, page.claims, read);
     if (mismatch) report(mismatches, mismatch);
     else if (page.absence && !read.some((s) => hasYear(s.claims.content, d.rawValue.slice(0, 4)))) {
       report(notInSources, { kind: "date", claim: dateLabel(d), pageSays: sentenceOf(page.claims, d.at), value: d.rawValue });
@@ -158,7 +158,7 @@ export function checkAgainstSources(page: CheckedPage, sources: readonly SourceT
   }
 
   for (const v of page.claims.versions) {
-    const mismatch = versionMismatch(v, title, read);
+    const mismatch = versionMismatch(v, title, page.subject, read);
     if (mismatch) report(mismatches, mismatch);
     else if (page.absence && !read.some((s) => hasVersion(s.claims.content, v.version))) {
       report(notInSources, { kind: "version", claim: v.label, pageSays: v.excerpt, value: v.version });
@@ -170,23 +170,51 @@ export function checkAgainstSources(page: CheckedPage, sources: readonly SourceT
   return { mismatches, notInSources };
 }
 
+// ── Which source statements are about the page ───────────────────
+
+/** A statement of a source the page's claim is compared with. */
+interface Candidate<C extends { at: number }> {
+  source: ReadSource;
+  claim: C;
+}
+
+/**
+ * Of the source statements of a claim, those about the page's subject. A source that gives
+ * the claim in several sections gives it for several things ("## Aero 3", "## Aero 4"), and
+ * only the sections that name the subject are about the page; a source that gives it in one
+ * section, or in none, gives it for what it is about. Each source is read so on its own: two
+ * sources that each state the claim once are two statements of it.
+ */
+function aboutSubject<C extends { at: number }>(candidates: ReadonlyArray<Candidate<C>>, subject: string): Array<Candidate<C>> {
+  const bySource = new Map<ReadSource, Array<Candidate<C>>>();
+  for (const c of candidates) bySource.set(c.source, [...(bySource.get(c.source) ?? []), c]);
+  const pool: Array<Candidate<C>> = [];
+  for (const [s, own] of bySource) {
+    const sections = own.map((c) => s.sectionAt(c.claim.at));
+    if (new Set(sections).size > 1) pool.push(...own.filter((_, i) => mentionsName(sections[i]!, subject)));
+    else pool.push(...own);
+  }
+  return pool;
+}
+
 // ── Dates ────────────────────────────────────────────────────────
 
 /** "released in ?", as the other claims are labelled. */
 const dateLabel = (d: DateClaim) => d.label.replace(/\byear\b/, "?");
 
-function dateMismatch(d: DateClaim, scope: Scope, title: string | null, page: TextClaims, read: readonly ReadSource[]): SourceMismatch | null {
-  let first: { source: ReadSource; claim: DateClaim } | null = null;
+function dateMismatch(d: DateClaim, scope: Scope, title: string | null, subject: string, page: TextClaims, read: readonly ReadSource[]): SourceMismatch | null {
+  const candidates: Array<Candidate<DateClaim>> = [];
   for (const s of read) {
     for (const c of s.claims.dates) {
       if (c.label !== d.label || c.subject !== d.subject) continue;
       // "## On Linux: released in 2017" and "## On Windows: released in 2018" are two dates.
       if (scopesDifferAcross(scope, title, s.scopeAt(c.at), s.title)) continue;
-      if (sameDate(c.rawValue, d.rawValue)) return null;
-      first ??= { source: s, claim: c };
+      candidates.push({ source: s, claim: c });
     }
   }
-  if (!first) return null;
+  const pool = aboutSubject(candidates, subject);
+  if (pool.length === 0 || pool.some((c) => sameDate(c.claim.rawValue, d.rawValue))) return null;
+  const first = pool[0]!;
   return {
     kind: "date",
     claim: dateLabel(d),
@@ -209,25 +237,15 @@ function hasYear(text: string, year: string): boolean {
 function numberMismatch(n: NumberClaim, title: string | null, subject: string, read: readonly ReadSource[]): SourceMismatch | null {
   // The source statements of this claim in the page's scope: the same sentence, and no
   // other condition ("On Linux" against "On Windows").
-  const candidates: Array<{ source: ReadSource; claim: NumberClaim; section: string }> = [];
+  const candidates: Array<Candidate<NumberClaim>> = [];
   for (const s of read) {
     for (const c of s.claims.numbers) {
       if (c.key !== n.key || scopesDifferAcross(n, title, c, s.title)) continue;
-      candidates.push({ source: s, claim: c, section: s.sectionAt(c.at) });
+      candidates.push({ source: s, claim: c });
     }
   }
-  if (candidates.length === 0) return null;
-  // A source that gives the claim in several sections gives it for several things; only
-  // the sections that name the page's subject are about the page. Each source is read so
-  // on its own: two sources that each state the claim once are two statements of it.
-  const pool: typeof candidates = [];
-  for (const s of read) {
-    const own = candidates.filter((c) => c.source === s);
-    if (new Set(own.map((c) => c.section)).size > 1) pool.push(...own.filter((c) => mentionsName(c.section, subject)));
-    else pool.push(...own);
-  }
-  if (pool.length === 0) return null;
-  if (pool.some((c) => sameMeasure(c.claim, n))) return null;
+  const pool = aboutSubject(candidates, subject);
+  if (pool.length === 0 || pool.some((c) => sameMeasure(c.claim, n))) return null;
   const first = pool[0]!;
   return {
     kind: "number",
@@ -266,16 +284,17 @@ function hasMeasure(s: ReadSource, n: NumberClaim, units: UnitTable): boolean {
 
 // ── Required versions ────────────────────────────────────────────
 
-function versionMismatch(v: VersionClaim, title: string | null, read: readonly ReadSource[]): SourceMismatch | null {
-  let first: { source: ReadSource; claim: VersionClaim } | null = null;
+function versionMismatch(v: VersionClaim, title: string | null, subject: string, read: readonly ReadSource[]): SourceMismatch | null {
+  const candidates: Array<Candidate<VersionClaim>> = [];
   for (const s of read) {
     for (const c of s.claims.versions) {
       if (c.key !== v.key || scopesDifferAcross(v, title, c, s.title)) continue;
-      if (sameVersion(c.version, v.version)) return null;
-      first ??= { source: s, claim: c };
+      candidates.push({ source: s, claim: c });
     }
   }
-  if (!first) return null;
+  const pool = aboutSubject(candidates, subject);
+  if (pool.length === 0 || pool.some((c) => sameVersion(c.claim.version, v.version))) return null;
+  const first = pool[0]!;
   return {
     kind: "version",
     claim: v.label,
@@ -316,17 +335,16 @@ function polarMismatches(page: CheckedPage, title: string | null, read: readonly
     const once = `${p.key}\u0000${p.positive}\u0000${p.excerpt}`;
     if (seen.has(once)) continue;
     seen.add(once);
-    let first: { source: ReadSource; claim: PolarClaim } | null = null;
-    let agrees = false;
+    const candidates: Array<Candidate<PolarClaim>> = [];
     read.forEach((s, i) => {
       for (const c of sourceClaims[i]!) {
         if (c.key !== p.key || scopesDifferAcross(p, title, c, s.title)) continue;
-        if (c.positive === p.positive) agrees = true;
-        else first ??= { source: s, claim: c };
+        candidates.push({ source: s, claim: c });
       }
     });
-    if (agrees || !first) continue;
-    const found: { source: ReadSource; claim: PolarClaim } = first;
+    const pool = aboutSubject(candidates, page.subject);
+    const found = pool.find((c) => c.claim.positive !== p.positive);
+    if (!found || pool.some((c) => c.claim.positive === p.positive)) continue;
     out.push({
       kind: "negation",
       claim: p.label,

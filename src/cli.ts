@@ -71,7 +71,12 @@ program
       }
       return;
     }
-    Wiki.init(target, ws);
+    try {
+      Wiki.init(target, ws);
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    }
     if (program.opts().json) {
       console.log(JSON.stringify({ ok: true, configRoot: target, workspace: ws ?? target }));
     } else {

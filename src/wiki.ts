@@ -777,7 +777,9 @@ export class Wiki {
   // ── Init ──────────────────────────────────────────────────────
 
   /**
-   * Initialize a new knowledge base.
+   * Initialize a new knowledge base. Refuses one that is there already: init writes the
+   * settings, the index, the log and the timeline from scratch. Files of the directory's own
+   * (a project's .gitignore, schemas) are kept.
    * @param path — config root (where .agent-wiki.yaml is created)
    * @param workspace — optional separate workspace directory for all data.
    *                     If set, wiki/, raw/, schemas/ go there instead of path.
@@ -788,6 +790,14 @@ export class Wiki {
     const wikiDir = join(wsRoot, "wiki");
     const rawDir = join(wsRoot, "raw");
     const schemasDir = join(wsRoot, "schemas");
+
+    const configPath = join(configRoot, ".agent-wiki.yaml");
+    if (existsSync(configPath)) {
+      throw new Error(`${configPath} already exists: there is a knowledge base here, and init would replace its settings. See it with agent-wiki status -w ${configRoot}; to start over, move it away first.`);
+    }
+    if (existsSync(wikiDir) && readdirSync(wikiDir).some((name) => !name.startsWith("."))) {
+      throw new Error(`${wikiDir} already has files, and init would replace its index, log and timeline. To use this workspace from a new config, set wiki.workspace in .agent-wiki.yaml or pass --workspace; to start over, move it away first.`);
+    }
 
     for (const dir of [configRoot, wsRoot, wikiDir, rawDir, schemasDir]) {
       mkdirSync(dir, { recursive: true });
@@ -815,12 +825,8 @@ _No pages yet. Use your agent to add knowledge._
 _No updates yet._
 `);
 
-    // log.md: one that is there already is the record of every change and review, so it
-    // is kept and told about the init.
-    const logPath = join(wikiDir, "log.md");
-    if (existsSync(logPath)) {
-      appendFileSync(logPath, `| ${nowShort} | init | — | Knowledge base initialized again |\n`);
-    } else writeFileSync(logPath, `---
+    // log.md
+    writeFileSync(join(wikiDir, "log.md"), `---
 title: Operation Log
 type: log
 created: "${now}"
@@ -870,13 +876,15 @@ _Chronological view of all knowledge in this wiki._
     };
     writeFileSync(join(configRoot, ".agent-wiki.yaml"), yaml.dump(configData, { lineWidth: 100 }));
 
-    // default schemas
+    // default schemas, where the directory does not have its own
     writeDefaultSchemas(schemasDir);
 
-    // .gitignore in workspace (if separate, also add one there)
-    writeFileSync(join(configRoot, ".gitignore"), "node_modules/\ndist/\n.env\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n.source-check-index.json\n.source-text-cache/\n");
+    // .gitignore in workspace (if separate, also add one there). A project's own .gitignore
+    // is kept and gets the lines it lacks.
+    const caches = [".lint-cache.json", ".contradiction-index.json", ".source-drift-index.json", ".source-check-index.json", ".source-text-cache/"];
+    addIgnoreLines(join(configRoot, ".gitignore"), ["node_modules/", "dist/", ".env", ...caches]);
     if (workspace && wsRoot !== configRoot) {
-      writeFileSync(join(wsRoot, ".gitignore"), "# Agent Wiki workspace data\n.lint-cache.json\n.contradiction-index.json\n.source-drift-index.json\n.source-check-index.json\n.source-text-cache/\n");
+      addIgnoreLines(join(wsRoot, ".gitignore"), ["# Agent Wiki workspace data", ...caches]);
     }
 
     // The workspace just made, not one AGENT_WIKI_WORKSPACE would name instead.
@@ -4505,6 +4513,16 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Add to the ignore file at `path` the lines it does not have, after what is there. */
+function addIgnoreLines(path: string, lines: string[]): void {
+  const existing = existsSync(path) ? readFileSync(path, "utf-8") : "";
+  const have = new Set(existing.split(/\r?\n/).map((l) => l.trim()));
+  const missing = lines.filter((l) => !have.has(l));
+  if (missing.length === 0) return;
+  const gap = existing === "" || existing.endsWith("\n") ? "" : "\n";
+  writeFileSync(path, existing + gap + missing.join("\n") + "\n");
+}
+
 function writeDefaultSchemas(dir: string): void {
   const schemas: Record<string, string> = {
     "person.md": `---
@@ -4765,7 +4783,8 @@ description: Distilled knowledge combining insights from multiple pages
   };
 
   for (const [filename, content] of Object.entries(schemas)) {
-    writeFileSync(join(dir, filename), content);
+    const file = join(dir, filename);
+    if (!existsSync(file)) writeFileSync(file, content);
   }
 }
 

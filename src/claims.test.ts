@@ -11,8 +11,12 @@ import yaml from "js-yaml";
 import { Wiki } from "./wiki.js";
 import {
   affirmedClaims, claimProseOf, headingsDiffer, nameBefore, negatedIndex, numberClaims, pageIdentities,
-  pageSubject, polarClaims, proseOf, sameDate, sameMeasure, sameVersion, unitTable, versionClaims,
+  pageSubject, polarClaims, proseOf, sameDate, sameMeasure, sameVersion, scopeAt, scopesDiffer, unitTable, versionClaims,
+  headingsOf,
 } from "./claims.js";
+
+/** Where the end of `text` stands, by its headings. */
+const scopeOf = (text: string) => scopeAt(headingsOf(text), text.length);
 
 const units = unitTable();
 const measure = (text: string) => {
@@ -97,6 +101,13 @@ describe("number claims", () => {
     expect(headingsDiffer(["measured", "with", "a", "cold", "cache"], ["measured", "with", "a", "warm", "cache"])).toBe(true);
     expect(headingsDiffer(["performance"], ["benchmarks"])).toBe(false);
     expect(headingsDiffer([], ["warm", "cache"])).toBe(false);
+    expect(scopesDiffer(scopeOf("## On Linux\nx"), scopeOf("## On Windows\nx"))).toBe(true);
+    expect(scopesDiffer(scopeOf("## On Linux\nx"), scopeOf("x"))).toBe(true);
+    expect(scopesDiffer(scopeOf("## On Linux\n### Notes\nx"), scopeOf("## On Linux\n### Notes\nx"))).toBe(false);
+    expect(scopesDiffer(scopeOf("## On Linux\n### Notes\nx"), scopeOf("## On Windows\n### Notes\nx"))).toBe(true);
+    // A condition heading closed by a heading at its level no longer applies.
+    expect(scopesDiffer(scopeOf("## On Linux\n## Notes\nx"), scopeOf("## Notes\nx"))).toBe(false);
+    expect(scopesDiffer(scopeOf("## Features\nx"), scopeOf("## Limitations\nx"))).toBe(false);
   });
 
   it("does not read code", () => {
@@ -265,6 +276,18 @@ describe("in a wiki", () => {
     const state = wiki.contradictionState();
     expect(state.active).toEqual([]);
     expect(state.reconciled.map((c) => c.claim)).toEqual(["service a responds in ? s."]);
+  });
+
+  it("does not compare statements made under different conditions in their headings", () => {
+    wiki.write("tool-t.md", page("Tool T", "## On Linux\n\nTool T can run offline. Tool T requires Java 17. Startup takes 30 ms.\n\n### Notes\n\nTool T supports batch mode."));
+    wiki.write("tool-t-windows.md", page("Tool T Platforms", "## On Windows\n\nTool T cannot run offline. Tool T requires Java 21. Startup takes 60 ms.\n\n### Notes\n\nTool T does not support batch mode."));
+    expect(wiki.contradictionState().active).toEqual([]);
+  });
+
+  it("still compares statements under headings that only name sections", () => {
+    wiki.write("tool-t.md", page("Tool T", "## Features\n\nTool T can run offline. Tool T supports batch mode."));
+    wiki.write("tool-t-limits.md", page("Tool T Limits", "## Limitations\n\nTool T cannot run offline. Tool T does not support batch mode."));
+    expect(wiki.contradictionState().active.map((c) => c.kind).sort()).toEqual(["negation", "negation"]);
   });
 
   it("compares frontmatter only between pages of one type about one thing", () => {

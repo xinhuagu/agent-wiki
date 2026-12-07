@@ -729,7 +729,7 @@ export function toolDefinitions(): ToolDefinition[] {
           "Execute multiple tool calls in a single request. Reduces tool-call count for LLM subscriptions " +
           "that bill per-request (e.g. GitHub Copilot). Supports ANY combination of tools — " +
           "e.g. read 5 wiki pages, write 3 pages, add 2 raw files, search, all in one call. " +
-          "Wiki index rebuild is automatically deduplicated (runs once at the end, not per-write). " +
+          "Writes rebuild the wiki index once at the end, not per write; rebuild ops are merged and run before the next op that reads, so a search after one sees it. " +
           "Each operation is independent — one failure does not abort the batch. Nested batch calls are not allowed.",
         inputSchema: {
           type: "object" as const,
@@ -1802,7 +1802,11 @@ function pluginGeneratedWikiPaths(wiki: Wiki): Set<string> {
  * everything parsed for it. With graphOnly, just the graph and its pages (what a
  * change in an input graph can change). Returns the wiki pages written.
  */
-function rebuildPluginGraph(wiki: Wiki, plugin: CodeAnalysisPlugin, opts: { graphOnly?: boolean } = {}): string[] {
+function rebuildPluginGraph(
+  wiki: Wiki,
+  plugin: CodeAnalysisPlugin,
+  opts: { graphOnly?: boolean; onGraph?: (size: { nodes: number; edges: number }) => void } = {},
+): string[] {
   const written: string[] = [];
   // A graph rebuilt because an input changed rewrites only the pages that came out different:
   // parsing one COBOL program must not rewrite (and log) every JCL job page.
@@ -1826,6 +1830,8 @@ function rebuildPluginGraph(wiki: Wiki, plugin: CodeAnalysisPlugin, opts: { grap
         JSON.stringify(graphResult.serialized, null, 2),
       );
       for (const page of graphResult.wikiPages) write(page.path, page.content);
+      const serialized = graphResult.serialized as { nodes?: unknown[]; edges?: unknown[] };
+      opts.onGraph?.({ nodes: serialized.nodes?.length ?? 0, edges: serialized.edges?.length ?? 0 });
     }
   }
   if (plugin.buildDerivedArtifacts && !opts.graphOnly) {
@@ -1857,10 +1863,13 @@ function rebuildGraphsReading(wiki: Wiki, id: string): string[] {
   return written;
 }
 
-function rebuildDeferredGraphs(wiki: Wiki): void {
+/** Every plugin's graph, aggregate pages and derived artifacts, in graph order. Returns the size of each graph built. */
+function rebuildDeferredGraphs(wiki: Wiki): Array<{ id: string; nodes: number; edges: number }> {
+  const graphs: Array<{ id: string; nodes: number; edges: number }> = [];
   for (const plugin of pluginsInGraphOrder()) {
-    rebuildPluginGraph(wiki, plugin);
+    rebuildPluginGraph(wiki, plugin, { onGraph: (size) => graphs.push({ id: plugin.id, ...size }) });
   }
+  return graphs;
 }
 
 function resolveImpactNode(graph: KnowledgeGraph, requested: string, kind?: NodeKind): GraphNode {
@@ -2574,8 +2583,8 @@ function regenerateOkfReport(
 
 /**
  * Single source of truth for the post-rebuild evidence / OKF bookkeeping that
- * both `wiki_admin action:rebuild` (inline) and the end-of-batch rebuild
- * path execute: (1) one-shot migration of pre-existing pages, (2) weekly
+ * the full rebuild (fullRebuild) and a batch's end-of-batch index rebuild
+ * execute: (1) one-shot migration of pre-existing pages, (2) weekly
  * digest line into wiki/log.md, (3) optional opt-in evidence-report regen,
  * (4) optional OKF package report regen.
  *
@@ -2636,6 +2645,49 @@ function runPostRebuildEvidence(
   const evidence = opts.regenerateReport ? regenerateEvidenceReport(wiki) : null;
   const okf = opts.regenerateOkfReport ? regenerateOkfReport(wiki) : null;
   return { parts, evidence, okf };
+}
+
+/**
+ * The full rebuild: what wiki_rebuild runs, and what a batch runs for its rebuild ops.
+ * Graph pages come first, so the index and timeline built after them include them; then
+ * the contradiction and source-drift indexes that search reads to downgrade its evidence,
+ * the vector index, and the evidence bookkeeping. Both callers use this one function, so
+ * a rebuild inside a batch leaves the wiki as a standalone rebuild does.
+ */
+async function fullRebuild(
+  wiki: Wiki,
+  opts: { regenerateReport: boolean; regenerateOkfReport: boolean },
+): Promise<{ message: string; bookkeeping: ReturnType<typeof runPostRebuildEvidence> }> {
+  const graphs = rebuildDeferredGraphs(wiki);
+  const pageCache = wiki.buildPageCache();
+  wiki.rebuildIndex(pageCache);
+  // Yield to the event loop so the MCP transport can answer client pings between rebuilds.
+  await new Promise((r) => setImmediate(r));
+  wiki.rebuildTimeline(pageCache);
+  if (wiki.config.lint.checkContradictions) wiki.refreshContradictionIndex(pageCache);
+  wiki.refreshSourceDriftIndex(pageCache);
+  const vectorStats = wiki.config.search.hybrid ? await wiki.rebuildVectorIndex().catch(() => undefined) : undefined;
+
+  const parts: string[] = ["Index and timeline rebuilt"];
+  if (graphs.length > 0) {
+    parts.push(`Knowledge graph: ${graphs.map((g) => `${g.id.toUpperCase()} ${g.nodes} nodes, ${g.edges} edges`).join("; ")}`);
+  }
+  if (vectorStats) {
+    parts.push(`Vector index: ${vectorStats.pagesProcessed} pages embedded${vectorStats.errors > 0 ? `, ${vectorStats.errors} errors` : ""}`);
+  }
+  const bookkeeping = runPostRebuildEvidence(wiki, opts);
+  parts.push(...bookkeeping.parts);
+  if (bookkeeping.evidence) {
+    parts.push(bookkeeping.evidence.ok
+      ? `Evidence report written to ${bookkeeping.evidence.writtenTo}`
+      : `Evidence report regeneration failed: ${bookkeeping.evidence.error}`);
+  }
+  if (bookkeeping.okf) {
+    parts.push(bookkeeping.okf.ok
+      ? `OKF report written to ${bookkeeping.okf.writtenTo}`
+      : `OKF report regeneration failed: ${bookkeeping.okf.error}`);
+  }
+  return { message: parts.join(". ") + ".", bookkeeping };
 }
 
 export async function handleTool(
@@ -3343,109 +3395,19 @@ export async function handleTool(
     // wiki_schemas removed — merged into wiki_config
 
     case "wiki_rebuild": {
-      // Rebuild code knowledge graphs for all registered plugins FIRST,
-      // so that generated pages (system-map.md, call-graph.md) are included
-      // in the index and timeline built afterwards.  This matches the batch
-      // handler ordering (graph pages → index/timeline).
-      let graphStats: { plugins: number; nodes: number; edges: number } | undefined;
-      for (const plugin of listPlugins()) {
-        const parsedDir = join(wiki.config.rawDir, "parsed", plugin.id);
-        if (plugin.rebuildAggregatePages) {
-          for (const page of plugin.rebuildAggregatePages(parsedDir)) {
-            wiki.write(page.path, page.content);
-          }
-        }
-        if (plugin.buildKnowledgeGraph) {
-          const graphResult = plugin.buildKnowledgeGraph(parsedDir);
-          if (graphResult) {
-            wiki.rawAddParsedArtifact(
-              `parsed/${plugin.id}/knowledge-graph.json`,
-              JSON.stringify(graphResult.serialized, null, 2),
-            );
-            for (const page of graphResult.wikiPages) {
-              wiki.write(page.path, page.content);
-            }
-            const ser = graphResult.serialized as {
-              nodes?: unknown[];
-              edges?: unknown[];
-            };
-            graphStats = {
-              plugins: (graphStats?.plugins ?? 0) + 1,
-              nodes: ser.nodes?.length ?? 0,
-              edges: ser.edges?.length ?? 0,
-            };
-          }
-        }
-        if (plugin.buildDerivedArtifacts) {
-          const derived = plugin.buildDerivedArtifacts(parsedDir, { config: wiki.config });
-          if (derived) {
-            applyDerivedArtifacts(wiki, plugin.id, derived);
-          }
-        }
-      }
-
-      // Now build page cache AFTER graph pages are written, so they are
-      // included in the index and timeline.
-      const pageCache = wiki.buildPageCache();
-      wiki.rebuildIndex(pageCache);
-      // Yield event loop so MCP transport can respond to client pings.
-      await new Promise((r) => setImmediate(r));
-      wiki.rebuildTimeline(pageCache);
-      // Refresh the page → counter-pages index that search reads to flag disputed hits.
-      if (wiki.config.lint.checkContradictions) wiki.refreshContradictionIndex(pageCache);
-      // Likewise the page → drifted-sources index.
-      wiki.refreshSourceDriftIndex(pageCache);
-
-      // Rebuild vector index if hybrid search is enabled
-      let vectorStats: { pagesProcessed: number; errors: number } | undefined;
-      if (wiki.config.search.hybrid) {
-        vectorStats = await wiki.rebuildVectorIndex().catch(() => undefined);
-      }
-
-      const parts: string[] = ["Index and timeline rebuilt"];
-      if (graphStats) {
-        parts.push(`Knowledge graph: ${graphStats.nodes} nodes, ${graphStats.edges} edges`);
-      }
-      if (vectorStats) {
-        parts.push(`Vector index: ${vectorStats.pagesProcessed} pages embedded${vectorStats.errors > 0 ? `, ${vectorStats.errors} errors` : ""}`);
-      }
-
-      // Single source of truth for post-rebuild evidence bookkeeping;
-      // batch's end-of-batch path invokes the same helper for parity.
-      const regenerateReport = (args.evidence_report as boolean) ?? false;
-      const regenerateOkf = (args.okf_report as boolean) ?? false;
-      const bookkeeping = runPostRebuildEvidence(wiki, { regenerateReport, regenerateOkfReport: regenerateOkf });
-      parts.push(...bookkeeping.parts);
-      if (bookkeeping.evidence) {
-        parts.push(bookkeeping.evidence.ok
-          ? `Evidence report written to ${bookkeeping.evidence.writtenTo}`
-          : `Evidence report regeneration failed: ${bookkeeping.evidence.error}`);
-      }
-      if (bookkeeping.okf) {
-        parts.push(bookkeeping.okf.ok
-          ? `OKF report written to ${bookkeeping.okf.writtenTo}`
-          : `OKF report regeneration failed: ${bookkeeping.okf.error}`);
-      }
-
-      // On regen failure, surface a structured field alongside ok:true so
-      // programmatic callers can detect partial-success without sniffing
-      // the message string. Matches the batch handler's deferred-entry
-      // shape (`evidenceReport: { ok: false, error }`).
-      const response: Record<string, unknown> = {
-        ok: true,
-        message: parts.join(". ") + ".",
-      };
+      const { message, bookkeeping } = await fullRebuild(wiki, {
+        regenerateReport: (args.evidence_report as boolean) ?? false,
+        regenerateOkfReport: (args.okf_report as boolean) ?? false,
+      });
+      // On regen failure, a structured field next to ok:true, so callers can detect the
+      // partial success without reading the message. A batch puts the same field on its
+      // deferred rebuild entries.
+      const response: Record<string, unknown> = { ok: true, message };
       if (bookkeeping.evidence && !bookkeeping.evidence.ok) {
-        response.evidenceReport = {
-          ok: false,
-          error: bookkeeping.evidence.error,
-        };
+        response.evidenceReport = { ok: false, error: bookkeeping.evidence.error };
       }
       if (bookkeeping.okf && !bookkeeping.okf.ok) {
-        response.okfReport = {
-          ok: false,
-          error: bookkeeping.okf.error,
-        };
+        response.okfReport = { ok: false, error: bookkeeping.okf.error };
       }
       return JSON.stringify(response);
     }
@@ -4070,17 +4032,55 @@ export async function handleTool(
       let needsRebuild = false;
       let needsTimeline = false;
       let needsGraphRebuild = false;
-      // Carries through any `wiki_admin action:rebuild evidence_report:true`
-      // op from this batch — the end-of-batch rebuild block below regenerates
-      // the report once so the opt-in flag survives dedup.
-      let needsEvidenceReport = false;
-      let needsOkfReport = false;
-      // Deferred entries from rebuild ops that asked for evidence_report:true.
-      // Held by reference so we can mutate them in place on regen failure —
-      // keeps the 1-op→1-result invariant and the established `{ tool, result }`
-      // shape rather than introducing a sibling entry on failure.
-      const rebuildEntriesAwaitingEvidence: Array<Record<string, unknown>> = [];
-      const rebuildEntriesAwaitingOkf: Array<Record<string, unknown>> = [];
+      // wiki_rebuild / wiki_admin action:rebuild ops are held and merged into one full rebuild
+      // (fullRebuild, the one a standalone rebuild runs). It runs before the first later op that
+      // reads the wiki, so that op sees what it would see outside a batch, or at the end. Writes,
+      // deletes and parses can run before it: the rebuild covers what they change.
+      const RUNS_BEFORE_PENDING_REBUILD = new Set([...REBUILD_TOOLS, ...GRAPH_REBUILD_TOOLS]);
+      let pendingRebuild: {
+        entries: Array<Record<string, unknown>>;
+        // Opt-in report flags from any merged op, and the entries that asked for each, so a
+        // regen failure is reported on them in place: one op, one result, same shape.
+        evidenceReport: Array<Record<string, unknown>>;
+        okfReport: Array<Record<string, unknown>>;
+      } | null = null;
+      const runPendingRebuild = async (): Promise<void> => {
+        if (!pendingRebuild) return;
+        const pending = pendingRebuild;
+        pendingRebuild = null;
+        let rebuilt: Awaited<ReturnType<typeof fullRebuild>>;
+        try {
+          rebuilt = await fullRebuild(wiki, {
+            regenerateReport: pending.evidenceReport.length > 0,
+            regenerateOkfReport: pending.okfReport.length > 0,
+          });
+        } catch (err) {
+          // Reported on the rebuild ops, like any failed op; the rest of the batch goes on.
+          const error = err instanceof Error ? err.message : String(err);
+          for (const entry of pending.entries) {
+            delete entry.result;
+            entry.error = error;
+          }
+          return;
+        }
+        const { message, bookkeeping } = rebuilt;
+        for (const entry of pending.entries) entry.result = { ...(entry.result as Record<string, unknown>), message };
+        if (bookkeeping.evidence && !bookkeeping.evidence.ok) {
+          for (const entry of pending.evidenceReport) {
+            entry.result = { ...(entry.result as Record<string, unknown>), evidenceReport: { ok: false, error: bookkeeping.evidence.error } };
+          }
+        }
+        if (bookkeeping.okf && !bookkeeping.okf.ok) {
+          for (const entry of pending.okfReport) {
+            entry.result = { ...(entry.result as Record<string, unknown>), okfReport: { ok: false, error: bookkeeping.okf.error } };
+          }
+        }
+        // The full rebuild covered every change before it.
+        needsRebuild = false;
+        needsTimeline = false;
+        needsGraphRebuild = false;
+        batchPages.current = null;
+      };
 
       const results: Array<Record<string, unknown>> = [];
       for (const op of ops) {
@@ -4088,32 +4088,23 @@ export async function handleTool(
           results.push({ tool: op.tool, error: "Cannot nest batch operations" });
           continue;
         }
-        // Deduplicate wiki_rebuild / wiki_admin action:rebuild — defer to end-of-batch full rebuild
         const isRebuild = op.tool === "wiki_rebuild" ||
           (op.tool === "wiki_admin" && (op.args?.action === "rebuild"));
         if (isRebuild) {
-          needsRebuild = true;
-          needsTimeline = true;
           const entry: Record<string, unknown> = {
             tool: op.tool,
-            result: { ok: true, deferred: "merged into end-of-batch rebuild" },
+            result: { ok: true, deferred: "merged with the batch's other rebuilds; run once, before the next operation that reads the wiki or at the end" },
           };
           results.push(entry);
-          // Match the in-handler `(args.X as boolean) ?? false` convention
-          // (e.g. wiki_lint's apply_fixes) so the same input shape produces
-          // the same behavior across every wiki_admin entry point.
-          const opEvidenceReport = (op.args?.evidence_report as boolean) ?? false;
-          if (opEvidenceReport) {
-            needsEvidenceReport = true;
-            rebuildEntriesAwaitingEvidence.push(entry);
-          }
-          const opOkfReport = (op.args?.okf_report as boolean) ?? false;
-          if (opOkfReport) {
-            needsOkfReport = true;
-            rebuildEntriesAwaitingOkf.push(entry);
-          }
+          pendingRebuild ??= { entries: [], evidenceReport: [], okfReport: [] };
+          pendingRebuild.entries.push(entry);
+          // The in-handler `(args.X as boolean) ?? false` convention, so the same input
+          // behaves the same at every wiki_admin entry point.
+          if ((op.args?.evidence_report as boolean) ?? false) pendingRebuild.evidenceReport.push(entry);
+          if ((op.args?.okf_report as boolean) ?? false) pendingRebuild.okfReport.push(entry);
           continue;
         }
+        if (!RUNS_BEFORE_PENDING_REBUILD.has(op.tool)) await runPendingRebuild();
         try {
           if (needsGraphRebuild && (
             op.tool === "code_impact" ||
@@ -4160,7 +4151,11 @@ export async function handleTool(
         }
       }
 
-      // Deferred graph rebuild: run once at end of batch for all plugins that parsed files
+      // A rebuild op with nothing that reads the wiki after it runs here, once.
+      await runPendingRebuild();
+
+      // Writes and parses with no rebuild op after them: rebuild the graphs once for all
+      // plugins that parsed files, then the index (and the timeline, for graph pages).
       if (needsGraphRebuild) {
         rebuildDeferredGraphs(wiki);
       }
@@ -4169,38 +4164,12 @@ export async function handleTool(
         const pageCache = wiki.buildPageCache();
         wiki.rebuildIndex(pageCache);
         // Yield to the event loop so the MCP transport can answer client
-        // pings between the two rebuilds. Mirrors the inline rebuild path
-        // (relevant on slow filesystems like OneDrive-synced workspaces).
+        // pings between the two rebuilds (slow filesystems such as
+        // OneDrive-synced workspaces).
         await new Promise((r) => setImmediate(r));
         if (needsTimeline) wiki.rebuildTimeline(pageCache);
-        // Single source of truth for migration + weekly log + optional
-        // regen — same helper the inline rebuild path uses, so the two
-        // produce equivalent side effects (log.md, .agent-wiki/ marker).
-        const bookkeeping = runPostRebuildEvidence(wiki, {
-          regenerateReport: needsEvidenceReport,
-          regenerateOkfReport: needsOkfReport,
-        });
-        if (bookkeeping.evidence && !bookkeeping.evidence.ok) {
-          // Surface failure in-place on the deferred entry so the caller
-          // gets one result per op, keeping `count: results.length` honest
-          // and the shape uniform with the rest of this handler.
-          for (const entry of rebuildEntriesAwaitingEvidence) {
-            const prior = entry.result as Record<string, unknown>;
-            entry.result = {
-              ...prior,
-              evidenceReport: { ok: false, error: bookkeeping.evidence.error },
-            };
-          }
-        }
-        if (bookkeeping.okf && !bookkeeping.okf.ok) {
-          for (const entry of rebuildEntriesAwaitingOkf) {
-            const prior = entry.result as Record<string, unknown>;
-            entry.result = {
-              ...prior,
-              okfReport: { ok: false, error: bookkeeping.okf.error },
-            };
-          }
-        }
+        // Migration + weekly log, as after a full rebuild (log.md, .agent-wiki/ marker).
+        runPostRebuildEvidence(wiki, { regenerateReport: false, regenerateOkfReport: false });
       }
 
       return JSON.stringify({ results, count: results.length }, null, 2);

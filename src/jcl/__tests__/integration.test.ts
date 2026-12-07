@@ -122,6 +122,23 @@ describe("JCL through code_parse and code_query", () => {
     expect(existsSync(join(tmp, "wiki/jcl/batch-flow.md"))).toBe(true);
   });
 
+  it("a rebuild, alone or in a batch, gives the graph and pages code_parse gave", async () => {
+    await parseAll([...COBOL_FILES, ...JCL_FILES]);
+    const graph = readFileSync(join(tmp, "raw/parsed/jcl/knowledge-graph.json"), "utf-8");
+    const body = (path: string): string => page(path).replace(/^---[\s\S]*?---/, "").trim();
+    const jobPage = body("jcl/jobs/payjob01.md");
+    for (const run of [
+      () => handleTool(wiki, "wiki_admin", { action: "rebuild" }),
+      () => handleTool(wiki, "batch", { operations: [{ tool: "wiki_admin", args: { action: "rebuild" } }] }),
+    ]) {
+      await run();
+      // The JCL graph is built with the COBOL graph as input, so the program → dataset
+      // edges that come from SELECT ... ASSIGN TO are still there.
+      expect(readFileSync(join(tmp, "raw/parsed/jcl/knowledge-graph.json"), "utf-8")).toBe(graph);
+      expect(body("jcl/jobs/payjob01.md")).toBe(jobPage);
+    }
+  });
+
   it("writes job, PROC and batch-flow pages whose links all resolve", async () => {
     await parseAll([...COBOL_FILES, ...JCL_FILES]);
 

@@ -466,6 +466,6 @@ Execute multiple tool calls in one request.
 }
 ```
 
-Supports any combination of tools. Max 50 operations. wiki_rebuild / wiki_admin action:rebuild are deduplicated (runs once at end). Failures per-operation do not abort the batch.
+Supports any combination of tools. Max 50 operations. wiki_rebuild / wiki_admin action:rebuild ops are merged and run once: before the next op that reads the wiki (a search right after the rebuild sees it), or at the end. It is the same full rebuild as a standalone call, contradiction and source-drift indexes included. Failures per-operation do not abort the batch.
 
 Returns: `{ results: [{ tool, result? | error? }], count: N }`

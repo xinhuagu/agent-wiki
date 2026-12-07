@@ -344,14 +344,41 @@ Every retrieval / query / read tool returns an `evidence: EvidenceEnvelope` fiel
 | `code_query trace_variable` | `strong` when references found, `absent` + `abstain` when none. |
 | `code_query procedure_flow` | `strong` when the parsed model has sections/paragraphs, `absent` + `abstain` when empty. |
 | `code_query field_lineage` | `strong` when ANY family produces a deterministic-tier match (copybook deterministic, CALL boundary deterministic, or DB2 entry). `weak` when only inferred matches exist across copybook high-confidence / CALL boundary high / semantic-inferred families. `absent` + `abstain` when only ambiguous matches or no match across all families. Mapped from COBOL lineage tiers via `cobolTierToEvidence`. |
-| `code_query impact` | `strong` + `deterministic` only when every reachable edge is deterministic and every node resolved; otherwise `weak` + `inferred` reflecting the weakest link in the path. |
+| `code_query impact` | `strong` + `deterministic` only when every reachable edge is deterministic, every node resolved and no error reported on them (`summary.errorDiagnostics`); otherwise `weak`, `inferred` when an edge or node is the weak link. |
 | `code_query dataflow_edges` | `strong` for non-empty edge lists; `absent` + `abstain` when the filter matches nothing. |
+| `code_query`, any query type, not current | A result read off code that is not parsed as it is now drops `strong` to `weak`, and `freshness` names the files to parse (see [Code results that are not current](#code-results-that-are-not-current)). A model the parser reported errors in does the same for `procedure_flow` and `dataflow_edges`. |
 | `wiki_graph` | A direct `[[link]]` (backlinks, 1-hop neighbors, 1-hop path) is `strong` + `deterministic`. A path or neighbourhood over 2+ hops is `weak` + `inferred`: every link is real, but a chain of links does not show the ends are related. Orphans, broken links and a `shortest_path` stopped by `max_depth` are `absent` + `unsupported` + `abstain`; an empty result the graph can vouch for (no backlinks, no path in a fully searched graph) is `absent` + `deterministic` + `abstain`. |
 | `wiki_search`, `wiki_search_read`, drifted page | A cited page whose raw source changed, disappeared or got a newer version after the page was written drops `strong` to `weak` (see [Source drift](#source-drift)). |
 | `wiki_search`, `wiki_search_read`, page at odds with its source | A cited page that states a figure, date, version or denial otherwise than a raw file it cites drops `strong` to `weak`, and the rationale quotes both (see [Source check](#source-check)). |
 | `wiki_search`, `wiki_search_read`, not-current page | A cited page whose own frontmatter says `status` is not `stable`, or whose `stale_after` has passed or cannot be parsed, drops `strong` to `weak` (see [Reading OKF v0.3 pages](#reading-okf-v03-pages)). |
 | `wiki_admin reconcile` | Always `inferred`, never `deterministic`: `weak` + `inferred` both when it shows the two claims and after a winner is recorded, with both pages and their `raw/` sources in `provenance`. `absent` + `abstain` when the pair has no open contradiction. |
 | `wiki_search`, `wiki_search_read` | Built by `buildSearchEnvelope` from BM25 score relative to the corpus floor (2.0) and the top1/top2 ratio. `wiki_search_read` further downgrades by the top read page's metadata (no sources, `synthesis: true`, `legacyUnsupported`, staleness). A cited page with an open contradiction in the index drops `strong` to `weak`, and the rationale names the counter-claim page (see [Contradictions](#contradictions)). |
+
+### Code results that are not current
+
+A `code_query` result is read off parsed artifacts: one file's parsed model (`procedure_flow`, `dataflow_edges`), the file itself (`trace_variable`), or a graph built from every parsed file (`impact`, `field_lineage`). The parse is exact, but what it was given may not be the code as it is now. The result is then at most `weak`, the rationale says why, and the response carries
+
+```json
+"freshness": {
+  "current": false,
+  "total": 2,
+  "files": [
+    { "raw": "ORDERS_v2.cbl", "rests_on": true,
+      "reason": "raw/ORDERS_v2.cbl is a newer version of raw/ORDERS.cbl, the version parsed: the graph describes the earlier one.",
+      "action": "code_parse path:\"ORDERS_v2.cbl\", then ask again." },
+    { "raw": "SHIPPING.cbl", "rests_on": false,
+      "reason": "raw/SHIPPING.cbl has not been parsed: what it holds is not in the graph.",
+      "action": "code_parse path:\"SHIPPING.cbl\", then ask again." }
+  ]
+}
+```
+
+| Result read off | Not current when |
+|-----------------|------------------|
+| one file (`path`) | the file changed after it was parsed, or `path` names an earlier version (`ORDERS.cbl` while `ORDERS_v2.cbl` exists). `trace_variable` reads the file as it is, so only the second applies. |
+| a graph | any code file of the plugins that graph is built from has a newer version not parsed, changed after it was parsed, or was never parsed: the result may describe code that is gone or miss code that is there. `impact` without `language` reads every plugin's graph; with it, that plugin's and the ones it reads (`graphInputs`). `rests_on: true` marks a file the result names; those come first. At most 20 are listed; `total` counts all. |
+
+A changed file is told by the SHA-256 `code_parse` records in the sidecar of each artifact (`sourceSha256`), compared with the file's as a page would seal it now; an artifact written before this was recorded is not compared. `absent` stays `absent`, with the same note. Without `freshness`, the result is current. The worklist lists the same files as `parse` items.
 
 ### `wiki_write` evidence classification
 

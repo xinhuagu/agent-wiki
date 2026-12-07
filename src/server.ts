@@ -28,6 +28,7 @@ import { appendSearchEvent, rotateSearchLog } from "./evidence-search-log.js";
 import { runEvidenceReport } from "./evidence-report.js";
 import { migrateExistingPagesForEvidence } from "./evidence-migration.js";
 import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from "./evidence.js";
+import { fileFreshness, graphFreshness, withFreshness, type CodeFreshness } from "./code-freshness.js";
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname, posix } from "node:path";
 import { rawVersionOf } from "./raw-version.js";
@@ -1346,7 +1347,8 @@ async function runPluginQuery(wiki: Wiki, queryType: string | undefined, args: R
     }
     plugin = named;
   }
-  return plugin.queries![queryType!]!.run(args, {
+  const query = plugin.queries![queryType!]!;
+  const result = await query.run(args, {
     pluginId: plugin.id,
     // The file's text whatever its extension: a plugin reads its own artifacts and sources.
     readRaw: async (path) => {
@@ -1354,6 +1356,49 @@ async function runPluginQuery(wiki: Wiki, queryType: string | undefined, args: R
       return existsSync(full) && statSync(full).isFile() ? readFileSync(full, "utf-8") : null;
     },
   });
+  // A result with an envelope says whether what it was read off is current.
+  if (!result || typeof result !== "object" || !isEnvelope((result as Record<string, unknown>).evidence)) return result;
+  const freshness = query.readsCompiledArtifacts
+    ? graphFreshness(wiki, graphPlugins(wiki, plugin.id), result)
+    : typeof args.path === "string" ? fileFreshness(wiki, args.path) : null;
+  return freshness ? current(result as Record<string, unknown>, freshness) : result;
+}
+
+/** A plugin and, through graphInputs, the plugins whose graphs its own is built from. */
+function graphPlugins(wiki: Wiki, id: string): string[] {
+  const plugins = workspacePlugins(wiki);
+  const out: string[] = [];
+  const visit = (pid: string) => {
+    if (out.includes(pid)) return;
+    const plugin = plugins.get(pid);
+    if (!plugin) return;
+    out.push(pid);
+    for (const input of plugin.graphInputs ?? []) visit(input);
+  };
+  visit(id);
+  return out;
+}
+
+function isEnvelope(value: unknown): value is EvidenceEnvelope {
+  return !!value && typeof value === "object" && typeof (value as EvidenceEnvelope).confidence === "string"
+    && typeof (value as EvidenceEnvelope).rationale === "string";
+}
+
+/** A code_query response that says, when what it was read off is not current, which files to parse. */
+function current<T extends Record<string, unknown>>(response: T, freshness: CodeFreshness): T {
+  if (freshness.current || !isEnvelope(response.evidence)) return response;
+  return { ...response, evidence: withFreshness(response.evidence, freshness), freshness };
+}
+
+/** The parser could not read all of the file: what it left out is not in the model. */
+function withParseErrors(evidence: EvidenceEnvelope, model: NormalizedCodeModel, filePath: string): EvidenceEnvelope {
+  const errors = (model.diagnostics ?? []).filter((d) => d.severity === "error");
+  if (errors.length === 0) return evidence;
+  return {
+    ...evidence,
+    confidence: evidence.confidence === "strong" ? "weak" : evidence.confidence,
+    rationale: `${evidence.rationale} The parser reported ${errors.length} error(s) in ${filePath} (${errors[0]!.message}${errors.length > 1 ? " …" : ""}): what it could not read is not in the model.`,
+  };
 }
 
 /**
@@ -1659,10 +1704,14 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
     Array.from(diagnosticNodeIds(diag)).some((id) => relevantNodeIds.has(id))
   );
 
+  // An error the parser or the graph builder reported on one of these nodes (a PROC it
+  // could not expand, say) means part of what they lead to may be missing.
+  const errorDiagnostics = relevantDiagnostics.filter((diag) => diag.severity === "error").length;
+
   // Envelope reflects the weakest link in the impact path: any unresolved
-  // node or any non-deterministic edge downgrades the whole response,
-  // because a consumer claiming "X impacts Y" is only as strong as the
-  // shakiest hop.
+  // node, any non-deterministic edge or any error on the way downgrades the
+  // whole response, because a consumer claiming "X impacts Y" is only as
+  // strong as the shakiest hop.
   const evidence: EvidenceEnvelope =
     impactedIds.size === 0
       ? {
@@ -1672,12 +1721,22 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
           rationale: "No nodes impacted by the requested source.",
           provenance: [],
         }
-      : unresolvedNodes === 0 && lowerConfidencePaths === 0
+      : unresolvedNodes === 0 && lowerConfidencePaths === 0 && errorDiagnostics === 0
       ? {
           confidence: "strong",
           basis: "deterministic",
           abstain: false,
           rationale: `${impactedIds.size} node(s) reachable via fully deterministic edges.`,
+          provenance: [],
+        }
+      : unresolvedNodes === 0 && lowerConfidencePaths === 0
+      ? {
+          confidence: "weak",
+          basis: "deterministic",
+          abstain: false,
+          rationale:
+            `${impactedIds.size} node(s) reachable via fully deterministic edges, but `
+            + `${errorDiagnostics} error(s) were reported on them: part of what they lead to may be missing (see diagnostics).`,
           provenance: [],
         }
       : {
@@ -1686,7 +1745,8 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
           abstain: false,
           rationale:
             `${impactedIds.size} node(s) reached, with ${unresolvedNodes} unresolved `
-            + `and ${lowerConfidencePaths} non-deterministic path(s).`,
+            + `and ${lowerConfidencePaths} non-deterministic path(s)`
+            + (errorDiagnostics > 0 ? `, and ${errorDiagnostics} error(s) reported on them.` : "."),
           provenance: [],
         };
 
@@ -1709,6 +1769,7 @@ function buildImpactResponse(graph: KnowledgeGraph, sourceNode: GraphNode, maxDe
       unresolvedNodes,
       lowerConfidencePaths,
       diagnostics: relevantDiagnostics.length,
+      errorDiagnostics,
     },
     evidence,
     impactedByDepth,
@@ -3417,8 +3478,12 @@ export async function handleTool(
             `No references to \`${varName}\` found in ${filePath}.`,
             [{ raw: filePath }],
           );
+      // Read off the file as it is; only a newer version can make it out of date.
       return JSON.stringify(
-        { variable: varName, file: filePath, evidence: traceEnvelope, references: refs },
+        current(
+          { variable: varName, file: filePath, evidence: traceEnvelope, references: refs },
+          fileFreshness(wiki, filePath, { live: true }),
+        ),
         null,
         2,
       );
@@ -3434,7 +3499,8 @@ export async function handleTool(
       const graph = await loadCompiledGraph(wiki, language);
       const sourceNode = resolveImpactNode(graph, requestedNode, kind);
       const response = buildImpactResponse(graph, sourceNode, maxDepth);
-      return JSON.stringify(response, null, 2);
+      const read = language ? graphPlugins(wiki, language) : workspacePlugins(wiki).list().map((p) => p.id);
+      return JSON.stringify(current(response, graphFreshness(wiki, read, response)), null, 2);
     }
 
     case "code_procedure_flow": {
@@ -3460,7 +3526,11 @@ export async function handleTool(
             `${filePath} has no sections or paragraphs in the parsed model.`,
             [{ raw: filePath }],
           );
-      return JSON.stringify({ ...response, evidence }, null, 2);
+      return JSON.stringify(
+        current({ ...response, evidence: withParseErrors(evidence, model, filePath) }, fileFreshness(wiki, filePath)),
+        null,
+        2,
+      );
     }
 
     case "code_field_lineage":
@@ -3538,7 +3608,7 @@ export async function handleTool(
               `No ${direction} dataflow edges from \`${startField}\` in ${filePath}.`,
               [{ raw: filePath }],
             );
-        return JSON.stringify({
+        return JSON.stringify(current({
           file: filePath,
           field: startField,
           direction,
@@ -3546,8 +3616,8 @@ export async function handleTool(
           total_fields: allVisited.length,
           total_edges: totalEdges,
           levels,
-          evidence,
-        }, null, 2);
+          evidence: withParseErrors(evidence, model, filePath),
+        }, fileFreshness(wiki, filePath)), null, 2);
       }
 
       let edges = allEdges;
@@ -3565,12 +3635,12 @@ export async function handleTool(
             `No dataflow edges match ${filterDesc} in ${filePath}.`,
             [{ raw: filePath }],
           );
-      return JSON.stringify({
+      return JSON.stringify(current({
         file: filePath,
         total: edges.length,
         edges: edges.map(formatEdge),
-        evidence,
-      }, null, 2);
+        evidence: withParseErrors(evidence, model, filePath),
+      }, fileFreshness(wiki, filePath)), null, 2);
     }
 
     // ═══ KNOWLEDGE INGESTION ═══

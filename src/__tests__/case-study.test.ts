@@ -102,7 +102,33 @@ describe("the COBOL batch case study", () => {
     // call-graph, field-lineage, programs/paycalc, system-map, batch-flow
     expect(due[0]!.dependents).toBe(5);
 
+    // Until it is parsed, what the graph says of PAYCALC describes the earlier version.
+    const stale = (await call("code_query", { query_type: "impact", node_id: "EMP-REC" })) as Impact & {
+      freshness: { current: boolean; total: number; files: Array<{ raw: string; rests_on: boolean; reason: string; action: string }> };
+    };
+    expect(stale.evidence.confidence).toBe("weak");
+    expect(stale.freshness).toEqual({
+      current: false,
+      total: 1,
+      files: [{
+        raw: "PAYCALC_v2.cbl",
+        rests_on: true,
+        reason: "raw/PAYCALC_v2.cbl is a newer version of raw/PAYCALC.cbl, the version parsed: the graph describes the earlier one.",
+        action: 'code_parse path:"PAYCALC_v2.cbl", then ask again.',
+      }],
+    });
+    const staleLineage = (await call("code_query", { query_type: "field_lineage", field_name: "EMP-SALARY" })) as {
+      evidence: { confidence: string; rationale: string };
+      freshness?: { files: Array<{ raw: string }> };
+    };
+    expect(staleLineage.evidence.confidence).not.toBe("strong");
+    expect(staleLineage.evidence.rationale).toContain("Not current: raw/PAYCALC_v2.cbl is a newer version");
+    expect(staleLineage.freshness?.files.map((f) => f.raw)).toEqual(["PAYCALC_v2.cbl"]);
+
     await handleTool(wiki, "code_parse", { path: "PAYCALC_v2.cbl" });
+    const fresh = (await call("code_query", { query_type: "impact", node_id: "EMP-REC" })) as Impact & { freshness?: unknown };
+    expect(fresh.evidence.confidence).toBe("strong");
+    expect(fresh.freshness).toBeUndefined();
     expect(buildWorklist(wiki, { kind: "parse" }).items).toEqual([]);
     expect(buildWorklist(wiki, { kind: "rewrite" }).items).toEqual([]);
 

@@ -69,7 +69,8 @@ The envelope's `confidence` field has **the same semantics** across tools, but t
 | `wiki_read("explicit/path.md")`    | only the page's own metadata (sources count, `synthesis` flag, last edit time)     |
 | `wiki_graph`                       | hop count: a direct `[[link]]` is strong; 2+ hops is weak / inferred; nothing found or depth cap hit abstains |
 | `code_query field_lineage`         | maps from the lineage entry's tier (Caveat 3)                                      |
-| `code_query impact`                | per-edge: `deterministic` from graph evidence; lower-confidence-path → weak        |
+| `code_query impact`                | per-edge: `deterministic` from graph evidence; lower-confidence-path or an error on a reached node → weak |
+| `code_query`, not current          | read off code not parsed as it is now (newer version, changed, never parsed) → at most weak, with `freshness` |
 | `code_query trace_variable`        | strong when the variable resolves; weak when only loose name match                 |
 
 ## Lineage-tier ↔ envelope mapping (Caveat 3)

@@ -430,11 +430,13 @@ Query parsed code knowledge.
 }
 ```
 
+Every result carries `evidence`. When what it was read off is not the code as it is now (a file with a newer version not parsed, changed after it was parsed, or never parsed), `evidence` is at most `weak` and `freshness: { current: false, total, files: [{ raw, reason, action, rests_on }] }` names the files to `code_parse`; without `freshness` the result is current.
+
 **query_type: trace_variable** — Traces all references to a variable in a parsed source file.
 Returns: `{ variable, file, references: [...] }`
 
 **query_type: impact** — Queries the compiled knowledge graph for downstream impact. Requires a compiled knowledge-graph artifact (run `code_parse` on COBOL or JCL files first). Without `language`, COBOL and JCL are read together: `copybook:X` → programs → steps (`step:JOB.STEP`, or `step:JOB.STEP.PROCSTEP` inside a PROC) → jobs (`job:JOB`); `dataset:PROD.MASTER` → the steps whose DD names it, their jobs, and the programs whose file is assigned to that DD. A temporary dataset is `dataset:&&NAME@JOB`.
-Returns: `{ query, source, summary, impactedByDepth: [...], diagnostics }`
+Returns: `{ query, source, summary: { affectedNodes, depths, unresolvedNodes, lowerConfidencePaths, diagnostics, errorDiagnostics }, evidence, impactedByDepth: [...], diagnostics, freshness? }`. `strong` only when every edge is deterministic, every node resolved, no error was reported on them, and every code file is parsed as it is.
 
 **query_type: procedure_flow** — Returns section/paragraph PERFORM flow for one source file.
 Returns: `{ path, procedure?, flow: [...] }`

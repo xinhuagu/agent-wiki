@@ -2,7 +2,7 @@
 
 agent-wiki analyzes source code through a **plugin system**. Each language plugin parses its own source files, but every plugin emits the same shared `NormalizedCodeModel` that the wiki, query, and graph layers consume. The COBOL plugin is the first reference implementation; new languages are added by implementing the `CodeAnalysisPlugin` interface.
 
-Plugins are optional. The core never imports one: a workspace names the plugins it uses (`plugins: [cobol, jcl]` in `.agent-wiki.yaml`, or `AGENT_WIKI_PLUGINS`), and only those are loaded, the first time a tool runs (`src/plugins.ts`). `code_parse` and `code_query` are listed only in a workspace that uses one. A workspace that names none and already has `raw/parsed/<id>/` from an earlier version keeps those plugins, and `agent-wiki status` says so. See [Configuration](configuration.md#language-plugins) and the [COBOL case study](case-studies/cobol-batch.md).
+Plugins are optional. The core never imports one: a workspace names the plugins it uses (`plugins: [cobol, jcl]` in `.agent-wiki.yaml`, or `AGENT_WIKI_PLUGINS`), and only those are loaded, the first time a tool runs (`src/plugins.ts`). `code_parse` and `code_query` are listed only in a workspace that uses one. A workspace that names none uses none, also when `raw/parsed/<id>/` has output from an earlier version; `agent-wiki status` then says which plugins that output is from and how to turn them on. See [Configuration](configuration.md#language-plugins) and the [COBOL case study](case-studies/cobol-batch.md).
 
 This page walks through how a single source file becomes wiki pages, JSON artifacts, and a cross-file knowledge graph — using the COBOL plugin as the worked example.
 

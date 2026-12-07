@@ -25,8 +25,14 @@ function quote(text: string): string {
   return `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
+/** A path as a link destination: the characters that would start a fragment or a query,
+ *  end the destination, or read as an escape are percent-encoded. A JCL name may hold #. */
+function linkTarget(path: string): string {
+  return path.replace(/[%#?()<>[\]\\ ]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
+}
+
 function link(from: string, to: string, label: string): string {
-  return `[${label}](${posix.relative(posix.dirname(from), to)})`;
+  return `[${label}](${linkTarget(posix.relative(posix.dirname(from), to))})`;
 }
 
 function frontmatter(title: string, type: string, tags: string[], sources: string[]): string[] {
@@ -82,8 +88,9 @@ function runsWhen(step: JclStep): string {
   return parts.length ? parts.join("; ") : "always";
 }
 
-/** Which way a DD moves data: from DISP or PATHOPTS, and where they leave it open (DISP=OLD,
- *  PATHOPTS=ORDWR) from how the program opens the file. */
+/** Which way a DD moves data. How the step's program opens the file says it, where the COBOL
+ *  graph has that: DISP says how the dataset is allocated and shared, not which way data goes.
+ *  Without it, DISP or PATHOPTS; where they leave it open (OLD, ORDWR), both or neither. */
 export function ddDirection(dd: JclDD, step: JclStep, programs: Map<string, CobolProgramInfo>): { writes: boolean; reads: boolean } {
   const opened = (): { writes: boolean; reads: boolean } | null => {
     const modes = new Set<string>();
@@ -98,6 +105,8 @@ export function ddDirection(dd: JclDD, step: JclStep, programs: Map<string, Cobo
       reads: modes.has("INPUT") || modes.has("I-O"),
     };
   };
+  const byProgram = opened();
+  if (byProgram) return byProgram;
   switch (dd.use) {
     case "reads":
       return { writes: false, reads: true };
@@ -106,10 +115,7 @@ export function ddDirection(dd: JclDD, step: JclStep, programs: Map<string, Cobo
     case "writes":
       return { writes: true, reads: false };
     case "updates":
-      // Opened for reading and writing: the program says which it does, else both.
-      return opened() ?? { writes: true, reads: true };
-    case "exclusive":
-      return opened() ?? { writes: false, reads: false };
+      return { writes: true, reads: true };
     default:
       return { writes: false, reads: false };
   }
@@ -481,7 +487,7 @@ export function generateBatchFlowPage(
 
   lines.push("## Datasets passed between jobs");
   lines.push("");
-  lines.push("A dataset one job writes (DISP NEW or MOD, or OLD opened for output) and another job reads (DISP SHR, or OLD opened for input); for a UNIX file, as PATHOPTS opens it. The order the jobs run in is set by the scheduler, not by the JCL.");
+  lines.push("A dataset one job writes and another job reads, as the program opens the file; where no parsed COBOL program says, as DISP allocates it (NEW or MOD writes, SHR reads) or, for a UNIX file, as PATHOPTS opens it. The order the jobs run in is set by the scheduler, not by the JCL.");
   lines.push("");
   if (handoffs.length === 0) {
     lines.push("None found.");

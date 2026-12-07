@@ -296,7 +296,7 @@ As built (`src/jcl/`):
 - Pages:
   - The job page has steps (program, PROC, when the step runs), every dataset with DISP and use, DD tables with what the job overrode or added, in-stream data (first 40 lines), PROCs, INCLUDE members, and the diagnostics that name the job.
   - The PROC page has parameters and defaults, steps with the default datasets, and the jobs that call it.
-  - `jcl/batch-flow.md` has every job, the datasets one job writes and another reads (with a Mermaid diagram up to 80 edges), and every dataset with its writers and readers. A DISP of OLD counts as a write or a read only when the program's OPEN modes say which.
+  - `jcl/batch-flow.md` has every job, the datasets one job writes and another reads (with a Mermaid diagram up to 80 edges), and every dataset with its writers and readers. Which way a step uses a dataset comes from the program's OPEN modes where the COBOL graph has them, whatever the DISP; otherwise from DISP (NEW or MOD writes, SHR reads, OLD neither) or PATHOPTS. Page links percent-encode a `#` in a job or PROC name.
 - Tests: `src/jcl/__tests__/` covers parser, interpreter and end-to-end cases, and checks that the graph and pages come out the same whether COBOL or JCL is parsed first, and in a `batch`.
 
 ### Phase 3: Data usage and lineage — **delivered for COBOL side**

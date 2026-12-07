@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { parseJcl } from "../parser.js";
 import { buildFileModel, buildLibrary, interpretJobs, interpretProc, parseDataset, parseDisp, dispUse, substituteSymbols } from "../model.js";
+import type { CobolProgramInfo } from "../graph.js";
 import type { JclDiagnostic, JclJob } from "../types.js";
 import { ddDirection, generateBatchFlowPage, generateJobPage, generateProcPage } from "../wiki-gen.js";
+import { resolveBundlePath } from "../../okf-compat.js";
 
 function jobsOf(files: Record<string, string>, jobFile: string): { jobs: JclJob[]; diagnostics: JclDiagnostic[] } {
   const asts = Object.entries(files).map(([name, text]) => parseJcl(text, name));
@@ -342,6 +344,44 @@ describe("PROCs", () => {
     expect(ddDirection(dd(writer, "RW"), writer.steps[0]!, new Map())).toEqual({ writes: true, reads: true });
     const flow = generateBatchFlowPage([writer, reader], [], new Map(), 0).content;
     expect(flow).toMatch(/\| `\/u\/app\/data` \|[^\n]*W\.S[^\n]*R\.S/);
+  });
+
+  it("takes a dataset's direction from how the program opens it, whatever DISP says", () => {
+    const files = {
+      "W.jcl": lines("//WRITE JOB", "//S EXEC PGM=WRITER", "//OUT DD DSN=PROD.DATA,DISP=SHR"),
+      "R.jcl": lines("//READ JOB", "//S EXEC PGM=READER", "//IN DD DSN=PROD.DATA,DISP=SHR"),
+      "N.jcl": lines("//NEW JOB", "//S EXEC PGM=LOADER", "//IN DD DSN=PROD.SEED,DISP=(NEW,CATLG)"),
+    };
+    const writer = jobsOf(files, "W.jcl").jobs[0]!;
+    const reader = jobsOf(files, "R.jcl").jobs[0]!;
+    const loader = jobsOf(files, "N.jcl").jobs[0]!;
+    const opens = (ddname: string, mode: string): CobolProgramInfo => ({ resolved: true, files: [{ file: "F", assign: ddname, ddname, openModes: [mode], line: 1 }] });
+    const programs = new Map([
+      ["WRITER", opens("OUT", "OUTPUT")],
+      ["READER", opens("IN", "INPUT")],
+      ["LOADER", opens("IN", "INPUT")],
+    ]);
+    const first = (job: JclJob) => job.steps[0]!.dds[0]!;
+    expect(ddDirection(first(writer), writer.steps[0]!, programs)).toEqual({ writes: true, reads: false });
+    expect(ddDirection(first(reader), reader.steps[0]!, programs)).toEqual({ writes: false, reads: true });
+    expect(ddDirection(first(loader), loader.steps[0]!, programs)).toEqual({ writes: false, reads: true });
+    // Without the programs' OPEN modes, DISP is all there is.
+    expect(ddDirection(first(writer), writer.steps[0]!, new Map())).toEqual({ writes: false, reads: true });
+    expect(ddDirection(first(loader), loader.steps[0]!, new Map())).toEqual({ writes: true, reads: false });
+    const flow = generateBatchFlowPage([writer, reader], [], programs, 0).content;
+    expect(flow).toMatch(/\| `PROD\.DATA` \|[^\n]*WRITE\.S[^\n]*READ\.S/);
+  });
+
+  it("encodes a name's # in the links to its page, and the link reaches that page", () => {
+    const files = {
+      "PAY.jcl": lines("//PAY#1 JOB", "//S EXEC PAY@P"),
+      "PAY@P.proc": lines("//PAY@P PROC", "//S EXEC PGM=RPT", "//  PEND"),
+    };
+    const job = jobsOf(files, "PAY.jcl").jobs[0]!;
+    const flow = generateBatchFlowPage([job], [], new Map(), 0);
+    expect(flow.content).toContain("[PAY#1](jobs/pay%231.md)");
+    expect(flow.content).toContain("[PAY@P](procs/pay@p.md)");
+    expect(resolveBundlePath("jobs/pay%231.md", flow.path)).toBe("jcl/jobs/pay#1.md");
   });
 
   it("puts the job's in-stream data in place of a PROC's dataset, path or SYSOUT", () => {

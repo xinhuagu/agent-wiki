@@ -33,6 +33,7 @@ import { SearchEngine, type SearchResult, type SearchConfig, DEFAULT_SEARCH_CONF
 import { extractText, extractDocument, guessMime } from "./extraction.js";
 import { appendUnsupportedWriteEvent, appendWriteEvent } from "./evidence-write-log.js";
 import { claimTokens, dateClaimSubject, mentionsName, resolveReferent, sentenceEnd, sentenceStart } from "./claim-text.js";
+import { rawVersionOf } from "./raw-version.js";
 export { claimTokens, dateClaimSubject, resolveReferent } from "./claim-text.js";
 import {
   affirmedClaims, frontmatterValues, negatedIndex, numberClaims, pageIdentities, pageSentences, pageSubject,
@@ -205,14 +206,6 @@ function carriedSourceDrift(fm: Record<string, unknown>): SourceDriftEntry[] {
     out.push({ source: resource, reason, sealedSha: "" });
   }
   return out;
-}
-
-/** Split "dir/report_v3.xlsx" into its version chain ("dir/report" + ".xlsx") and number. */
-function rawVersionOf(rawPath: string): { chain: string; version: number } {
-  const ext = extname(rawPath);
-  const base = rawPath.slice(0, rawPath.length - ext.length);
-  const m = base.match(/^(.+?)_v(\d+)$/);
-  return m ? { chain: m[1]! + ext, version: parseInt(m[2]!, 10) } : { chain: base + ext, version: 1 };
 }
 
 /** True for a page written by `wiki_admin` `reconcile`: it quotes both sides of a

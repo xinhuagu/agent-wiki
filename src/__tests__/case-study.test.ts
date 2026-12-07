@@ -100,5 +100,76 @@ describe("the COBOL batch case study", () => {
     // Rewriting means parsing the new version.
     await handleTool(wiki, "code_parse", { path: "PAYCALC_v2.cbl" });
     expect(buildWorklist(wiki, { kind: "rewrite" }).items).toEqual([]);
+
+    // The new version replaces the old one: PAYCALC_v2.cbl is what PAYCALC is now, and the
+    // old file's parsed form, still in raw/parsed/, no longer describes the system.
+    const graph = cobolGraph();
+    expect(graph.nodes.map((n) => n.id)).toContain("program:TAXCALC2");
+    expect(graph.nodes.map((n) => n.id)).not.toContain("program:TAXCALC");
+    expect(graph.nodes.find((n) => n.id === "program:PAYCALC")?.sourceFile).toBe("PAYCALC_v2.cbl");
+    const after = JSON.stringify(await call("code_query", { query_type: "field_lineage", field_name: "EMP-SALARY" }));
+    expect(after).toContain("PAYCALC_v2.cbl");
+    expect(after).not.toMatch(/"PAYCALC\.cbl"/);
+    expect(readFileSync(join(tmp, "wiki/cobol/call-graph.md"), "utf-8")).not.toMatch(/\bTAXCALC\b(?!2)/);
   });
+
+  it("takes a new version of a copybook or a PROC member as the same member", async () => {
+    appendFileSync(join(tmp, ".agent-wiki.yaml"), "\nplugins: [cobol, jcl]\n");
+    wiki = new Wiki(tmp);
+    const proc = "//PAYPROC  PROC\n//CALC     EXEC PGM=PAYCALC\n//EMPIN    DD DSN=PROD.EMP.MASTER,DISP=SHR\n";
+    wiki.rawAdd("PAYPROC.jcl", { content: proc });
+    wiki.rawAdd("PAYJOB2.jcl", { content: "//PAYJOB2  JOB (ACCT),'PAYROLL VIA PROC',CLASS=A\n//RUN      EXEC PAYPROC\n" });
+    for (const path of [...ORDER, "PAYPROC.jcl", "PAYJOB2.jcl"]) await handleTool(wiki, "code_parse", { path });
+
+    const copybook = readFileSync(join(SOURCES, "EMP-REC.cpy"), "utf-8");
+    wiki.rawAdd("EMP-REC.cpy", { content: `${copybook.trimEnd()}\n`.replace(/\n$/, "\n      *> v2\n"), autoVersion: true });
+    wiki.rawAdd("PAYPROC.jcl", { content: proc.replace("PGM=PAYCALC", "PGM=PAYRPT"), autoVersion: true });
+    const program = readFileSync(join(SOURCES, "PAYCALC.cbl"), "utf-8").replace('CALL "TAXCALC"', 'CALL "TAXCALC2"');
+    wiki.rawAdd("PAYCALC.cbl", { content: program, autoVersion: true });
+    await handleTool(wiki, "code_parse", { path: "PAYCALC_v2.cbl" });
+    await handleTool(wiki, "code_parse", { path: "EMP-REC_v2.cpy" });
+    await handleTool(wiki, "code_parse", { path: "PAYPROC_v2.jcl" });
+
+    const ids = cobolGraph().nodes.map((n) => n.id);
+    expect(ids).toContain("copybook:EMP-REC");
+    expect(ids.filter((id) => /EMP-REC/i.test(id))).toEqual(["copybook:EMP-REC"]);
+    expect(existsSync(join(tmp, "wiki/cobol/copybooks/emp-rec.md"))).toBe(true);
+    expect(existsSync(join(tmp, "wiki/cobol/copybooks/emp-rec_v2.md"))).toBe(false);
+    expect(readFileSync(join(tmp, "wiki/cobol/copybooks/emp-rec.md"), "utf-8")).toContain("raw/EMP-REC_v2.cpy");
+
+    const impact = (await call("code_query", { query_type: "impact", node_id: "EMP-REC" })) as Impact;
+    const reached = impact.impactedByDepth.flatMap((level) => level.nodes.map((n) => n.node_id));
+    expect(reached).toEqual(expect.arrayContaining(["program:PAYCALC", "program:PAYRPT", "job:PAYJOB"]));
+
+    // The job calls PAYPROC; its new version runs PAYRPT, not PAYCALC.
+    const jcl = JSON.parse(readFileSync(join(tmp, "raw/parsed/jcl/knowledge-graph.json"), "utf-8")) as Graph;
+    const runs = jcl.edges.filter((e) => e.from.startsWith("step:PAYJOB2.") && e.to.startsWith("program:")).map((e) => e.to);
+    expect(runs).toEqual(["program:PAYRPT"]);
+    expect(jcl.diagnostics.map((d) => d.message).join("\n")).not.toMatch(/PAYPROC/);
+    expect(existsSync(join(tmp, "wiki/jcl/procs/payproc_v2.md"))).toBe(false);
+    expect(readFileSync(join(tmp, "wiki/jcl/procs/payproc.md"), "utf-8")).toContain("PAYPROC_v2.jcl");
+
+    // Parsing an old version again refreshes its parsed form, but its pages are the new
+    // version's now: they stay as they are. (A PROC page is the JCL graph's, rebuilt from
+    // the new version.)
+    for (const path of ["EMP-REC.cpy", "PAYPROC.jcl", "PAYCALC.cbl"]) {
+      const result = (await call("code_parse", { path })) as { wikiPages: string[]; newerVersion?: string; note?: string };
+      expect(result.newerVersion, path).toBe(path.replace(".", "_v2."));
+      expect(result.note, path).toContain("not written");
+      expect(result.wikiPages, path).not.toContain("cobol/copybooks/emp-rec.md");
+    }
+    expect(readFileSync(join(tmp, "wiki/cobol/copybooks/emp-rec.md"), "utf-8")).not.toContain("raw/EMP-REC.cpy");
+    expect(readFileSync(join(tmp, "wiki/jcl/procs/payproc.md"), "utf-8")).toContain("PAYPROC_v2.jcl");
+    expect(readFileSync(join(tmp, "wiki/cobol/programs/paycalc.md"), "utf-8")).toContain("raw/PAYCALC_v2.cbl");
+    expect(cobolGraph().nodes.find((n) => n.id === "copybook:EMP-REC")?.sourceFile).toBe("EMP-REC_v2.cpy");
+  });
+
+  type Graph = {
+    nodes: Array<{ id: string; sourceFile?: string }>;
+    edges: Array<{ from: string; to: string }>;
+    diagnostics: Array<{ message: string }>;
+  };
+
+  const cobolGraph = (): Graph =>
+    JSON.parse(readFileSync(join(tmp, "raw/parsed/cobol/knowledge-graph.json"), "utf-8")) as Graph;
 });

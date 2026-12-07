@@ -127,6 +127,21 @@ describe("number claims", () => {
     expect(numberClaims(claimProseOf(text), units)).toEqual([]);
   });
 
+  it("does not read code in any fence CommonMark allows: indented, longer, or left open", () => {
+    const blanked = (text: string) => proseOf(text).trim();
+    expect(blanked("  ```\n  Tool T cannot run offline.\n  ```")).toBe("");
+    expect(blanked("   ~~~ sh\nTool T cannot run offline.\n   ~~~")).toBe("");
+    // A longer fence closes only on one at least as long; the shorter line is code.
+    expect(blanked("````\n```\nTool T cannot run offline.\n````")).toBe("");
+    // A fence never closed runs to the end of the page.
+    expect(blanked("Intro.\n\n```\nTool T cannot run offline.")).toBe("Intro.");
+    expect(polarClaims(claimProseOf("  ```\n  Tool T cannot run offline.\n  ```"), "tool t").claims).toEqual([]);
+    // A line opening with backticks that it closes again is inline code, not a fence.
+    expect(blanked("```x``` is inline.\n\nTool T cannot run offline.")).toMatch(/Tool T cannot run offline\.$/);
+    // Four spaces is an indented code block's line, not a fence; the prose after it is read.
+    expect(polarClaims(claimProseOf("    ```\n\nTool T cannot run offline."), "tool t").claims).toHaveLength(1);
+  });
+
   it("does not read a sentence with inline code, which says less without it", () => {
     // Without the code both would be "Tool T can use", one of them denied.
     expect(polarClaims(claimProseOf("Tool T can use `Postgres`."), "tool t").claims).toEqual([]);

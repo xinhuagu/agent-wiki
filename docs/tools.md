@@ -236,6 +236,7 @@ derived_from: [concept-yolo.md, concept-ssd.md, concept-rcnn.md]
 | **CJK tokenization** | `Intl.Segmenter` word segmentation + 2/3-gram fallback for Chinese, Japanese, Korean text |
 | **Exact phrase boost** | Full query phrase in title (+8), slug (+6), or body (+3) |
 | **Postings union** | Only scores documents containing at least one query term — skips the rest of the corpus |
+| **Pages written, not generated** | `index.md`, `log.md`, `timeline.md`, `evidence-report.md` and folder `index.md` files are not searched: they repeat or log what the pages say, and as hits they would crowd out the page that holds the answer. Read them with `wiki_read`. |
 
 ### Ranking by currency
 

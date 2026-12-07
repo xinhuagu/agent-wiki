@@ -25,9 +25,8 @@ This package is **physically and functionally independent** from
 After publishing, three equivalent ways to launch:
 
 ```bash
-# 1. Through the core CLI (thin handoff — installs nothing in core, resolves
-#    and spawns this package at runtime). Needs both packages installed.
-npm install -g @agent-wiki/cli @agent-wiki/graph-viewer
+# 1. Through the core CLI, which ships its own copy of the viewer:
+npm install -g @agent-wiki/cli
 agent-wiki web --wiki-path ./wiki --open
 
 # 2. Standalone binary, after installing this package:

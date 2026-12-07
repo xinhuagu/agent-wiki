@@ -20,6 +20,7 @@ import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
 import { runServer, handleTool } from "./server.js";
 import { VERSION } from "./version.js";
+import { copySkillReferences } from "./skill-install.js";
 import {
   formatDemoCreated, formatRawAdd, formatSearch, formatStatus, formatWorklist,
   type RawAddOutput, type SearchOutput, type WorklistOutput,
@@ -608,10 +609,7 @@ program
       mkdirSync(join(pluginDir, "skills", "agent-wiki", "references"), { recursive: true });
       cpSync(join(srcPlugin, "plugin.json"), join(pluginDir, ".claude-plugin", "plugin.json"));
       installSkill(join(srcSkills, "SKILL.md"), destSkill);
-      const refsDir = join(srcSkills, "references");
-      if (existsSync(join(refsDir, "tools-reference.md"))) {
-        cpSync(join(refsDir, "tools-reference.md"), join(pluginDir, "skills", "agent-wiki", "references", "tools-reference.md"));
-      }
+      copySkillReferences(srcSkills, join(pluginDir, "skills", "agent-wiki"));
 
       console.log(`  ${pluginDir}/`);
       console.log("\nEnable in Claude Code:");

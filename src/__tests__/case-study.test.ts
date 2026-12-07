@@ -124,6 +124,9 @@ describe("the COBOL batch case study", () => {
     const copybook = readFileSync(join(SOURCES, "EMP-REC.cpy"), "utf-8");
     wiki.rawAdd("EMP-REC.cpy", { content: `${copybook.trimEnd()}\n`.replace(/\n$/, "\n      *> v2\n"), autoVersion: true });
     wiki.rawAdd("PAYPROC.jcl", { content: proc.replace("PGM=PAYCALC", "PGM=PAYRPT"), autoVersion: true });
+    const program = readFileSync(join(SOURCES, "PAYCALC.cbl"), "utf-8").replace('CALL "TAXCALC"', 'CALL "TAXCALC2"');
+    wiki.rawAdd("PAYCALC.cbl", { content: program, autoVersion: true });
+    await handleTool(wiki, "code_parse", { path: "PAYCALC_v2.cbl" });
     await handleTool(wiki, "code_parse", { path: "EMP-REC_v2.cpy" });
     await handleTool(wiki, "code_parse", { path: "PAYPROC_v2.jcl" });
 
@@ -145,6 +148,20 @@ describe("the COBOL batch case study", () => {
     expect(jcl.diagnostics.map((d) => d.message).join("\n")).not.toMatch(/PAYPROC/);
     expect(existsSync(join(tmp, "wiki/jcl/procs/payproc_v2.md"))).toBe(false);
     expect(readFileSync(join(tmp, "wiki/jcl/procs/payproc.md"), "utf-8")).toContain("PAYPROC_v2.jcl");
+
+    // Parsing an old version again refreshes its parsed form, but its pages are the new
+    // version's now: they stay as they are. (A PROC page is the JCL graph's, rebuilt from
+    // the new version.)
+    for (const path of ["EMP-REC.cpy", "PAYPROC.jcl", "PAYCALC.cbl"]) {
+      const result = (await call("code_parse", { path })) as { wikiPages: string[]; newerVersion?: string; note?: string };
+      expect(result.newerVersion, path).toBe(path.replace(".", "_v2."));
+      expect(result.note, path).toContain("not written");
+      expect(result.wikiPages, path).not.toContain("cobol/copybooks/emp-rec.md");
+    }
+    expect(readFileSync(join(tmp, "wiki/cobol/copybooks/emp-rec.md"), "utf-8")).not.toContain("raw/EMP-REC.cpy");
+    expect(readFileSync(join(tmp, "wiki/jcl/procs/payproc.md"), "utf-8")).toContain("PAYPROC_v2.jcl");
+    expect(readFileSync(join(tmp, "wiki/cobol/programs/paycalc.md"), "utf-8")).toContain("raw/PAYCALC_v2.cbl");
+    expect(cobolGraph().nodes.find((n) => n.id === "copybook:EMP-REC")?.sourceFile).toBe("EMP-REC_v2.cpy");
   });
 
   type Graph = {

@@ -29,7 +29,8 @@ import { runEvidenceReport } from "./evidence-report.js";
 import { migrateExistingPagesForEvidence } from "./evidence-migration.js";
 import { absentDeterministic, strongDeterministic, type EvidenceEnvelope } from "./evidence.js";
 import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
-import { join, resolve, basename, extname } from "node:path";
+import { join, resolve, basename, extname, posix } from "node:path";
+import { rawVersionOf } from "./raw-version.js";
 import { createHash } from "node:crypto";
 import { Wiki, type ToolSet, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
@@ -1049,6 +1050,27 @@ function normalizeProcedureKind(raw?: string): "section" | "paragraph" | undefin
  *  without its extension. */
 function parsedArtifactStem(plugin: CodeAnalysisPlugin, filePath: string): string {
   return plugin.artifactStem ? plugin.artifactStem(filePath) : filePath.replace(/\.[^.]+$/, "");
+}
+
+/**
+ * A newer version of `filePath` (`name_v2.ext` for `name.ext`) that is parsed already, if
+ * there is one. Its pages describe the system: the graph and lineage are built from it, so
+ * parsing the older file again must not write the older file's pages over them.
+ */
+function newerParsedVersion(wiki: Wiki, plugin: CodeAnalysisPlugin, filePath: string): string | null {
+  const { chain, version } = rawVersionOf(filePath);
+  const dir = posix.dirname(filePath);
+  const absDir = join(wiki.config.rawDir, dir);
+  if (!existsSync(absDir)) return null;
+  let newest: { file: string; version: number } | null = null;
+  for (const name of readdirSync(absDir)) {
+    const other = dir === "." ? name : posix.join(dir, name);
+    const v = rawVersionOf(other);
+    if (v.chain !== chain || v.version <= version || (newest && v.version <= newest.version)) continue;
+    const parsed = join(wiki.config.rawDir, "parsed", plugin.id, `${parsedArtifactStem(plugin, other)}.normalized.json`);
+    if (existsSync(parsed)) newest = { file: other, version: v.version };
+  }
+  return newest?.file ?? null;
 }
 
 async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<NormalizedCodeModel> {
@@ -3128,11 +3150,15 @@ export async function handleTool(
         wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.model.json`, JSON.stringify(langModel, null, 2));
       }
 
-      // Write wiki pages
+      // Write wiki pages, unless a newer version of the file is parsed already: then the
+      // pages are that version's, and this pass only refreshes the parsed form.
       const writtenPages: string[] = [];
-      for (const page of wikiPages) {
-        wiki.write(page.path, page.content, `raw/${filePath}`);
-        writtenPages.push(page.path);
+      const newer = newerParsedVersion(wiki, plugin, filePath);
+      if (!newer) {
+        for (const page of wikiPages) {
+          wiki.write(page.path, page.content, `raw/${filePath}`);
+          writtenPages.push(page.path);
+        }
       }
 
       // Rebuild aggregate pages (e.g. call graph) from all parsed models
@@ -3227,6 +3253,11 @@ export async function handleTool(
         wikiPages: [...new Set(writtenPages)],
         evidence,
       };
+      if (newer) {
+        output.newerVersion = newer;
+        output.note = `raw/${newer} is a newer version of raw/${filePath} and is parsed already: its pages describe the system, `
+          + `so ${filePath}'s parsed form was refreshed and its own pages were not written. Graphs and lineage use ${newer}.`;
+      }
       if (variableTrace) {
         output.variableTrace = variableTrace;
       }

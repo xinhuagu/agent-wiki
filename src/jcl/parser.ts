@@ -213,7 +213,8 @@ export function parseJcl(source: string, sourceFile: string): JclAst {
       const kind = instreamKind(operands);
       if (kind) {
         const dlm = delimiterOf(operands) ?? "/*";
-        const data = collectInstream(lines, i, { dlm, stopAtSlashes: kind === "*" && dlm === "/*" }, record);
+        // DD * ends at the next statement whatever its delimiter (JES2); only DD DATA reads `//` records as data.
+        const data = collectInstream(lines, i, { dlm, stopAtSlashes: kind === "*" }, record);
         statement.instream = data.instream;
         i = data.next;
       }

@@ -119,6 +119,12 @@ describe("formatCellNumber", () => {
     [42, "(000) 000-0000", "(000) 000-0042"],
     [123456789, "000-00-0000", "123-45-6789"],
     [3.14159, '0.00" "00', "3.14 16"],
+    // Engineering notation: with n integer slots in the mantissa, the exponent is a multiple of n.
+    [12345, "##0.0E+0", "12.3E+3"],
+    [0.00012345, "##0.0E+0", "123.5E-6"],
+    [999.96, "##0.0E+0", "1.0E+3"],
+    [1234567, "##0.00E+00", "1.23E+06"],
+    [0, "##0.0E+0", "0.0E+0"],
   ])("%s with %s → %s", (value, format, expected) => {
     expect(formatCellNumber(value, format)).toBe(expected);
   });
@@ -273,6 +279,13 @@ describe("readXlsx", () => {
     const book = readXlsx(zip.toBuffer());
     expect(book.sheetNames).toEqual(["Q1 > Q2"]);
     expect(book.sheets.map((s) => s.csv)).toEqual(["7"]);
+  });
+
+  it("does not read tags inside comments, processing instructions or CDATA", () => {
+    const rows = '<row r="1"><c r="A1"><v>42</v></c><!-- <c r="A1"><v>999</v></c> -->' +
+      '<?note <c r="B1"><v>5</v></c> ?><![CDATA[ <c r="C1"><v>6</v></c> ]]><c r="D1"><v>7</v></c></row>' +
+      '<!-- never closed <row r="2"><c r="A2"><v>8</v></c></row>';
+    expect(csv(workbook([{ name: "Notes", rows }]))).toEqual(["42,,,7"]);
   });
 
   it("reads XML parts written in UTF-16", () => {

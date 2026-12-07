@@ -78,7 +78,7 @@ function nameEnd(text: string, i: number, end: number): number {
  * attribute value may hold one, so the text is not a tag. Scanned by index, each character
  * once: a pattern that can split a run of letters between tag name and attributes tries
  * every split when no ">" follows, which a crafted part makes take minutes. Comments,
- * processing instructions and CDATA are not tags here.
+ * processing instructions and CDATA sections are skipped whole.
  */
 function* tags(xml: string): Generator<Tag> {
   const n = xml.length;
@@ -87,7 +87,16 @@ function* tags(xml: string): Generator<Tag> {
     let start = close ? lt + 2 : lt + 1;
     let end = nameEnd(xml, start, n);
     if (end === start) {
-      lt = xml.indexOf("<", lt + 1);
+      // A comment, processing instruction or CDATA section is skipped whole: what it holds is
+      // not markup, and a commented-out cell must not be read.
+      const closer = xml.startsWith("<!--", lt) ? "-->" : xml.startsWith("<![CDATA[", lt) ? "]]>" : xml.startsWith("<?", lt) ? "?>" : null;
+      if (closer) {
+        const stop = xml.indexOf(closer, lt + 2);
+        if (stop === -1) return;
+        lt = xml.indexOf("<", stop + closer.length);
+      } else {
+        lt = xml.indexOf("<", lt + 1);
+      }
       continue;
     }
     // <x:row>: the local name follows the prefix.
@@ -399,17 +408,27 @@ function excelFixed(magnitude: number, decimals: number): string {
 }
 
 /** `magnitude` (not negative) in scientific form with `decimals` decimals, rounded as
- *  excelFixed rounds: 1.005 → "1.01" and 0. */
-function excelExponential(magnitude: number, decimals: number): { mantissa: string; exp: number } {
-  const { digits, exp } = significantDigits(magnitude);
-  let rounded = roundDigits(digits, decimals + 1);
-  let e = exp;
-  if (rounded.length > decimals + 1) {
-    rounded = rounded.slice(0, decimals + 1); // 9.995 → 10.00: one more power of ten
-    e++;
+ *  excelFixed rounds: 1.005 → "1.01" and 0. `intSlots` is the number of digit slots
+ *  before the mantissa's decimal point. */
+function excelExponential(magnitude: number, decimals: number, intSlots = 1): { mantissa: string; exp: number } {
+  if (magnitude === 0) return { mantissa: decimals > 0 ? `0.${"0".repeat(decimals)}` : "0", exp: 0 };
+  const { digits, exp: first } = significantDigits(magnitude);
+  // With n integer slots (##0.0E+0 has 3) the exponent is a multiple of n, and the mantissa
+  // has 1 to n integer digits: 12345 is 12.3E+3.
+  const n = Math.max(1, intSlots);
+  const place = (power: number) => {
+    const e = Math.floor(power / n) * n;
+    return { e, intDigits: power - e + 1 };
+  };
+  let { e, intDigits } = place(first);
+  let rounded = roundDigits(digits, intDigits + decimals);
+  if (rounded.length > intDigits + decimals) {
+    // 999.96 → 1000.0: the first digit moved up a power of ten.
+    ({ e, intDigits } = place(first + 1));
+    rounded = rounded.slice(0, intDigits + decimals);
   }
-  if (magnitude === 0) e = 0;
-  return { mantissa: decimals > 0 ? `${rounded[0]}.${rounded.slice(1)}` : rounded, exp: e };
+  const int = rounded.slice(0, intDigits);
+  return { mantissa: decimals > 0 ? `${int}.${rounded.slice(intDigits)}` : int, exp: e };
 }
 
 /**
@@ -493,7 +512,8 @@ export function formatCellNumber(value: number, format: string, date1904 = false
 
   let body: string;
   if (exponent >= 0) {
-    const { mantissa, exp: e } = excelExponential(magnitude, maxDecimals);
+    const intSlots = (intCode.match(/[0#?]/g) ?? []).length;
+    const { mantissa, exp: e } = excelExponential(magnitude, maxDecimals, intSlots);
     const expWidth = codeOf(chars.slice(exponent + 2)).match(/^[0#?]+/)?.[0].length ?? 1;
     const sign = e < 0 ? "-" : chars[exponent + 1]!.ch === "+" ? "+" : "";
     body = `${mantissa}E${sign}${String(Math.abs(e)).padStart(expWidth, "0")}`;

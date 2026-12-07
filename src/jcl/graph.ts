@@ -7,7 +7,7 @@
  * Dataset, so a dataset's impact reaches the programs that read or write it.
  */
 
-import { canonicalNodeId, type GraphNode, type KnowledgeGraphBuilder, type SerializedGraph } from "../code-graph.js";
+import { canonicalNodeId, type GraphDiagnostic, type GraphNode, type KnowledgeGraphBuilder, type SerializedGraph } from "../code-graph.js";
 import type { ProgramFile } from "../cobol/graph.js";
 import type { JclDD, JclDiagnostic, JclJob, JclStep } from "./types.js";
 
@@ -308,12 +308,11 @@ export function populateGraphFromJcl(
   }
 
   for (const d of options.diagnostics ?? []) {
-    const diag: { severity: JclDiagnostic["severity"]; message: string; sourceFile?: string; line?: number } = {
-      severity: d.severity,
-      message: d.message,
-    };
+    const diag: GraphDiagnostic = { severity: d.severity, message: d.message };
     if (d.sourceFile) diag.sourceFile = d.sourceFile;
     if (d.line !== undefined) diag.line = d.line;
+    // A PROC that could not be expanded leaves the job short of steps, whatever file the PROC is in.
+    if (d.job) diag.nodes = [canonicalNodeId("Job", d.job)];
     builder.addDiagnostic(diag);
   }
 }

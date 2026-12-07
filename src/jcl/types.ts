@@ -14,6 +14,8 @@ export interface JclDiagnostic {
   line?: number;
   /** File the diagnostic is about, when it is not the file being read (a PROC or INCLUDE member) */
   sourceFile?: string;
+  /** The job being interpreted when the diagnostic was found, even when it is in a PROC or INCLUDE member */
+  job?: string;
 }
 
 /** One JCL statement, continuations joined. */

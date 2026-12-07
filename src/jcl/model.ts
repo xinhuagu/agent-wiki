@@ -181,6 +181,7 @@ function diag(ctx: Ctx, severity: JclDiagnostic["severity"], message: string, li
   if (line !== undefined) d.line = line;
   if (ctx.job && ctx.file !== ctx.job.sourceFile) d.sourceFile = ctx.file;
   else if (!ctx.job) d.sourceFile = ctx.file;
+  if (ctx.job?.name) d.job = ctx.job.name;
   ctx.diagnostics.push(d);
 }
 

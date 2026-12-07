@@ -102,6 +102,8 @@ export interface GraphDiagnostic {
   message: string;
   sourceFile?: string;
   line?: number;
+  /** Nodes the diagnostic is about that its message does not name (the job a PROC could not be expanded in, say). */
+  nodes?: string[];
 }
 
 /** Get all edges from a given node in a built graph. */
@@ -381,7 +383,7 @@ export function mergeGraphs(graphs: SerializedGraph[]): KnowledgeGraph {
   const edges: GraphEdge[] = [];
   const diagnostics: GraphDiagnostic[] = [];
   const edgeKeys = new Set<string>();
-  const diagnosticKeys = new Set<string>();
+  const diagnosticAt = new Map<string, number>();
   for (const graph of graphs) {
     for (const node of graph.nodes ?? []) {
       const existing = nodes.get(node.id);
@@ -405,9 +407,16 @@ export function mergeGraphs(graphs: SerializedGraph[]): KnowledgeGraph {
     }
     for (const diag of graph.diagnostics ?? []) {
       const key = [diag.severity, diag.message, diag.sourceFile ?? "", diag.line ?? ""].join("\u0000");
-      if (diagnosticKeys.has(key)) continue;
-      diagnosticKeys.add(key);
-      diagnostics.push(diag);
+      const at = diagnosticAt.get(key);
+      if (at === undefined) {
+        diagnosticAt.set(key, diagnostics.length);
+        diagnostics.push(diag.nodes ? { ...diag, nodes: [...diag.nodes] } : diag);
+        continue;
+      }
+      // The same PROC error found in two jobs is one diagnostic about both jobs.
+      const kept = diagnostics[at]!;
+      const extra = (diag.nodes ?? []).filter((id) => !kept.nodes?.includes(id));
+      if (extra.length > 0) diagnostics[at] = { ...kept, nodes: [...(kept.nodes ?? []), ...extra] };
     }
   }
   // A placeholder that another graph resolved is no longer unresolved.

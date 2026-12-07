@@ -274,6 +274,37 @@ export function downgradeForSourceDrift(
   };
 }
 
+/** A cited result page that states something otherwise than a raw file it cites. */
+export interface MismatchedResult {
+  /** Path relative to wiki/. */
+  page: string;
+  mismatches: Array<{ source: string; pageSays: string; sourceSays: string }>;
+}
+
+/**
+ * Downgrade a search envelope when a page it cites states something otherwise than a raw
+ * file it cites (src/source-check.ts). `strong` becomes `weak`: the page matches, but on
+ * at least one point it does not say what its own source says. Returns the same envelope
+ * object when no cited page has a mismatch, and leaves an abstaining envelope alone.
+ */
+export function downgradeForSourceMismatch(
+  envelope: EvidenceEnvelope,
+  pages: MismatchedResult[],
+): EvidenceEnvelope {
+  const found = pages.filter((p) => p.mismatches.length > 0);
+  if (found.length === 0 || envelope.abstain) return envelope;
+  const notes = found.map((p) => {
+    const m = p.mismatches[0]!;
+    const more = p.mismatches.length > 1 ? ` (and ${p.mismatches.length - 1} more)` : "";
+    return `wiki/${p.page} says "${m.pageSays}", ${m.source} says "${m.sourceSays}"${more}`;
+  });
+  return {
+    ...envelope,
+    confidence: envelope.confidence === "strong" ? "weak" : envelope.confidence,
+    rationale: `${envelope.rationale} Source mismatch: ${notes.join("; ")}. Read the source before relying on the page.`,
+  };
+}
+
 /**
  * Downgrade a search envelope when a page it cites says of itself that it is not current
  * knowledge: `status` other than stable, or a `stale_after` that has passed or cannot be

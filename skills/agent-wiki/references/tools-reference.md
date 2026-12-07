@@ -151,7 +151,9 @@ Create or update a wiki page. Auto-classifies type/tags if missing. Auto-routes 
 }
 ```
 
-Returns: `{ ok, page, routed, autoClassified: { type, tags, confidence }, autoLinked, content? }`
+Returns: `{ ok, page, routed, autoClassified: { type, tags, confidence }, autoLinked, content?, possible_conflicts?, source_mismatches?, not_in_sources?, next? }`
+
+`possible_conflicts`: related pages that state something otherwise. `source_mismatches`: `[{ claim, kind, page_says, source, source_says }]`, what the page states otherwise than a raw file it cites; read the source again and correct the page. `not_in_sources`: `[{ kind, value, page_says }]`, years, measured numbers and required versions none of its sources contains, listed only when every source could be read and the page is not a synthesis; cite where each comes from, or correct it. The write is never refused for any of them.
 
 Content format:
 ```markdown
@@ -309,7 +311,7 @@ Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, othe
 
 `ok: false` with `refused` when the bundle is not conformant (see `findings` with `level: "error"`) or when files already exist and `overwrite` is not set. Nothing is written in either case.
 
-**action: worklist** — What needs attention, most urgent first: pages to `rewrite` (a cited source changed, is gone or has a newer version), pairs to `reconcile`, pages to `review` (changed after their last review, or past `stale_after`), raw files to `ingest`.
+**action: worklist** — What needs attention, most urgent first: pages to `rewrite` (a cited source changed, is gone or has a newer version, or the page states something otherwise than a source it cites), pairs to `reconcile`, pages to `review` (changed after their last review, past `stale_after`, or stating a value none of their sources contains), raw files to `ingest`.
 
 Returns: `{ summary: { rewrite, reconcile, review, ingest, total }, items: [{ kind, priority, page?, other_page?, raw?, reason, action, dependents? }], truncated }`
 
@@ -330,6 +332,8 @@ Returns: `{ ok, out, bundle: { okf_version, title, conformant, concepts, other_m
 When `wiki_search` returns `evidence.confidence: "weak"` with a rationale starting `Disputed:`, a cited page conflicts with another page: read both, then reconcile.
 
 When the rationale contains `Lifecycle:`, a cited page says of itself that it is not current: `status` is deprecated or draft, or its `stale_after` has passed. For a deprecated page, read the page named after "superseded by" instead. Top results may also carry `okf.trust_tier` (`unverified`, `machine-confirmed`, `human-reviewed`): prefer human-reviewed pages when two results disagree. `okf.review_lapsed: true` and a `Trust:` note in the rationale mean the page was reviewed before its last change: say so if you rely on it. Pass `min_trust` when the user needs reviewed knowledge. A result with `demoted` was ranked lower because the page is known not to be current (deprecated, past its `stale_after`, or its source has moved on); `relevance` is the score the match itself earned.
+
+When the rationale contains `Source mismatch:`, a cited page states something otherwise than a raw file it cites, and the rationale quotes both. Answer from the source, not the page; then `raw_read` the source, correct the page and write it again.
 
 When the rationale contains `Source drift:`, a cited page was written against a raw source that has since changed, disappeared or got a newer version. Read the current source (`raw_read`, `raw_versions`), correct the page, and write it again: `wiki_write` records the new SHA in `sources_sha` and the flag clears on the next `lint` or `rebuild`. Do not edit `sources_sha` by hand; it is replaced on every write.
 

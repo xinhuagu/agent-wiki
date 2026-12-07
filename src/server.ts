@@ -16,7 +16,7 @@ import {
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { applyTrust, type TrustedResult, buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, PROVENANCE_LIMIT } from "./evidence-search.js";
+import { applyTrust, type TrustedResult, buildSearchEnvelope, downgradeForContradictions, downgradeForLifecycle, downgradeForReadPage, downgradeForSourceDrift, downgradeForSourceMismatch, PROVENANCE_LIMIT } from "./evidence-search.js";
 import { lifecycleConcerns, okfLifecycle, okfTrust, parseOkfTimestamp } from "./okf-compat.js";
 import { rankByCurrency } from "./search-currency.js";
 import { buildWorklist, type WorklistKind } from "./worklist.js";
@@ -32,7 +32,7 @@ import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname, posix } from "node:path";
 import { rawVersionOf } from "./raw-version.js";
 import { createHash } from "node:crypto";
-import { Wiki, type ToolSet, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
+import { Wiki, type ToolSet, type SourceCheckEntry, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
@@ -401,7 +401,8 @@ export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefin
         description:
           "Create or update a wiki page. Content should include YAML frontmatter (title, type, tags, sources) and Markdown body. Timestamps (created/updated) are auto-managed. Auto-routes root-level pages to matching topic subdirectories (via frontmatter `topic` field or tag matching). Auto-links: scans body for mentions of existing page titles and injects [[slug|text]] links automatically (skips code blocks, existing links, URLs). Wiki pages are MUTABLE — they represent compiled knowledge that improves over time. " +
           "Set `return_content: true` to include the final written content in the response — eliminates the follow-up wiki_read call in write-then-reference workflows. " +
-          "When the page states a date, number, required version, negation or frontmatter value that a related page (shared tag or link) states differently, or a recorded dispute names it, the response lists them in `possible_conflicts` with both excerpts. The write is never refused for it.",
+          "When the page states a date, number, required version, negation or frontmatter value that a related page (shared tag or link) states differently, or a recorded dispute names it, the response lists them in `possible_conflicts` with both excerpts. " +
+          "The page is also compared with the raw files it cites: what it states otherwise than a source is listed in `source_mismatches`, and a year, measured number or required version that none of its sources contains in `not_in_sources`. The write is never refused for either.",
         inputSchema: {
           type: "object" as const,
           properties: {
@@ -1810,6 +1811,16 @@ function withIndexDowngrades(
       cited.map((r) => ({ page: r.path, disputes: contradictions.pages[r.path] ?? [] })),
     );
   }
+  const checked = wiki.sourceCheckIndex();
+  if (checked) {
+    out = downgradeForSourceMismatch(
+      out,
+      cited.map((r) => ({
+        page: r.path,
+        mismatches: (checked.pages[r.path]?.mismatches ?? []).map((m) => ({ source: m.source, pageSays: m.pageSays, sourceSays: m.sourceSays })),
+      })),
+    );
+  }
   const drift = wiki.sourceDriftIndex();
   if (drift) {
     out = downgradeForSourceDrift(
@@ -2103,6 +2114,34 @@ function possibleConflicts(pagePath: string, found: Contradiction[]): Record<str
   };
 }
 
+/**
+ * The source-check part of a wiki_write result (src/source-check.ts): what the page states
+ * otherwise than a raw file it cites, and the figures none of them contains. Its `next`
+ * sentence is added to the one possible_conflicts may have set.
+ */
+function addSourceFindings(result: Record<string, unknown>, entry: SourceCheckEntry): void {
+  const steps: string[] = [];
+  if (entry.mismatches.length > 0) {
+    result.source_mismatches = entry.mismatches.slice(0, MAX_WRITE_CONFLICTS).map((m) => ({
+      claim: m.claim,
+      kind: m.kind,
+      page_says: m.pageSays,
+      source: m.source,
+      source_says: m.sourceSays,
+    }));
+    if (entry.mismatches.length > MAX_WRITE_CONFLICTS) result.source_mismatches_total = entry.mismatches.length;
+    steps.push(`It states ${entry.mismatches.length} thing(s) otherwise than a source it cites: read the source and correct the page, or cite the source its value comes from.`);
+  }
+  if (entry.notInSources.length > 0) {
+    result.not_in_sources = entry.notInSources.slice(0, MAX_WRITE_CONFLICTS).map((n) => ({ kind: n.kind, value: n.value, page_says: n.pageSays }));
+    if (entry.notInSources.length > MAX_WRITE_CONFLICTS) result.not_in_sources_total = entry.notInSources.length;
+    steps.push(`${entry.notInSources.length} value(s) it states are in none of its sources: cite where each comes from, or correct it.`);
+  }
+  if (steps.length === 0) return;
+  const before = typeof result.next === "string" ? result.next : "The page was written.";
+  result.next = `${before} ${steps.join(" ")}`;
+}
+
 export interface HandleToolOpts {
   /** When true, wiki_write/wiki_delete skip rebuildIndex (batch rebuilds once at end). */
   skipRebuild?: boolean;
@@ -2364,6 +2403,8 @@ async function fullRebuild(
   wiki.rebuildTimeline(pageCache);
   if (wiki.config.lint.checkContradictions) wiki.refreshContradictionIndex(pageCache);
   wiki.refreshSourceDriftIndex(pageCache);
+  if (wiki.config.lint.checkSources) await wiki.prepareSourceTexts(pageCache.values(), { prune: true });
+  wiki.refreshSourceCheckIndex(pageCache);
   const vectorStats = wiki.config.search.hybrid ? await wiki.rebuildVectorIndex().catch(() => undefined) : undefined;
 
   const parts: string[] = ["Index and timeline rebuilt"];
@@ -2690,6 +2731,19 @@ export async function handleTool(
         autoLinked: linksAdded,
       };
       if (conflicts.length > 0) Object.assign(writeResult, possibleConflicts(resolvedPage, conflicts));
+      // What the page now says against its own sources; the source-check index follows, so
+      // search sees it.
+      if (wiki.config.lint.checkSources) {
+        try {
+          const written = wiki.read(resolvedPage);
+          if (written) {
+            await wiki.prepareSourceTexts([written]);
+            const checked = wiki.checkPageSources(resolvedPage, written);
+            wiki.recordSourceCheck(resolvedPage, checked);
+            if (checked) addSourceFindings(writeResult, checked);
+          }
+        } catch { /* the check never fails a write */ }
+      }
       if (args.return_content) {
         // Return the content actually written to disk (includes injected timestamps)
         writeResult.content = writtenContent;
@@ -2709,6 +2763,9 @@ export async function handleTool(
       if (existed && wiki.config.lint.checkContradictions) {
         const pages = opts?.batchPages?.current ? pagesAfterChange(wiki, args.page as string, opts.batchPages) : undefined;
         wiki.contradictionsAfterChange(args.page as string, { pages, wasDecision });
+      }
+      if (existed) {
+        try { wiki.recordSourceCheck(args.page as string, null); } catch { /* unreadable index: rebuilt by lint */ }
       }
       // Remove vector embedding if hybrid search is enabled
       if (existed && wiki.config.search.hybrid) {
@@ -2941,6 +2998,8 @@ export async function handleTool(
 
     case "wiki_lint": {
       const applyFixes = (args.apply_fixes as boolean) ?? false;
+      // The source check reads documents from the text kept for them; keep what is missing.
+      if (wiki.config.lint.checkSources) await wiki.prepareSourceTexts(wiki.buildPageCache().values());
       const report = wiki.lint(applyFixes);
       // Roll evidence telemetry logs to their rotation policy (10 MB / 30 days).
       // Best-effort — never fails the lint call.

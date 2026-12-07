@@ -4,6 +4,7 @@ import {
   downgradeForContradictions,
   downgradeForReadPage,
   downgradeForSourceDrift,
+  downgradeForSourceMismatch,
   ABSOLUTE_FLOOR,
   MAX_COUNTER_PAGES_NAMED,
 } from "./evidence-search.js";
@@ -210,5 +211,31 @@ describe("downgradeForSourceDrift", () => {
     expect(downgradeForSourceDrift(weak, [{ page: "a.md", sources: [moved] }]).confidence).toBe("weak");
     const none = buildSearchEnvelope([], "q");
     expect(downgradeForSourceDrift(none, [{ page: "a.md", sources: [moved] }])).toBe(none);
+  });
+});
+
+describe("downgradeForSourceMismatch", () => {
+  const strong = () => buildSearchEnvelope([r("a.md", 10), r("b.md", 4)], "q");
+  const said = (n: number) => ({ source: "raw/runbook.md", pageSays: `Snapshots are kept for ${n} days`, sourceSays: "Snapshots are kept for 30 days" });
+
+  it("returns the same envelope object when no cited page has a mismatch", () => {
+    const env = strong();
+    expect(downgradeForSourceMismatch(env, [])).toBe(env);
+    expect(downgradeForSourceMismatch(env, [{ page: "a.md", mismatches: [] }])).toBe(env);
+  });
+
+  it("drops strong to weak and quotes the page and the source", () => {
+    const env = strong();
+    const out = downgradeForSourceMismatch(env, [{ page: "a.md", mismatches: [said(14), said(7)] }]);
+    expect(out.confidence).toBe("weak");
+    expect(out.abstain).toBe(false);
+    expect(out.provenance).toEqual(env.provenance);
+    expect(out.rationale).toContain('Source mismatch: wiki/a.md says "Snapshots are kept for 14 days", raw/runbook.md says "Snapshots are kept for 30 days" (and 1 more).');
+    expect(env.confidence).toBe("strong");
+  });
+
+  it("leaves an abstaining envelope alone", () => {
+    const none = buildSearchEnvelope([], "q");
+    expect(downgradeForSourceMismatch(none, [{ page: "a.md", mismatches: [said(14)] }])).toBe(none);
   });
 });

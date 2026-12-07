@@ -24,6 +24,7 @@ lint:
   check_stale_days: 30
   check_missing_sources: true
   check_contradictions: true
+  check_sources: true             # read each page against the raw files it cites (docs/source-check.md)
   check_integrity: true
   units: []                       # more units for contradiction detection, see below
 

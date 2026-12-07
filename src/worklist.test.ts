@@ -37,7 +37,8 @@ describe("wiki_admin worklist", () => {
 
   it("puts drift, contradictions, lapsed reviews and unread files in one list, most urgent first", async () => {
     const wiki = fresh();
-    for (const f of ["report.md", "spec.pdf", "gone.pdf", "paper.pdf", "blog.md"]) wiki.rawAdd(f, { content: `content of ${f}` });
+    for (const f of ["report.md", "spec.pdf", "gone.pdf", "paper.pdf"]) wiki.rawAdd(f, { content: `content of ${f}` });
+    wiki.rawAdd("blog.md", { content: "YOLO was released in 2018." });
 
     // rewrite: three kinds of drift
     wiki.write("quarterly.md", page("Quarterly", "Revenue summary.", "sources: [raw/report.md]\n"));

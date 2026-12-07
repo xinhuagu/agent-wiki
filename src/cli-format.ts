@@ -15,7 +15,7 @@ export interface WorklistOutput {
 export function formatWorklist(list: WorklistOutput): string {
   const s = list.summary;
   if (s.total === 0) {
-    return "Nothing is due: no drifted sources, no open contradictions, no lapsed reviews, no unread raw files.";
+    return "Nothing is due: no drifted sources, no page at odds with its sources, no open contradictions, no lapsed reviews, no unread raw files.";
   }
   const lines = [`${s.total} item(s): ${s.rewrite} rewrite, ${s.reconcile} reconcile, ${s.review} review, ${s.ingest} ingest`, ""];
   for (const [i, item] of list.items.entries()) {
@@ -78,16 +78,21 @@ export function formatDemoCreated(target: string, pages: number, raw: number, in
   const apart = workspace !== undefined && resolve(workspace) !== resolve(target);
   const where = apart ? `${target}, data in ${workspace}` : target;
   const file = apart ? join(workspace, inbox[0] ?? "inbox/backup-schedule.md") : inbox[0] ?? "inbox/backup-schedule.md";
+  const steps: Array<[string, string]> = [
+    ['agent-wiki search "snapshot job"', "an answer, and how far to trust it"],
+    ['agent-wiki search "how long are snapshots kept"', "a page that says otherwise than its source"],
+    [`agent-wiki raw-add ${file}`, "its source changes"],
+    ['agent-wiki search "snapshot job"', "the same answer, no longer vouched for"],
+    ["agent-wiki worklist", "what is due now, and why"],
+    ['agent-wiki search "upload size limit"', "an answer that says it is disputed"],
+  ];
+  const width = Math.max(...steps.map(([command]) => command.length)) + 1;
   return [
     `Demo workspace created in ${where}: ${pages} pages in wiki/, ${raw} files in raw/, and a newer source in ${file}.`,
     "Its subject, the nightly backup of Kestrel, a photo-sharing app, is invented.",
     "",
     `Try${at}:`,
-    '  agent-wiki search "snapshot job"            # an answer, and how far to trust it',
-    `  agent-wiki raw-add ${file.padEnd(24)} # its source changes`,
-    '  agent-wiki search "snapshot job"            # the same answer, no longer vouched for',
-    "  agent-wiki worklist                         # what is due now, and why",
-    '  agent-wiki search "upload size limit"       # an answer that says it is disputed',
+    ...steps.map(([command, what]) => `  ${command.padEnd(width)}# ${what}`),
   ].join("\n");
 }
 

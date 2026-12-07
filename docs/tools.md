@@ -8,8 +8,8 @@ agent-wiki exposes 15 public tools through the Model Context Protocol. Five of t
 |----|------|---|
 | Put material in | `raw_ingest` | `{"mode":"add","filename":"runbook.md","source_path":"/path/to/runbook.md"}`, or `"mode":"fetch"` with a `url`. Files in `raw/` are never changed afterwards. |
 | Read it | `raw_read` | `{"filename":"runbook.md"}`. PDF, DOCX, XLSX and PPTX come back as text; long documents page with `pages`, `sheet` or `offset`. |
-| Write what it says | `wiki_write` | `{"page":"settlement-cutoff.md","content":"---\ntitle: …\nsources: [raw/runbook.md]\n---\n…"}`. List the raw files in `sources`: the page is sealed against them. The result names any related page that says otherwise (`possible_conflicts`). |
-| Ask | `wiki_search` | `{"query":"settlement cutoff","read_top_n":3}` returns the best pages with their text, and `evidence` says how far to trust the answer: `weak` when the pages disagree or a source has moved on, `abstain` when nothing matches. |
+| Write what it says | `wiki_write` | `{"page":"upload-size-limit.md","content":"---\ntitle: …\nsources: [raw/runbook.md]\n---\n…"}`. List the raw files in `sources`: the page is sealed against them. The result names any related page that says otherwise (`possible_conflicts`). |
+| Ask | `wiki_search` | `{"query":"upload size limit","read_top_n":3}` returns the best pages with their text, and `evidence` says how far to trust the answer: `weak` when the pages disagree or a source has moved on, `abstain` when nothing matches. |
 | See what is due | `wiki_admin` | `{"action":"worklist"}` lists, most urgent first, pages to rewrite because a source changed, pairs of pages to reconcile, reviews that lapsed, and raw files nobody has read. Each item says what to do. |
 
 To see these on real content first, run `agent-wiki init demo --demo` and follow the [README](../README.md#try-it).

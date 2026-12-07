@@ -81,7 +81,7 @@ describe("a workspace that names no plugin", () => {
 
     const before = await call(wiki, "wiki_search", { query: DEMO_QUERIES.changing, limit: 2 });
     expect(before.evidence.confidence).toBe("strong");
-    await call(wiki, "raw_add", { filename: "setl-schedule.md", source_path: join(dir, "inbox", "setl-schedule.md"), auto_version: true });
+    await call(wiki, "raw_add", { filename: "backup-schedule.md", source_path: join(dir, "inbox", "backup-schedule.md"), auto_version: true });
     const after = await call(wiki, "wiki_search", { query: DEMO_QUERIES.changing, limit: 2 });
     expect(after.evidence.confidence).not.toBe("strong");
     const due = await call(wiki, "wiki_admin", { action: "worklist", kind: "rewrite" });

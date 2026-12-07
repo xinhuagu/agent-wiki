@@ -8,9 +8,9 @@ them as `agent-wiki call <tool> '<json>'`; over MCP, by name with the same argum
 |----|------|-----------|
 | Put a source in | `raw_ingest` | `{"mode":"add","filename":"runbook.md","source_path":"/abs/path/runbook.md"}`; `"content":"..."` instead of a path; `{"mode":"fetch","url":"https://..."}` for a URL. Add `"auto_version":true` when a newer copy of a file already in `raw/` arrives. |
 | Read a source | `raw_read` | `{"filename":"runbook.md"}`. PDF, DOCX, XLSX and PPTX come back as text; page with `pages`, `sheet`, or `offset` and `limit`. |
-| Read a page | `wiki_read` | `{"page":"settlement-cutoff.md"}`, or `{"pages":[...]}` for several; `"section":"## Cutoff"` for one part. |
-| Write a page | `wiki_write` | `{"page":"settlement-cutoff.md","content":"---\ntitle: Settlement cutoff\nsources: [raw/runbook.md]\n---\n..."}` |
-| Ask | `wiki_search` | `{"query":"settlement cutoff","read_top_n":3}` |
+| Read a page | `wiki_read` | `{"page":"upload-size-limit.md"}`, or `{"pages":[...]}` for several; `"section":"## Limits"` for one part. |
+| Write a page | `wiki_write` | `{"page":"upload-size-limit.md","content":"---\ntitle: Upload size limit\nsources: [raw/runbook.md]\n---\n..."}` |
+| Ask | `wiki_search` | `{"query":"upload size limit","read_top_n":3}` |
 | Look after the wiki | `wiki_admin` | `{"action":"worklist"}`, and the actions below |
 
 ## The loop

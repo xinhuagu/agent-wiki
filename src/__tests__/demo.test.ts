@@ -35,9 +35,9 @@ describe("init --demo", () => {
     const { dir, wiki } = await demo("contents");
     expect(wiki.listAllPages().filter((p) => !["index.md", "log.md", "timeline.md"].includes(p))).toHaveLength(8);
     expect(wiki.rawList().map((r) => r.path).sort()).toEqual([
-      "cutoff-memo-2019.md", "incident-2026-10-14.md", "setl-runbook.md", "setl-schedule.md",
+      "backup-schedule.md", "incident-2026-10-14.md", "ops-runbook.md", "upload-limit-memo-2019.md",
     ]);
-    expect(readFileSync(join(dir, "inbox", "setl-schedule.md"), "utf-8")).toMatch(/valid from 2026-11-01/);
+    expect(readFileSync(join(dir, "inbox", "backup-schedule.md"), "utf-8")).toMatch(/valid from 2026-11-01/);
   });
 
   it("has a reconcile, a review and an ingest item, each for the reason it was built for", async () => {
@@ -45,8 +45,8 @@ describe("init --demo", () => {
     const list = await call("wiki_admin", { action: "worklist" });
     expect(list.summary).toEqual({ rewrite: 0, reconcile: 1, review: 1, ingest: 1, total: 3 });
     const byKind = Object.fromEntries(list.items.map((i: { kind: string }) => [i.kind, i]));
-    expect([byKind.reconcile.page, byKind.reconcile.other_page].sort()).toEqual(["settlement-cutoff.md", "settlement-history.md"]);
-    expect(byKind.review).toMatchObject({ page: "bank-file-format.md" });
+    expect([byKind.reconcile.page, byKind.reconcile.other_page].sort()).toEqual(["upload-history.md", "upload-size-limit.md"]);
+    expect(byKind.review).toMatchObject({ page: "backup-format.md" });
     expect(byKind.review.reason).toMatch(/human-reviewed before its last change/);
     expect(byKind.ingest).toMatchObject({ raw: ["incident-2026-10-14.md"] });
   });
@@ -54,34 +54,34 @@ describe("init --demo", () => {
   it("adding the newer schedule: the page written from the old one searches as weak and is due for a rewrite", async () => {
     const { call, rawAdd } = await demo("loop");
     const before = await call("wiki_search", { query: DEMO_QUERIES.changing, limit: 2 });
-    expect(before.results[0].path).toBe("setl01-posting-job.md");
+    expect(before.results[0].path).toBe("snapshot-job.md");
     expect(before.evidence.confidence).toBe("strong");
 
-    const added = await rawAdd("inbox/setl-schedule.md");
-    expect(added.document.path).toBe("setl-schedule_v2.md");
-    expect(added.affected_pages).toEqual(["setl01-posting-job.md"]);
+    const added = await rawAdd("inbox/backup-schedule.md");
+    expect(added.document.path).toBe("backup-schedule_v2.md");
+    expect(added.affected_pages).toEqual(["snapshot-job.md"]);
 
     const after = await call("wiki_search", { query: DEMO_QUERIES.changing, limit: 2 });
-    expect(after.results[0].path).toBe("setl01-posting-job.md");
+    expect(after.results[0].path).toBe("snapshot-job.md");
     expect(after.evidence.confidence).toBe("weak");
-    expect(after.evidence.rationale).toContain("wiki/setl01-posting-job.md: raw/setl-schedule.md has a newer version (raw/setl-schedule_v2.md)");
+    expect(after.evidence.rationale).toContain("wiki/snapshot-job.md: raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md)");
 
     const list = await call("wiki_admin", { action: "worklist" });
     expect(list.summary).toEqual({ rewrite: 1, reconcile: 1, review: 1, ingest: 1, total: 4 });
-    expect(list.items[0]).toMatchObject({ kind: "rewrite", page: "setl01-posting-job.md", raw: ["setl-schedule_v2.md"] });
+    expect(list.items[0]).toMatchObject({ kind: "rewrite", page: "snapshot-job.md", raw: ["backup-schedule_v2.md"] });
   });
 
   it("answers the disputed question with a warning and the missing one with nothing", async () => {
     const { call } = await demo("searches");
     const disputed = await call("wiki_search", { query: DEMO_QUERIES.disputed, limit: 3 });
-    expect(disputed.results[0].path).toBe("settlement-cutoff.md");
+    expect(disputed.results[0].path).toBe("upload-size-limit.md");
     expect(disputed.evidence.confidence).toBe("weak");
-    expect(disputed.evidence.rationale).toMatch(/Disputed: wiki\/settlement-cutoff\.md conflicts with wiki\/settlement-history\.md/);
+    expect(disputed.evidence.rationale).toMatch(/Disputed: wiki\/upload-size-limit\.md conflicts with wiki\/upload-history\.md/);
 
     const missing = await call("wiki_search", { query: DEMO_QUERIES.missing });
     expect(missing.results).toEqual([]);
     expect(missing.evidence).toMatchObject({ abstain: true, confidence: "absent" });
-    expect(missing.knowledge_gap.suggested_page).toMatch(/refund-policy/);
+    expect(missing.knowledge_gap.suggested_page).toMatch(/dark-mode/);
   });
 
   it("refuses a workspace that already has content, and leaves it alone", async () => {
@@ -93,9 +93,9 @@ describe("init --demo", () => {
 
     const inbox = join(root, "inbox-taken");
     mkdirSync(join(inbox, "inbox"), { recursive: true });
-    writeFileSync(join(inbox, "inbox", "setl-schedule.md"), "mine");
+    writeFileSync(join(inbox, "inbox", "backup-schedule.md"), "mine");
     await expect(createDemo(inbox)).rejects.toThrow(/already exists/);
-    expect(readFileSync(join(inbox, "inbox", "setl-schedule.md"), "utf-8")).toBe("mine");
+    expect(readFileSync(join(inbox, "inbox", "backup-schedule.md"), "utf-8")).toBe("mine");
     expect(existsSync(join(inbox, "wiki"))).toBe(false);
   });
 
@@ -113,12 +113,12 @@ describe("init --demo", () => {
       vi.stubEnv("AGENT_WIKI_WORKSPACE", empty);
       const made = await createDemo(join(root, "env-config"));
       expect(made.workspace).toBe(resolve(empty));
-      expect(existsSync(join(empty, "wiki", "setl01-posting-job.md"))).toBe(true);
-      expect(existsSync(join(empty, "inbox", "setl-schedule.md"))).toBe(true);
-      expect(existsSync(join(root, "env-config", "wiki", "setl01-posting-job.md"))).toBe(false);
+      expect(existsSync(join(empty, "wiki", "snapshot-job.md"))).toBe(true);
+      expect(existsSync(join(empty, "inbox", "backup-schedule.md"))).toBe(true);
+      expect(existsSync(join(root, "env-config", "wiki", "snapshot-job.md"))).toBe(false);
       // The raw-add the message suggests names the file where it is, not under the config directory.
       const message = formatDemoCreated(join(root, "env-config"), made.pages.length, made.raw.length, made.inbox, made.workspace);
-      expect(message).toContain(`agent-wiki raw-add ${join(resolve(empty), "inbox", "setl-schedule.md")} `);
+      expect(message).toContain(`agent-wiki raw-add ${join(resolve(empty), "inbox", "backup-schedule.md")} `);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -133,7 +133,7 @@ describe("init --demo", () => {
       vi.stubEnv("AGENT_WIKI_WORKSPACE", used);
       const made = await createDemo(fresh, fresh);
       expect(made.workspace).toBe(resolve(fresh));
-      expect(existsSync(join(fresh, "wiki", "setl01-posting-job.md"))).toBe(true);
+      expect(existsSync(join(fresh, "wiki", "snapshot-job.md"))).toBe(true);
       expect(existsSync(join(fresh, "raw"))).toBe(true);
       expect(readdirSync(join(used, "wiki"))).toEqual(["mine.md"]);
       expect(existsSync(join(used, "raw"))).toBe(false);
@@ -177,7 +177,7 @@ describe("README", () => {
     expect(readme.indexOf("agent-wiki init kestrel --demo")).toBeLessThan(readme.indexOf("## What is different"));
     expect(examples().map((e) => e.command)).toEqual([
       `agent-wiki search "${DEMO_QUERIES.changing}" -n 2`,
-      "agent-wiki raw-add inbox/setl-schedule.md",
+      "agent-wiki raw-add inbox/backup-schedule.md",
       `agent-wiki search "${DEMO_QUERIES.changing}" -n 2`,
       "agent-wiki worklist",
       `agent-wiki search "${DEMO_QUERIES.disputed}" -n 2`,

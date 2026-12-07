@@ -12,6 +12,7 @@ import { Readable } from "node:stream";
 import { join } from "node:path";
 import { Wiki } from "./wiki.js";
 import { handleTool, tryImageBlock, type ContentBlock } from "./server.js";
+import { hostResolver } from "./fetch-guard.js";
 import { splitSections, buildToc } from "./wiki.js";
 
 const TEST_ROOT = join(import.meta.dirname ?? ".", "__test_server__");
@@ -1758,6 +1759,7 @@ describe("handleTool: raw_fetch image ContentBlock[] (mocked network)", () => {
         controller.close();
       },
     });
+    vi.spyOn(hostResolver, "lookup").mockResolvedValue(["93.184.215.14"]);
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(readable, {
         status,
@@ -1972,9 +1974,6 @@ describe("SearchEngine hybrid vector API", () => {
     engine.updateVector("beta.md", [0.99, Math.sqrt(1 - 0.99 ** 2)]);
 
     // Mock embedText to return [1, 0] for any query
-    (engine as any).embedPipeline = {
-      // The pipeline call returns an object with .data
-    };
     vi.spyOn(engine as any, "embedText").mockResolvedValue([1, 0]);
 
     // BM25 should find both pages if we search "topic" (in titles)
@@ -2273,6 +2272,7 @@ describe("consolidated tool: raw_ingest", () => {
         controller.close();
       },
     });
+    vi.spyOn(hostResolver, "lookup").mockResolvedValue(["93.184.215.14"]);
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(readable, { status: 200, headers: { "content-type": "text/plain" } })
     );

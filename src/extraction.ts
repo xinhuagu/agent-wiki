@@ -149,44 +149,47 @@ export async function extractDocument(filePath: string, pages?: string, sheet?: 
     const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
     const { readFile } = await import("fs/promises");
     const data = new Uint8Array(await readFile(filePath));
-    const doc = await pdfjsLib.getDocument({ data, useSystemFonts: true }).promise;
-    const totalPages = doc.numPages;
+    const task = pdfjsLib.getDocument({ data, useSystemFonts: true });
+    try {
+      const doc = await task.promise;
+      const totalPages = doc.numPages;
 
-    let pageIndices: number[];
-    if (pages) {
-      const wanted = parsePageRange(pages, totalPages);
-      if (wanted.size === 0) {
-        doc.destroy();
-        return { segments: [], mimeType: "application/pdf", format: "pdf", metadata: { totalPages } };
-      }
-      pageIndices = [...wanted].sort((a, b) => a - b).map(i => i + 1);
-    } else {
-      pageIndices = Array.from({ length: totalPages }, (_, i) => i + 1);
-    }
-
-    const segments: ExtractionSegment[] = [];
-    for (const pageNum of pageIndices) {
-      const page = await doc.getPage(pageNum);
-      const content = await page.getTextContent();
-      let lastY: number | undefined;
-      let text = "";
-      for (const item of content.items) {
-        if (!("str" in item)) continue;
-        const y = (item as any).transform[5];
-        if (lastY === y || lastY === undefined) {
-          text += (item as any).str;
-        } else {
-          text += "\n" + (item as any).str;
+      let pageIndices: number[];
+      if (pages) {
+        const wanted = parsePageRange(pages, totalPages);
+        if (wanted.size === 0) {
+          return { segments: [], mimeType: "application/pdf", format: "pdf", metadata: { totalPages } };
         }
-        lastY = y;
+        pageIndices = [...wanted].sort((a, b) => a - b).map(i => i + 1);
+      } else {
+        pageIndices = Array.from({ length: totalPages }, (_, i) => i + 1);
       }
-      if (text.trim()) {
-        segments.push({ text, source: { file: filePath, page: pageNum } });
-      }
-    }
 
-    doc.destroy();
-    return { segments, mimeType: "application/pdf", format: "pdf", metadata: { totalPages } };
+      const segments: ExtractionSegment[] = [];
+      for (const pageNum of pageIndices) {
+        const page = await doc.getPage(pageNum);
+        const content = await page.getTextContent();
+        let lastY: number | undefined;
+        let text = "";
+        for (const item of content.items) {
+          if (!("str" in item)) continue;
+          const y = (item as any).transform[5];
+          if (lastY === y || lastY === undefined) {
+            text += (item as any).str;
+          } else {
+            text += "\n" + (item as any).str;
+          }
+          lastY = y;
+        }
+        if (text.trim()) {
+          segments.push({ text, source: { file: filePath, page: pageNum } });
+        }
+      }
+
+      return { segments, mimeType: "application/pdf", format: "pdf", metadata: { totalPages } };
+    } finally {
+      await task.destroy();
+    }
   }
 
   if (ext === ".docx") {
@@ -200,15 +203,10 @@ export async function extractDocument(filePath: string, pages?: string, sheet?: 
   }
 
   if (ext === ".xlsx") {
-    const XLSX = await import("xlsx");
-    const wb = XLSX.readFile(filePath);
-    const sheetNames = wb.SheetNames;
+    const { readXlsx } = await import("./xlsx-reader.js");
+    const { sheetNames, sheets } = readXlsx(filePath, { sheet: sheet || undefined });
     const segments: ExtractionSegment[] = [];
-    const sheetsToRead = sheet ? sheetNames.filter(n => n === sheet) : sheetNames;
-    for (const name of sheetsToRead) {
-      const ws = wb.Sheets[name];
-      if (!ws) continue;
-      const csv = XLSX.utils.sheet_to_csv(ws);
+    for (const { name, csv } of sheets) {
       const trimmed = csv.trim();
       if (trimmed) {
         // Capture the header row so chunkSegments can prepend it to non-first chunks.

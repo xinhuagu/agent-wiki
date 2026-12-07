@@ -20,9 +20,7 @@
  *   - Knowledge compounds: every write improves the whole
  */
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, createWriteStream, appendFileSync } from "node:fs";
-import { pipeline } from "node:stream/promises";
-import { Readable } from "node:stream";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, appendFileSync, rmSync } from "node:fs";
 import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
@@ -41,6 +39,8 @@ import {
   type ConfiguredUnit, type NumberClaim, type PageClaims, type PolarClaim, type Sentence, type UnitTable, type VersionClaim,
 } from "./claims.js";
 import type { AtlassianConfig, ConfluenceImportResult, JiraImportResult } from "./atlassian.js";
+import { DEFAULT_FETCH_POLICY, guardedFetch, writeBodyCapped, type FetchPolicy } from "./fetch-guard.js";
+import { EmbeddingUnavailableError } from "./embeddings.js";
 
 // ── Types ─────────────────────────────────────────────────────────
 
@@ -391,6 +391,8 @@ export interface WikiConfig {
    * An empty array blocks all sourcePath copies.
    */
   allowedSourceDirs: string[];
+  /** Limits on raw_fetch: private addresses, size, time. See src/fetch-guard.ts. */
+  fetch: FetchPolicy;
   /** Atlassian (Confluence / Jira) integration settings. */
   atlassian: {
     allowedHosts: string[];
@@ -477,6 +479,11 @@ function resolvePlugins(env: string | undefined, raw: Record<string, unknown>): 
  * other strings ("1", "yes") intentionally fall through. YAML side requires
  * literal `true` — non-boolean YAML values do NOT enable the flag.
  */
+/** A positive finite number from YAML, or undefined. */
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 function resolveBooleanFlag(envValue: string | undefined, yamlValue: unknown, defaultValue: boolean): boolean {
   const env = envValue?.toLowerCase();
   if (env === "true") return true;
@@ -810,6 +817,7 @@ _Chronological view of all knowledge in this wiki._
     const searchData = (raw.search ?? {}) as Record<string, unknown>;
     const autoLinkData = (raw.auto_link ?? {}) as Record<string, unknown>;
     const evidenceData = (raw.evidence ?? {}) as Record<string, unknown>;
+    const fetchData = (raw.fetch ?? {}) as Record<string, unknown>;
     // Cobol section: merge committed + local. Arrays concat, scalars
     // local-overrides-committed (only systemCalleesAdditional today).
     const cobolDataMain = (raw.cobol ?? {}) as Record<string, unknown>;
@@ -861,6 +869,15 @@ _Chronological view of all knowledge in this wiki._
         units: configuredUnits(lintData.units),
       },
       allowedSourceDirs,
+      fetch: {
+        allowPrivateNetworks: resolveBooleanFlag(
+          process.env.AGENT_WIKI_FETCH_ALLOW_PRIVATE_NETWORKS,
+          fetchData.allow_private_networks,
+          DEFAULT_FETCH_POLICY.allowPrivateNetworks,
+        ),
+        maxBytes: positiveNumber(fetchData.max_bytes) ?? DEFAULT_FETCH_POLICY.maxBytes,
+        timeoutMs: positiveNumber(fetchData.timeout_ms) ?? DEFAULT_FETCH_POLICY.timeoutMs,
+      },
       atlassian: {
         allowedHosts: Array.isArray(atlassianData.allowed_hosts) ? atlassianData.allowed_hosts as string[] : [],
         maxPages: (atlassianData.max_pages as number) ?? 100,
@@ -1586,12 +1603,9 @@ _Chronological view of all knowledge in this wiki._
 
     mkdirSync(dirname(rawPath), { recursive: true });
 
-    // ── Download ──
-    const response = await fetch(resolvedUrl, {
-      headers: {
-        "User-Agent": `agent-wiki/${VERSION}`,
-      },
-      redirect: "follow",
+    // ── Download ── every hop checked against the fetch policy (private addresses, redirects)
+    const { response } = await guardedFetch(resolvedUrl, this.config.fetch, {
+      "User-Agent": `agent-wiki/${VERSION}`,
     });
 
     if (!response.ok) {
@@ -1668,13 +1682,13 @@ _Chronological view of all knowledge in this wiki._
       throw new Error(rawExists(inferredFilename));
     }
 
-    // Stream to file
-    const body = response.body;
-    if (!body) throw new Error(`${resolvedUrl} sent no content. Try again later, or download the file yourself and add it with raw_ingest mode add.`);
-
-    const nodeStream = Readable.fromWeb(body as any);
-    const fileStream = createWriteStream(finalPath);
-    await pipeline(nodeStream, fileStream);
+    // Stream to file, no larger than fetch.max_bytes; a partial file is not left behind.
+    try {
+      await writeBodyCapped(response, finalPath, this.config.fetch, resolvedUrl);
+    } catch (err) {
+      rmSync(finalPath, { force: true });
+      throw err;
+    }
 
     // ── Compute hash and create metadata ──
     const buf = readFileSync(finalPath);
@@ -2206,8 +2220,9 @@ _Chronological view of all knowledge in this wiki._
   }
 
   /** Rebuild the full vector index for all pages (used by wiki_rebuild when hybrid is on).
-   *  Returns counts of pages processed and pages that failed (e.g. embedding errors). */
-  async rebuildVectorIndex(): Promise<{ pagesProcessed: number; errors: number }> {
+   *  Returns counts of pages processed and pages that failed. When no embedding package is
+   *  installed, or the model does not load, it stops at once and says why in `unavailable`. */
+  async rebuildVectorIndex(): Promise<{ pagesProcessed: number; errors: number; unavailable?: string }> {
     const pages = this.listAllPages();
     let pagesProcessed = 0;
     let errors = 0;
@@ -2219,7 +2234,9 @@ _Chronological view of all knowledge in this wiki._
         const embedding = await this.searchEngine.embedText(text);
         this.searchEngine.updateVector(pagePath, embedding);
         pagesProcessed++;
-      } catch {
+      } catch (err) {
+        // Without a package or model no page can be embedded: stop, and keep the stored vectors.
+        if (err instanceof EmbeddingUnavailableError) return { pagesProcessed, errors, unavailable: err.message };
         errors++;
       }
     }

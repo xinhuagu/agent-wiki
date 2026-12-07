@@ -14,6 +14,7 @@
 
 import { basename, extname } from "node:path";
 import type { WikiPage } from "./wiki.js";
+import { createEmbedder, type Embedder } from "./embeddings.js";
 
 // ── Types ─────────────────────────────────────────────────────────
 
@@ -634,7 +635,7 @@ export function makeSnippet(doc: SearchDoc, queryTerms: string[]): { snippet: st
 // ── Hybrid search configuration ──────────────────────────────────
 
 export interface SearchConfig {
-  /** Enable hybrid BM25+vector scoring. Requires @xenova/transformers. Default: false. */
+  /** Enable hybrid BM25+vector scoring. Needs an embedding package (see embeddings.ts). Default: false. */
   hybrid: boolean;
   /** BM25 score weight in hybrid mode (0–1). Default: 0.6. */
   bm25Weight: number;
@@ -743,7 +744,7 @@ export function searchIndex(
  *  The loader is only invoked when the index needs to be (re)built.
  *
  *  Hybrid mode: set `config.hybrid = true` and inject page vectors via
- *  `setVectors()` / `updateVector()`. Requires @xenova/transformers installed.
+ *  `setVectors()` / `updateVector()`. Needs an embedding package installed (see embeddings.ts).
  *
  *  For stateless / ad-hoc searches, use `searchIndex(buildIndex(pages), query)`. */
 export class SearchEngine {
@@ -752,8 +753,8 @@ export class SearchEngine {
   private config: SearchConfig = { ...DEFAULT_SEARCH_CONFIG };
   // page path → embedding vector (set externally, persisted in wiki/.search-vectors.json)
   private vectors = new Map<string, number[]>();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private embedPipeline: any = null;
+  private embedder: Promise<Embedder> | null = null;
+  private fallbackWarned = new Set<string>();
 
   /** Configure hybrid search. Call before first search. */
   setConfig(config: Partial<SearchConfig>): void {
@@ -807,27 +808,16 @@ export class SearchEngine {
     return this.index;
   }
 
-  /** Compute an embedding for `text` using the configured transformers.js model.
-   *  Lazy-loads the pipeline on first call.
-   *  Throws if @xenova/transformers is not installed. */
+  /** Compute an embedding for `text` with the configured model. Loads the model on first use.
+   *  Throws EmbeddingUnavailableError when no embedding package is installed or the model
+   *  does not load; the next call tries again. */
   async embedText(text: string): Promise<number[]> {
-    if (!this.embedPipeline) {
-      let pipelineFn: (task: string, model: string) => Promise<unknown>;
-      try {
-        // eslint-disable-next-line @typescript-eslint/ban-ts-comment
-        // @ts-ignore — @xenova/transformers is an optional dependency
-        const mod = await import("@xenova/transformers");
-        pipelineFn = (mod as any).pipeline;
-      } catch {
-        throw new Error(
-          "Hybrid search requires @xenova/transformers. " +
-          "Run: npm install @xenova/transformers"
-        );
-      }
-      this.embedPipeline = await pipelineFn("feature-extraction", this.config.model);
+    if (!this.embedder) {
+      const loading = createEmbedder(this.config.model);
+      this.embedder = loading;
+      loading.catch(() => { if (this.embedder === loading) this.embedder = null; });
     }
-    const output = await (this.embedPipeline as any)(text, { pooling: "mean", normalize: true });
-    return Array.from(output.data as Float32Array);
+    return (await this.embedder).embed(text);
   }
 
   /** Execute a BM25 search query against the cached index (synchronous). */
@@ -838,7 +828,8 @@ export class SearchEngine {
   /** Hybrid BM25+vector search (async).
    *  Computes a query embedding, re-ranks BM25 candidates by cosine similarity,
    *  and blends scores: final = bm25_weight × norm_bm25 + vector_weight × cosine.
-   *  Falls back to pure BM25 if @xenova/transformers is unavailable or embedding fails. */
+   *  Falls back to pure BM25 if no embedding package is installed or embedding fails,
+   *  and says so once on stderr, so that the fallback is not silent. */
   async searchHybrid(query: string, limit = 10): Promise<SearchResult[]> {
     const index = this.ensureIndex();
     // Fetch 3× candidates so re-ranking has room to promote vector-close docs
@@ -851,8 +842,13 @@ export class SearchEngine {
     let queryEmbedding: number[];
     try {
       queryEmbedding = await this.embedText(query);
-    } catch {
-      return bm25Results.slice(0, limit); // embedding failed → pure BM25
+    } catch (err) {
+      const reason = (err as Error).message;
+      if (!this.fallbackWarned.has(reason)) {
+        this.fallbackWarned.add(reason);
+        console.error(`[agent-wiki] hybrid search is searching with BM25 only. ${reason}`);
+      }
+      return bm25Results.slice(0, limit);
     }
 
     const maxBm25 = bm25Results[0]!.score;

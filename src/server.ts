@@ -46,6 +46,7 @@ import type { GraphEdge, GraphNode, KnowledgeGraph, NodeKind, SerializedGraph } 
 import { recordDispute, withdrawDispute } from "./disputes.js";
 import { disputeCandidates } from "./dispute-candidates.js";
 import { buildStatus, pagesWithoutSources } from "./status.js";
+import { embeddingStatus } from "./embeddings.js";
 
 /** Contradictions listed in a wiki_admin lint response; the worklist has all of them. */
 const MAX_LINT_CONTRADICTIONS_LISTED = 50;
@@ -2369,7 +2370,9 @@ async function fullRebuild(
   if (graphs.length > 0) {
     parts.push(`Knowledge graph: ${graphs.map((g) => `${g.id.toUpperCase()} ${g.nodes} nodes, ${g.edges} edges`).join("; ")}`);
   }
-  if (vectorStats) {
+  if (vectorStats?.unavailable) {
+    parts.push(`Vector index not rebuilt: ${vectorStats.unavailable}`);
+  } else if (vectorStats) {
     parts.push(`Vector index: ${vectorStats.pagesProcessed} pages embedded${vectorStats.errors > 0 ? `, ${vectorStats.errors} errors` : ""}`);
   }
   const bookkeeping = runPostRebuildEvidence(wiki, opts);
@@ -3081,6 +3084,7 @@ export async function handleTool(
       const searchInfo: Record<string, unknown> = { ...cfg.search };
       if (cfg.search.hybrid) {
         searchInfo.vectorCount = wiki.getVectorCount();
+        searchInfo.embeddings = await embeddingStatus();
       }
       return JSON.stringify({
         configRoot: cfg.configRoot,

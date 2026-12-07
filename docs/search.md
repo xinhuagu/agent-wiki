@@ -9,7 +9,7 @@ agent-wiki search is local, deterministic, and LLM-free. It ships with a BM25 le
 | Mode | Dependency | Latency | Best for |
 |------|-----------|---------|----------|
 | **BM25 only** (default) | None | <10ms | Exact keywords, known terms, CJK text |
-| **Hybrid BM25+Vector** | `@xenova/transformers` (~90 MB model) | 50-200ms | Semantic queries, synonym-heavy domains, cross-lingual concepts |
+| **Hybrid BM25+Vector** | `@huggingface/transformers`, installed separately (~90 MB model) | 50-200ms | Semantic queries, synonym-heavy domains, cross-lingual concepts |
 
 ---
 
@@ -120,10 +120,10 @@ Hybrid mode re-ranks BM25 candidates using dense vector cosine similarity. This 
 
 ### Setup
 
-1. Install the embedding library:
+1. Install the embedding library where agent-wiki is installed (with `-g` if agent-wiki is global; with npx, `npx -y -p @agent-wiki/mcp -p @huggingface/transformers agent-wiki ...`). `@xenova/transformers`, its older name, also works.
 
 ```bash
-npm install @xenova/transformers
+npm install @huggingface/transformers
 ```
 
 2. Enable in `.agent-wiki.yaml`:
@@ -195,10 +195,10 @@ Weights must sum to 1.0 for consistent scoring. Adjust in `.agent-wiki.yaml` and
 
 Hybrid search never fails:
 
-- If `@xenova/transformers` is not installed → falls back to pure BM25
+- If no embedding package is installed → falls back to pure BM25
 - If the model download fails → falls back to pure BM25
 - If a page has no embedding yet → that page is scored by BM25 only
-- Error details are logged but not surfaced to the MCP client
+- The reason is written once to stderr; `wiki_config` shows it under `search.embeddings`, and a `wiki_admin` rebuild reports it instead of embedding
 
 ---
 

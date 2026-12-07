@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseJcl } from "../parser.js";
 import { buildFileModel, buildLibrary, interpretJobs, interpretProc, parseDataset, parseDisp, dispUse, substituteSymbols } from "../model.js";
 import { populateGraphFromJcl, stepNodeId, type CobolProgramInfo } from "../graph.js";
-import { KnowledgeGraphBuilder } from "../../cobol/graph.js";
+import { KnowledgeGraphBuilder } from "../../code-graph.js";
 import type { JclDiagnostic, JclJob } from "../types.js";
 import { ddDirection, generateBatchFlowPage, generateJobPage, generateProcPage } from "../wiki-gen.js";
 import { resolveBundlePath } from "../../okf-compat.js";

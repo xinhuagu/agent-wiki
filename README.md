@@ -205,7 +205,7 @@ Instead of retrieving raw fragments every query, your agent compiles, refines, a
 | **Coverage Report** | `raw_coverage` tells the agent which raw sources have not yet been compiled into any wiki page — drives active knowledge completion |
 | **Atlassian Import** | One-command Confluence pages and Jira issues with full hierarchy. Supports both Atlassian Cloud (`*.atlassian.net`) and self-hosted Server / Data Center, with auto-routed API endpoints and Bearer / Basic auth handling. |
 | **File Versioning** | Auto-version same-name files, query latest, list all versions |
-| **Language Plugins** | Deterministic parsers + cross-file knowledge graphs for legacy code. **COBOL** shipped with field lineage in three families (shared-copybook reuse, `CALL ... USING` boundary, cross-program DB2 flow), DB2 column-level pairing, dynamic CALL resolution, and a precision / recall eval harness. **JCL** shipped: jobs, steps, PROCs and datasets, linked to the COBOL programs they run, so impact reaches from a copybook to the jobs. See [Language Plugins](#language-plugins) below. |
+| **Optional language plugins** | Off unless the workspace turns them on. Deterministic parsers that compile source code into pages with provenance, and a graph for impact queries. This version ships COBOL and JCL. See [Optional language plugins](#optional-language-plugins). |
 | **Skill Install** | One-command install as native skill for Claude Code and compatible clients |
 | **Git-Native** | Plain Markdown — diffable, blameable, revertable |
 | **Package profile** | A portable workspace contract: `agent-wiki.yaml` manifest, immutable `raw/`, mutable `wiki/`, schemas, rebuildable indexes, evidence artifacts, and conformance checks (`format-check`). |
@@ -266,23 +266,23 @@ See [the format thesis](docs/open-knowledge-format.md) and the [earlier adoption
 | **CLI** | Any agent with shell access | `agent-wiki call <tool> '{json}'` |
 | **3D Graph Viewer** | Visual exploration of the whole wiki | `agent-wiki web -w ./wiki` |
 
-## Language Plugins
+## Optional language plugins
 
-agent-wiki extends to source-code analysis via language plugins —
-deterministic parsers + cross-file knowledge graphs, no LLM. Each
-plugin emits structured artifacts (`raw/parsed/<lang>/`) and writes
-wiki pages with full provenance back to the source files.
+The core does not read source code. A language plugin adds that: a deterministic parser, no LLM, that compiles source files into wiki pages that cite them, and a graph that answers "what does a change here reach?". When a source changes, the pages compiled from it show as drifted, as any other page does.
 
-| Language | Status | Capabilities |
-|----------|--------|--------------|
-| **COBOL** | Shipped | AST parser (fixed-format with mainframe alphanumeric sequence areas + free-format). Programs, copybooks, sections, `CALL` (incl. dynamic-call constant propagation), `COPY` / `REPLACING` (incl. via-replacing cohorts and REPLACING-aware inferred matching), `EXEC SQL` (DB2 column-level host-var pairing), `EXEC CICS`, file access modes. Field lineage in three families: shared-copybook reuse (deterministic + inferred), `CALL ... USING` boundary, cross-program DB2 flow. Depth-bounded impact queries via `code_query`. |
-| **JCL** | Shipped | `.jcl`, `.proc`, `.prc`. Jobs, steps and DD statements; symbols (`SET`, PROC defaults, EXEC values); in-stream and cataloged PROCs expanded with DD and parameter overrides; `INCLUDE`; `IF`/`ELSE` and `COND`; backward references; temporary and GDG datasets; the program a TSO (`RUN PROGRAM`) or IMS step starts. Step → program and step → dataset in the graph; a step's DD names meet the program's `SELECT ... ASSIGN TO`, so a dataset reaches the programs that use it. Job, PROC and batch-flow pages (datasets one job writes and another reads). `code_query` `impact` without `language` reads COBOL and JCL together: a copybook reaches programs, steps and jobs. See [PRD Phase 2](docs/legacy-code-knowledge-compiler-prd.md). |
+Plugins are off unless a workspace turns them on, and the default commands do not load them:
 
-Tier-gate decisions (Phase C precision gates, dynamic-call resolver,
-DB2 column pairing) are evaluated against ground-truth fixtures via a
-built-in [precision / recall eval harness](docs/field-lineage-eval.md) —
-each PR runs against a committed NIST CCVS slice as a corpus-level
-regression anchor.
+```yaml
+# .agent-wiki.yaml
+plugins: [cobol, jcl]
+```
+
+| Plugin | Reads | Read more |
+|--------|-------|-----------|
+| `cobol` | `.cbl`, `.cob`, `.cpy`: programs, copybooks, `CALL`, `COPY ... REPLACING`, `EXEC SQL`, `EXEC CICS`, field lineage | [Case study: a COBOL batch job](docs/case-studies/cobol-batch.md) |
+| `jcl` | `.jcl`, `.proc`, `.prc`: jobs, steps, PROCs, datasets, linked to the programs the steps run | [Case study](docs/case-studies/cobol-batch.md), [PRD Phase 2](docs/legacy-code-knowledge-compiler-prd.md) |
+
+Writing a plugin for another language: [Code analysis plugins](docs/code-analysis-plugins.md).
 
 ## Hybrid Search Setup
 
@@ -311,6 +311,8 @@ See [Search configuration](docs/tools.md#hybrid-bm25vector-search) for weight tu
 
 - [MCP Tools (15 public tools) & Entity Types](docs/tools.md)
 - [Configuration, CLI & Security](docs/configuration.md)
+- [Case study: a COBOL batch job — the optional language plugins](docs/case-studies/cobol-batch.md)
+- [Code analysis plugins — writing a language plugin](docs/code-analysis-plugins.md)
 - [Request Optimization — Batch Digest, Pagination, Context Limits](docs/request-optimization.md)
 - [Open Knowledge Format — Git-native knowledge packages for agents](docs/open-knowledge-format.md)
 - [Package profile adoption plan (earlier, written as "OKF") — feasibility, current-state audit, and implementation plan](docs/okf-adoption-plan.md)

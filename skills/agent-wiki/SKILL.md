@@ -143,6 +143,8 @@ agent-wiki call wiki_admin '{"action":"dispute-candidates","no_conflict":["<id>"
 
 ### 4. Parse COBOL and JCL source code
 
+The code tools need a language plugin. They are off unless the workspace has `plugins: [cobol, jcl]` in `.agent-wiki.yaml` (or `AGENT_WIKI_PLUGINS=cobol,jcl`); without it `code_parse` says which line to add. Do not add the setting unless the user wants their source code compiled.
+
 ```bash
 # First add the source file
 agent-wiki call raw_add '{"filename":"PAYROLL.cbl","source_path":"/path/to/PAYROLL.cbl"}'
@@ -188,7 +190,7 @@ ENDJSON
 
 ## Important Notes
 
-- **COBOL and JCL auto-parse**: When adding ANY COBOL file (.cbl, .cob, .cpy) or JCL file (.jcl, .proc, .prc) via `raw_add`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add such a file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages. For many files, put the `code_parse` calls in one `batch`: the graphs are then built once, at the end.
+- **COBOL and JCL auto-parse**: In a workspace with the `cobol` and `jcl` plugins on, when adding ANY COBOL file (.cbl, .cob, .cpy) or JCL file (.jcl, .proc, .prc) via `raw_add`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add such a file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages. For many files, put the `code_parse` calls in one `batch`: the graphs are then built once, at the end.
 - **Raw files are immutable** — once added, they cannot be modified. Use `raw_versions` + `auto_version` for updates.
 - **Wiki pages are mutable** — they represent compiled knowledge that improves over time.
 - **Auto-classification**: `wiki_write` automatically infers `type` and `tags` if missing from frontmatter.

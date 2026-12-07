@@ -39,6 +39,10 @@ export type {
   WikiConfig,
 } from "./wiki.js";
 export { createServer, runServer } from "./server.js";
+export { registerPlugin, PluginSet } from "./code-analysis.js";
+export type { CodeAnalysisPlugin, CodeQuery, CodeQueryContext, NormalizedCodeModel } from "./code-analysis.js";
+export { BUNDLED_PLUGINS } from "./plugins.js";
+export type { BundledPlugin } from "./plugins.js";
 export { computeWikiGraph, runWikiGraphQuery } from "./wiki-graph.js";
 export { checkOkfBundle, importOkfBundle } from "./okf-import.js";
 export { exportOkfBundle } from "./okf-export.js";

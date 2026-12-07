@@ -10,7 +10,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CodeAnalysisPlugin, CodeDiagnostic, CodeRelation, NormalizedCodeModel } from "../code-analysis.js";
-import { KnowledgeGraphBuilder, serializeGraph, type SerializedGraph } from "../cobol/graph.js";
+import { KnowledgeGraphBuilder, serializeGraph, type SerializedGraph } from "../code-graph.js";
 import { cobolPrograms, ddEntries, populateGraphFromJcl, stepNodeId, stepPrograms } from "./graph.js";
 import { buildFileModel, buildLibrary, interpretJobs, interpretProc, memberName, type JclLibrary } from "./model.js";
 import { parseJcl } from "./parser.js";

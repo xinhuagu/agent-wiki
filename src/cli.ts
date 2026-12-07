@@ -272,8 +272,8 @@ program
     "  call wiki_search '{\"query\":\"BKDK\"}'\n" +
     "  call wiki_write '{\"page\":\"my-page\",\"content\":\"# Hello\"}'\n" +
     "  call wiki_read '{\"page\":\"overview\"}'\n" +
-    "  call raw_add '{\"filename\":\"doc.cbl\",\"source_path\":\"/path/to/file\"}'\n" +
-    "  call code_parse '{\"path\":\"SAMPLE-D.cbl\"}'\n" +
+    "  call raw_add '{\"filename\":\"notes.md\",\"source_path\":\"/path/to/file\"}'\n" +
+    "  call code_parse '{\"path\":\"SAMPLE-D.cbl\"}'   (needs the cobol plugin: plugins: [cobol])\n" +
     "  call wiki_list\n" +
     "  call wiki_graph '{\"query_type\":\"backlinks\",\"page\":\"overview\"}'\n" +
     "  call raw_list"
@@ -281,13 +281,6 @@ program
   .option("-w, --wiki-path <path>", "Path to config root", ".")
   .option("--workspace <path>", "Workspace directory override")
   .action(async (tool: string, json: string | undefined, opts: { wikiPath: string; workspace?: string }) => {
-    // Register code-analysis plugins (needed for code_parse / code_trace_variable)
-    const { registerPlugin } = await import("./code-analysis.js");
-    const { cobolPlugin } = await import("./cobol/plugin.js");
-    const { jclPlugin } = await import("./jcl/plugin.js");
-    registerPlugin(cobolPlugin);
-    registerPlugin(jclPlugin);
-
     const wiki = new Wiki(opts.wikiPath, opts.workspace);
     const args: Record<string, unknown> = json ? JSON.parse(json) : {};
 

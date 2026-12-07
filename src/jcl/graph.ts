@@ -7,13 +7,8 @@
  * Dataset, so a dataset's impact reaches the programs that read or write it.
  */
 
-import {
-  canonicalNodeId,
-  type GraphNode,
-  type KnowledgeGraphBuilder,
-  type ProgramFile,
-  type SerializedGraph,
-} from "../cobol/graph.js";
+import { canonicalNodeId, type GraphNode, type KnowledgeGraphBuilder, type SerializedGraph } from "../code-graph.js";
+import type { ProgramFile } from "../cobol/graph.js";
 import type { JclDD, JclDiagnostic, JclJob, JclStep } from "./types.js";
 
 /** DD names that name libraries or dumps, not data the step works on. */

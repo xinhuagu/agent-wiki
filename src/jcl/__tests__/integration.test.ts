@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { usePlugins } from "../../__tests__/use-plugins.js";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "fs";
 import { join, resolve } from "path";
 import { tmpdir } from "os";
@@ -13,6 +14,7 @@ type ImpactNode = { node_id: string; kind: string; via: Array<{ relationship: st
 type Impact = { impactedByDepth: Array<{ depth: number; nodes: ImpactNode[] }>; evidence: { confidence: string } };
 
 describe("JCL through code_parse and code_query", () => {
+  usePlugins();
   let tmp: string;
   let wiki: Wiki;
 

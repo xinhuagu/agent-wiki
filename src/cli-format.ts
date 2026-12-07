@@ -102,5 +102,8 @@ export function formatStatus(st: WorkspaceStatus): string {
     `${pad("Raw")}${st.raw.total} file(s): ${st.raw.cited} cited by a page, ${st.raw.uncited} not`,
     `${pad("Due")}${d.total === 0 ? "nothing" : `${d.total}: ${d.rewrite} rewrite, ${d.reconcile} reconcile, ${d.review} review, ${d.ingest} ingest (agent-wiki worklist)`}`,
     `${pad("Last lint")}${st.lastLint ? `${st.lastLint.at}: ${st.lastLint.summary}` : "never (agent-wiki lint)"}`,
+    // Only a workspace that uses a language plugin, or has a note about one, gets the line.
+    ...(st.plugins && st.plugins.enabled.length > 0 ? [`${pad("Plugins")}${st.plugins.enabled.join(", ")}`] : []),
+    ...(st.plugins?.note ? ["", st.plugins.note] : []),
   ].join("\n");
 }

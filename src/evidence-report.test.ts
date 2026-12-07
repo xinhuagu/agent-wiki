@@ -346,14 +346,18 @@ describe("buildEvidenceReport — search trust", () => {
 });
 
 describe("renderEvidenceReport — Markdown output", () => {
-  it("renders the four sections with section headers", () => {
+  it("renders the sections with section headers, and lineage only for a workspace that uses COBOL", () => {
     const wiki = freshWiki();
     const md = renderEvidenceReport(buildEvidenceReport(wiki));
     expect(md).toContain("# Evidence Report");
     expect(md).toContain("## Source coverage");
     expect(md).toContain("## Search trust");
-    expect(md).toContain("## Lineage diagnostic surfacing");
+    expect(md).not.toContain("## Lineage diagnostic surfacing");
+    expect(md).not.toContain("COBOL");
     expect(md).toContain("## Trend (last 4 weeks)");
+    const cobol = renderEvidenceReport({ ...buildEvidenceReport(wiki), plugins: ["cobol"] });
+    expect(cobol).toContain("## Lineage diagnostic surfacing");
+    expect(cobol).toContain("No COBOL lineage artifacts found");
   });
 
   it("Search trust falls back to a 'no activity' note when the search log is empty", () => {

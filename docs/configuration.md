@@ -15,6 +15,9 @@ wiki:
 # Tools the MCP server lists (optional — default shown)
 tools: all                        # or core: six tools for the common work, see below
 
+# Language plugins (optional — none by default)
+plugins: []                       # e.g. [cobol, jcl]: parse code into pages, see below
+
 # Lint settings (optional — defaults shown)
 lint:
   check_orphans: true
@@ -58,6 +61,30 @@ server's environment overrides the file, for an MCP client configuration:
 { "mcpServers": { "agent-wiki": { "command": "agent-wiki", "args": ["serve", "-w", "/path/to/kb"], "env": { "AGENT_WIKI_TOOLS": "core" } } } }
 ```
 
+### `plugins`
+
+The language plugins the workspace uses. None by default: the core loads no plugin, and
+the MCP server lists no code tool. Each one named is loaded the first time a tool runs,
+and `code_parse` and `code_query` are listed with the languages it reads. This version
+ships two:
+
+| Plugin | Reads | Compiles |
+|--------|-------|----------|
+| `cobol` | `.cbl`, `.cob`, `.cpy` | programs, copybooks, the CALL/COPY graph, field lineage |
+| `jcl` | `.jcl`, `.proc`, `.prc` | jobs, steps, PROCs, datasets; linked to the COBOL programs they run |
+
+```yaml
+plugins: [cobol, jcl]             # or one string: "cobol, jcl"
+```
+
+`AGENT_WIKI_PLUGINS=cobol,jcl` in the server's environment overrides the file;
+`AGENT_WIKI_PLUGINS=` (empty) turns them all off. A workspace that sets neither and has
+`raw/parsed/<plugin>/` from a version before this setting keeps those plugins;
+`agent-wiki status` says so, and adding `plugins:` either way ends it. A name this version
+does not have is reported by `status` and otherwise left out. What a plugin adds is shown
+in the [COBOL case study](case-studies/cobol-batch.md); how to write one, in
+[Code analysis plugins](code-analysis-plugins.md).
+
 ### `lint.units`
 
 Contradiction detection compares two numbers only when they have a unit it knows; the
@@ -99,6 +126,12 @@ Resolution priority: CLI `--workspace` > `AGENT_WIKI_WORKSPACE` env > config fil
 
 ```bash
 export AGENT_WIKI_TOOLS=core      # or all; overrides `tools` in .agent-wiki.yaml
+```
+
+### Language plugins
+
+```bash
+export AGENT_WIKI_PLUGINS=cobol,jcl   # overrides `plugins` in .agent-wiki.yaml; empty for none
 ```
 
 ## Workspace Separation
@@ -149,7 +182,7 @@ agent-wiki lint                               # run health checks
 # Direct tool call (15 public tools)
 agent-wiki call wiki_search '{"query":"yolo"}'
 agent-wiki call raw_ingest '{"mode":"add","filename":"doc.pdf","source_path":"/path/to/file"}'
-agent-wiki call code_parse '{"path":"PAYROLL.cbl"}'
+agent-wiki call code_parse '{"path":"PAYROLL.cbl"}'   # with plugins: [cobol]
 agent-wiki call wiki_list                     # no args needed
 
 # Skill installation

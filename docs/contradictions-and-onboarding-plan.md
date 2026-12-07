@@ -373,8 +373,10 @@ Done when the three commands above, run in a fresh demo workspace, give the
 output that the README shows.
 
 As built (`src/demo.ts`, tested in `src/__tests__/demo.test.ts`): open decision 3
-was taken as proposed; the subject is the nightly settlement batch of an invented
-payment company. The demo uses `agent-wiki search` rather than `call
+was first taken as proposed, with a payment batch as the subject. It was later
+changed to something more familiar and less sensitive: the operations notes of an
+invented photo-sharing app (a nightly backup in two jobs, an upload size limit, a
+backup format, the team that owns it). The demo uses `agent-wiki search` rather than `call
 wiki_search`: the CLI search now goes through the same tool an agent calls, so
 it prints how far the answer can be trusted and what to write when nothing
 matches. The test compares the README's example output with what the commands
@@ -495,7 +497,9 @@ is for.
    batch system (jobs, files, a schedule, an owner), because it shows the kind
    of knowledge the tool is best at: operational facts that change and must be
    traced. The alternative is a neutral subject such as a fictional product
-   manual.
+   manual. Decided later: an everyday subject instead of a payment system, the
+   nightly backup of an invented photo-sharing app, with the same kind of
+   operational facts.
 
 4. **Whether `tools: core` becomes the default later.** Not in this plan. It
    would change what existing setups see. Worth deciding after the core set has

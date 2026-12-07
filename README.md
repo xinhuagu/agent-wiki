@@ -18,47 +18,47 @@ agent-wiki init kestrel --demo
 cd kestrel
 ```
 
-The demo is a small wiki an agent wrote about an invented nightly payment batch: eight pages from four source files. Ask it something:
+The demo is a small wiki an agent wrote about the operations of an invented photo-sharing app: eight pages from four source files. Ask it something:
 
 ```bash
-agent-wiki search "SETL01 posting job" -n 2
+agent-wiki search "snapshot job" -n 2
 ```
 
 ```text
-  [39.36] setl01-posting-job.md
-       # SETL01 Posting Job SETL01 posts the day's captured card payments to the merchant ledger. It sta...
-  [12.24] setl02-bank-file-job.md
-       # SETL02 Bank File Job SETL02 builds the bank file from the merchant ledger and sends it to the clearing bank....
+  [33.53] snapshot-job.md
+       # Snapshot Job The snapshot job takes a snapshot of the photo database. It starts at 01:00 UTC ever...
+  [8.54] offsite-copy-job.md
+       # Offsite Copy Job The offsite copy job copies the night's snapshot to storage in a second region. It start...
 
-Confidence: strong. Top match clearly dominates (39.36 vs 12.24).
+Confidence: strong. Top match clearly dominates (33.53 vs 8.54).
 ```
 
-The top page says SETL01 starts at 01:00 UTC, and it was written from `raw/setl-schedule.md`. A newer schedule has just arrived in `inbox/`. Add it, as your agent would when a source changes:
+The top page says the snapshot job starts at 01:00 UTC, and it was written from `raw/backup-schedule.md`. A newer schedule has just arrived in `inbox/`. Add it, as your agent would when a source changes:
 
 ```bash
-agent-wiki raw-add inbox/setl-schedule.md
+agent-wiki raw-add inbox/backup-schedule.md
 ```
 
 ```text
-Added raw/setl-schedule_v2.md, a newer version of raw/setl-schedule.md.
+Added raw/backup-schedule_v2.md, a newer version of raw/backup-schedule.md.
 1 page(s) were written from an earlier version and are due for a rewrite:
-  setl01-posting-job.md
--> Check them against raw/setl-schedule_v2.md and write them again. agent-wiki worklist lists everything that is due.
+  snapshot-job.md
+-> Check them against raw/backup-schedule_v2.md and write them again. agent-wiki worklist lists everything that is due.
 ```
 
 Ask again. The same page still ranks first, but search no longer vouches for it, and says why:
 
 ```bash
-agent-wiki search "SETL01 posting job" -n 2
+agent-wiki search "snapshot job" -n 2
 ```
 
 ```text
-  [33.456] setl01-posting-job.md
-       # SETL01 Posting Job SETL01 posts the day's captured card payments to the merchant ledger. It sta...
-  [12.24] setl02-bank-file-job.md
-       # SETL02 Bank File Job SETL02 builds the bank file from the merchant ledger and sends it to the clearing bank....
+  [28.5005] snapshot-job.md
+       # Snapshot Job The snapshot job takes a snapshot of the photo database. It starts at 01:00 UTC ever...
+  [8.54] offsite-copy-job.md
+       # Offsite Copy Job The offsite copy job copies the night's snapshot to storage in a second region. It start...
 
-Confidence: weak. Top match clearly dominates (33.46 vs 12.24). Source drift: cited raw source has changed since this page was written (wiki/setl01-posting-job.md: raw/setl-schedule.md has a newer version (raw/setl-schedule_v2.md) added after this page was written). Check the page against the current source; writing it again re-seals it.
+Confidence: weak. Top match clearly dominates (28.50 vs 8.54). Source drift: cited raw source has changed since this page was written (wiki/snapshot-job.md: raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md) added after this page was written). Check the page against the current source; writing it again re-seals it.
 ```
 
 The page is now on the worklist, next to the other things the demo has waiting:
@@ -70,14 +70,14 @@ agent-wiki worklist
 ```text
 4 item(s): 1 rewrite, 1 reconcile, 1 review, 1 ingest
 
-  1. rewrite   setl01-posting-job.md  (3 page(s) rest on it)
-     raw/setl-schedule.md has a newer version (raw/setl-schedule_v2.md) added after this page was written
+  1. rewrite   snapshot-job.md  (3 page(s) rest on it)
+     raw/backup-schedule.md has a newer version (raw/backup-schedule_v2.md) added after this page was written
      -> Read the current source, correct the page and write it again (wiki_write re-seals it).
-  2. reconcile settlement-cutoff.md vs settlement-history.md  (2 page(s) rest on it)
-     settlement-cutoff.md says "introduced in 2019", settlement-history.md says "introduced in 2021".
+  2. reconcile upload-history.md vs upload-size-limit.md  (2 page(s) rest on it)
+     upload-history.md says "introduced in 2021", upload-size-limit.md says "introduced in 2019".
      -> Check both against their sources, then wiki_admin action:reconcile with the page that is right as winner.
-  3. review    bank-file-format.md  (2 page(s) rest on it)
-     bank-file-format.md was human-reviewed before its last change and has not been reviewed since.
+  3. review    backup-format.md  (2 page(s) rest on it)
+     backup-format.md was human-reviewed before its last change and has not been reviewed since.
      -> Read the page against its sources. If it holds: record the review with wiki_admin action:verify. If not: rewrite it.
   4. ingest    raw/incident-2026-10-14.md
      raw/incident-2026-10-14.md was added 2026-12-07 and no page cites it.
@@ -87,27 +87,27 @@ agent-wiki worklist
 Two pages that disagree are flagged the same way, until someone records which one is right:
 
 ```bash
-agent-wiki search "settlement cutoff" -n 2
+agent-wiki search "upload size limit" -n 2
 ```
 
 ```text
-  [38.03] settlement-cutoff.md
-       # Settlement Cutoff Payments captured after 23:00 Europe/Berlin settle on the next night. The settle...
-  [12.44] settlement-history.md
-       # Settlement History How the settlement batch came to be as it is. - The batch was split into two jo...
+  [44.65] upload-size-limit.md
+       # Upload Size Limit Uploads larger than 50 MB are refused. The upload size limit was introduced...
+  [16.56] upload-history.md
+       # Upload History How uploads came to work as they do. - Photos and videos share one upload path,...
 
-Confidence: weak. Top match clearly dominates (38.03 vs 12.44). Disputed: wiki/settlement-cutoff.md conflicts with wiki/settlement-history.md on "introduced in year". Unreconciled — read both sides, or settle it with wiki_admin action:reconcile.
+Confidence: weak. Top match clearly dominates (44.65 vs 16.56). Disputed: wiki/upload-size-limit.md conflicts with wiki/upload-history.md on "introduced in year". Unreconciled — read both sides, or settle it with wiki_admin action:reconcile.
 ```
 
 And when the wiki does not know, it says so:
 
 ```bash
-agent-wiki search "refund policy"
+agent-wiki search "dark mode"
 ```
 
 ```text
 No matches.
-No pages found for "refund policy". Use wiki_write to create "note-refund-policy.md".
+No pages found for "dark mode". Use wiki_write to create "note-dark-mode.md".
 ```
 
 ## What is different
@@ -147,11 +147,11 @@ agent-wiki install claude-code
 ### Option C: CLI only
 
 ```bash
-agent-wiki search "settlement cutoff"   # search, and how far to trust the answer
+agent-wiki search "upload size limit"   # search, and how far to trust the answer
 agent-wiki raw-add notes/runbook.md     # add a source file, or its next version
 agent-wiki worklist                     # what is due, and why
 agent-wiki status                       # the workspace on one screen
-agent-wiki call wiki_read '{"page": "settlement-cutoff"}'   # any tool, with JSON arguments
+agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSON arguments
 ```
 
 ### Option D: 3D Graph Viewer

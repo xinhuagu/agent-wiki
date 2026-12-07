@@ -2,21 +2,21 @@
  * `agent-wiki init --demo`: a small workspace in which a newcomer sees in a few commands what
  * the tool is for: a source changes under a page, and search stops vouching for the page.
  *
- * The subject is invented: the nightly settlement batch of Kestrel Pay, a payment company
- * that does not exist. It has the kind of knowledge agent-wiki is built for: operational
- * facts that change and have to be traced to where they came from.
+ * The subject is invented: the operations notes of Kestrel, a photo-sharing app that does
+ * not exist. It has the kind of knowledge agent-wiki is built for: operational facts that
+ * change and have to be traced to where they came from.
  *
  * What is due once it is built, and how it comes about:
  *
- *   reconcile  settlement-cutoff.md and settlement-history.md give different years for
- *              when the settlement cutoff was introduced. Their sources disagree too.
- *   review     bank-file-format.md was reviewed by a person and has been rewritten since.
+ *   reconcile  upload-size-limit.md and upload-history.md give different years for when
+ *              the upload size limit was introduced. Their sources disagree too.
+ *   review     backup-format.md was reviewed by a person and has been rewritten since.
  *   ingest     raw/incident-2026-10-14.md was added and no page cites it.
  *
- * And the one the reader brings about: inbox/setl-schedule.md is a newer batch schedule.
- * `agent-wiki raw-add inbox/setl-schedule.md` adds it as raw/setl-schedule_v2.md; from then
- * on setl01-posting-job.md, which was written from the old schedule, searches as weak and
- * is on the worklist for a rewrite.
+ * And the one the reader brings about: inbox/backup-schedule.md is a newer backup schedule.
+ * `agent-wiki raw-add inbox/backup-schedule.md` adds it as raw/backup-schedule_v2.md; from
+ * then on snapshot-job.md, which was written from the old schedule, searches as weak and is
+ * on the worklist for a rewrite.
  *
  * The content is also the fixture of an end-to-end test (src/__tests__/demo.test.ts), so
  * the README's example output cannot drift from what the commands print.
@@ -38,64 +38,63 @@ interface DemoPage {
 
 const RAW_FIRST: Array<{ name: string; description: string; content: string }> = [
   {
-    name: "setl-runbook.md",
-    description: "Settlement Ops runbook for the nightly settlement batch",
-    content: `# Runbook: nightly settlement batch (SETL)
+    name: "ops-runbook.md",
+    description: "Platform team runbook for the nightly backup",
+    content: `# Runbook: nightly backup
 
-Owner: Settlement Ops. Kestrel Pay is a fictional company.
+Owner: Platform team. Kestrel is a fictional photo-sharing app.
 
-The batch settles the day's card payments with the acquiring banks. It runs every night in
+The backup protects every album and photo that users have uploaded. It runs every night in
 two jobs:
 
-1. SETL01 posts the day's captured card payments to the merchant ledger.
-2. SETL02 builds the bank file from the ledger and sends it to the clearing bank.
+1. The snapshot job takes a snapshot of the photo database.
+2. The offsite copy job copies the snapshot to storage in a second region.
 
-SETL02 starts only when SETL01 has finished without errors. If SETL01 fails, page the
-Settlement Ops on-call and do not start SETL02 by hand.
+The offsite copy job starts only when the snapshot job has finished without errors. If the
+snapshot job fails, page the Platform on-call and do not start the copy by hand.
 
-Payments captured after the cutoff, 23:00 Europe/Berlin, settle the next night.
-The settlement cutoff was introduced in 2021, when the second clearing bank was added.
+Uploads larger than 50 MB are refused.
+The upload size limit was introduced in 2021, when video uploads were added.
 
-The bank file is fixed-width text, one record per merchant, with a header and a trailer
-record. The clearing bank rejects a file whose trailer total does not match its records.
+A snapshot is a compressed archive with a manifest, one file per album, and a checksum file.
+The restore tool rejects a snapshot whose checksum file does not match its album files.
 `,
   },
   {
-    name: "setl-schedule.md",
-    description: "Batch schedule, valid from 2026-01-01",
-    content: `# Batch schedule (valid from 2026-01-01)
+    name: "backup-schedule.md",
+    description: "Backup schedule, valid from 2026-01-01",
+    content: `# Backup schedule (valid from 2026-01-01)
 
-| Job    | Start (UTC) | Depends on |
-|--------|-------------|------------|
-| SETL01 | 01:00       | -          |
-| SETL02 | after SETL01 | SETL01    |
+| Job          | Start (UTC)        | Depends on    |
+|--------------|--------------------|---------------|
+| Snapshot     | 01:00              | -             |
+| Offsite copy | after the snapshot | Snapshot      |
 `,
   },
   {
-    name: "cutoff-memo-2019.md",
-    description: "Memo announcing the settlement cutoff for large merchants",
-    content: `# Memo: a settlement cutoff for large merchants
+    name: "upload-limit-memo-2019.md",
+    description: "Memo announcing an upload size limit for free accounts",
+    content: `# Memo: an upload size limit for free accounts
 
-From 1 July 2019, payments captured after 23:00 Europe/Berlin settle on the next night.
-This applies to merchants with more than 10,000 payments a day.
-The settlement cutoff was introduced in 2019 to stop the bank file from missing the clearing
-bank's window.
+From 1 July 2019, free accounts cannot upload files larger than 50 MB.
+The upload size limit was introduced in 2019 to keep the nightly snapshot inside its
+window.
 `,
   },
 ];
 
-/** Left in inbox/ for the reader to add: a newer version of raw/setl-schedule.md. */
+/** Left in inbox/ for the reader to add: a newer version of raw/backup-schedule.md. */
 const INBOX: Array<{ name: string; content: string }> = [
   {
-    name: "setl-schedule.md",
-    content: `# Batch schedule (valid from 2026-11-01)
+    name: "backup-schedule.md",
+    content: `# Backup schedule (valid from 2026-11-01)
 
-SETL01 moves earlier to give SETL02 more time before the clearing bank's window.
+The snapshot job moves earlier to give the offsite copy more time before morning traffic.
 
-| Job    | Start (UTC) | Depends on |
-|--------|-------------|------------|
-| SETL01 | 00:30       | -          |
-| SETL02 | after SETL01 | SETL01    |
+| Job          | Start (UTC)        | Depends on    |
+|--------------|--------------------|---------------|
+| Snapshot     | 00:30              | -             |
+| Offsite copy | after the snapshot | Snapshot      |
 `,
   },
 ];
@@ -104,120 +103,120 @@ SETL01 moves earlier to give SETL02 more time before the clearing bank's window.
 const RAW_LATER: Array<{ name: string; description: string; content: string }> = [
   {
     name: "incident-2026-10-14.md",
-    description: "Incident report: SETL02 sent no bank file on 2026-10-14",
-    content: `# Incident 2026-10-14: no bank file sent
+    description: "Incident report: no offsite copy was made on 2026-10-14",
+    content: `# Incident 2026-10-14: no offsite copy
 
-SETL02 did not send the bank file. SETL01 had finished late because a merchant sent its
-captures twice, and the duplicate records doubled the posting time. The clearing bank's
-window closed before SETL02 started. Payments settled one night late.
+The offsite copy job did not run. The snapshot job had finished late because a bulk import
+added the same albums twice, and the duplicate albums doubled the snapshot time. Morning
+traffic started before the copy could. The second region was one night behind.
 
-Follow-up: SETL01 rejects a capture whose payment ID it has already posted.
+Follow-up: the import refuses an album it has already imported.
 `,
   },
 ];
 
 const PAGES: DemoPage[] = [
   {
-    path: "settlement-batch.md",
-    title: "Nightly Settlement Batch",
+    path: "nightly-backup.md",
+    title: "Nightly Backup",
     type: "overview",
-    tags: ["settlement"],
-    sources: ["raw/setl-runbook.md"],
-    body: `The nightly settlement batch settles each day's card payments with the clearing banks.
-It runs as two jobs, [[setl01-posting-job]] and then [[setl02-bank-file-job]], and is owned
-by [[settlement-ops]]. Payments captured after the [[settlement-cutoff]] wait a night.
+    tags: ["backup"],
+    sources: ["raw/ops-runbook.md"],
+    body: `The nightly backup protects every album and photo users have uploaded to Kestrel.
+It runs as two jobs, [[snapshot-job]] and then [[offsite-copy-job]], and is owned by the
+[[platform-team]]. Uploads over the [[upload-size-limit]] are refused.
 
-Kestrel Pay is a fictional company; this workspace is the agent-wiki demo.`,
+Kestrel is a fictional app; this workspace is the agent-wiki demo.`,
   },
   {
-    path: "setl01-posting-job.md",
-    title: "SETL01 Posting Job",
+    path: "snapshot-job.md",
+    title: "Snapshot Job",
     type: "concept",
-    tags: ["settlement", "jobs"],
-    sources: ["raw/setl-schedule.md"],
-    body: `SETL01 posts the day's captured card payments to the merchant ledger. It starts at
-01:00 UTC every night. [[setl02-bank-file-job]] waits for it to finish.`,
+    tags: ["backup", "jobs"],
+    sources: ["raw/backup-schedule.md"],
+    body: `The snapshot job takes a snapshot of the photo database. It starts at 01:00 UTC
+every night. [[offsite-copy-job]] waits for it to finish.`,
   },
   {
-    path: "setl02-bank-file-job.md",
-    title: "SETL02 Bank File Job",
+    path: "offsite-copy-job.md",
+    title: "Offsite Copy Job",
     type: "concept",
-    tags: ["settlement", "jobs"],
-    sources: ["raw/setl-runbook.md"],
-    body: `SETL02 builds the bank file from the merchant ledger and sends it to the clearing bank.
-It starts only when [[setl01-posting-job]] has finished without errors; nobody starts it by
-hand. The file's layout is described in [[bank-file-format]].`,
+    tags: ["backup", "jobs"],
+    sources: ["raw/ops-runbook.md"],
+    body: `The offsite copy job copies the night's snapshot to storage in a second region.
+It starts only when [[snapshot-job]] has finished without errors; nobody starts it by
+hand. What a snapshot contains is described in [[backup-format]].`,
   },
   {
-    path: "settlement-cutoff.md",
-    title: "Settlement Cutoff",
+    path: "upload-size-limit.md",
+    title: "Upload Size Limit",
     type: "concept",
-    tags: ["settlement", "cutoff"],
-    sources: ["raw/cutoff-memo-2019.md"],
-    body: `Payments captured after 23:00 Europe/Berlin settle on the next night.
+    tags: ["uploads", "limits"],
+    sources: ["raw/upload-limit-memo-2019.md"],
+    body: `Uploads larger than 50 MB are refused.
 
-The settlement cutoff was introduced in 2019, at first for large merchants, so that the bank
-file would reach the clearing bank before its window closed.`,
+The upload size limit was introduced in 2019, at first for free accounts, so that the
+nightly snapshot would finish inside its window.`,
   },
   {
-    path: "settlement-history.md",
-    title: "Settlement History",
+    path: "upload-history.md",
+    title: "Upload History",
     type: "event",
-    tags: ["settlement", "cutoff"],
-    sources: ["raw/setl-runbook.md"],
-    body: `How the settlement batch came to be as it is.
+    tags: ["uploads", "limits"],
+    sources: ["raw/ops-runbook.md"],
+    body: `How uploads came to work as they do.
 
-- The batch was split into two jobs, SETL01 and SETL02, so that a failed posting run
-  cannot send a bank file.
-- The settlement cutoff was introduced in 2021, when the second clearing bank was added.`,
+- Photos and videos share one upload path, so that a failed upload never leaves half an
+  album behind.
+- The upload size limit was introduced in 2021, when video uploads were added.`,
   },
   {
-    path: "bank-file-format.md",
-    title: "Bank File Format",
+    path: "backup-format.md",
+    title: "Backup Format",
     type: "concept",
-    tags: ["settlement", "bank-file"],
-    sources: ["raw/setl-runbook.md"],
-    body: `The bank file is fixed-width text: a header record, one record per merchant, and a
-trailer record with the total of all merchant records.`,
+    tags: ["backup", "format"],
+    sources: ["raw/ops-runbook.md"],
+    body: `A snapshot is a compressed archive: a manifest, one file per album, and a checksum
+file that covers all album files.`,
   },
   {
-    path: "settlement-ops.md",
-    title: "Settlement Ops",
+    path: "platform-team.md",
+    title: "Platform Team",
     type: "person",
-    tags: ["settlement", "team"],
-    sources: ["raw/setl-runbook.md"],
-    body: `The team that owns the nightly settlement batch. When SETL01 fails, their on-call is
-paged; SETL02 is not started by hand.`,
+    tags: ["backup", "team"],
+    sources: ["raw/ops-runbook.md"],
+    body: `The team that owns the nightly backup. When the snapshot job fails, their on-call
+is paged; the offsite copy is not started by hand.`,
   },
   {
     path: "glossary.md",
-    title: "Settlement Glossary",
+    title: "Backup Glossary",
     type: "note",
-    tags: ["settlement", "glossary"],
-    sources: ["raw/setl-runbook.md"],
-    body: `- **Capture**: a card payment the merchant has asked to be paid out.
-- **Posting**: writing captured payments to the merchant ledger ([[setl01-posting-job]]).
-- **Bank file**: what is sent to the clearing bank ([[bank-file-format]]).
-- **Cutoff**: the time after which a capture settles the next night ([[settlement-cutoff]]).`,
+    tags: ["backup", "glossary"],
+    sources: ["raw/ops-runbook.md"],
+    body: `- **Snapshot**: a copy of the photo database at one moment ([[snapshot-job]]).
+- **Offsite copy**: the snapshot stored in a second region ([[offsite-copy-job]]).
+- **Checksum file**: what a restore checks the album files against ([[backup-format]]).
+- **Upload limit**: the largest file a user can upload ([[upload-size-limit]]).`,
   },
 ];
 
 /** The page a person reviewed, and the text it was rewritten with afterwards. */
 const REVIEWED = {
-  path: "bank-file-format.md",
+  path: "backup-format.md",
   by: "human:dana",
-  rewrittenBody: `The bank file is fixed-width text: a header record, one record per merchant, and a
-trailer record with the total of all merchant records. The clearing bank rejects the whole
-file when the trailer total does not match the merchant records.`,
+  rewrittenBody: `A snapshot is a compressed archive: a manifest, one file per album, and a checksum
+file that covers all album files. The restore tool rejects the whole snapshot when the
+checksum file does not match the album files.`,
 };
 
 export const DEMO_QUERIES = {
-  /** Hits setl01-posting-job.md, which inbox/setl-schedule.md makes out of date. */
-  changing: "SETL01 posting job",
+  /** Hits snapshot-job.md, which inbox/backup-schedule.md makes out of date. */
+  changing: "snapshot job",
   /** Hits two pages that disagree. */
-  disputed: "settlement cutoff",
+  disputed: "upload size limit",
   /** Hits nothing. */
-  missing: "refund policy",
+  missing: "dark mode",
 };
 
 function pageText(p: DemoPage, body = p.body): string {

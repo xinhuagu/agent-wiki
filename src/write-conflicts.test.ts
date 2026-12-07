@@ -87,6 +87,31 @@ describe("wiki_write possible_conflicts", () => {
     expect(indexed()).toEqual({});
   });
 
+  it("takes the page however its path is spelled, and keeps the index keyed by the canonical path", async () => {
+    await call("wiki_admin", { action: "lint" }); // creates the index
+    const r = await write("./yolo-history.md", page("YOLO History", "YOLO was released in 2016."));
+    expect(r.possible_conflicts?.map((c: { page: string }) => c.page)).toEqual(["yolo-origin.md"]);
+    expect(Object.keys(indexed()).sort()).toEqual(["yolo-history.md", "yolo-origin.md"]);
+
+    const fixed = await write("sub/../yolo-history.md", page("YOLO History", "YOLO was released in 2015."));
+    expect(fixed).not.toHaveProperty("possible_conflicts");
+    expect(indexed()).toEqual({});
+
+    await write("yolo-history.md", page("YOLO History", "YOLO was released in 2016."));
+    expect(Object.keys(indexed())).toHaveLength(2);
+    expect((await call("wiki_delete", { page: "./yolo-history.md" })).ok).toBe(true);
+    expect(indexed()).toEqual({});
+  });
+
+  it("keeps a batch's page map keyed by the canonical path", async () => {
+    const op = (name: string, year: number) => ({ tool: "wiki_write", args: { page: name, content: page("YOLO History", `YOLO was released in ${year}.`) } });
+    const r = await call("batch", { operations: [op("./yolo-history.md", 2016), op("yolo-history.md", 2015), op("yolo-notes.md", 2017)] });
+    const pagesOf = (i: number) => (r.results[i].result.possible_conflicts ?? []).map((c: { page: string }) => c.page).sort();
+    expect(pagesOf(0)).toEqual(["yolo-origin.md"]);
+    // One page, written twice under two spellings: the second write replaced the first.
+    expect(pagesOf(2)).toEqual(["yolo-history.md", "yolo-origin.md"]);
+  });
+
   it("does not create an index that lint or rebuild has not written yet", async () => {
     await write("yolo-history.md", page("YOLO History", "YOLO was released in 2016."));
     expect(wiki.contradictionIndex()).toBeNull();

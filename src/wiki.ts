@@ -2597,26 +2597,50 @@ _Chronological view of all knowledge in this wiki._
     // Unrelated pages sharing a number are almost never a real contradiction.
     const related = (a: string, b: string): boolean => pagesRelated(a, pageMap.get(a)!, b, pageMap.get(b)!);
     const involves = (a: Side, b: Side): boolean => focus === undefined || a.page === focus || b.page === focus;
-    // The first occurrence per page; a page does not contradict itself.
-    const firstPerPage = <T extends Side>(entries: T[]): T[] => {
-      const byPage = new Map<string, T>();
-      for (const e of entries) if (!byPage.has(e.page)) byPage.set(e.page, e);
-      return [...byPage.values()];
+    // How two statements of a scoped claim compare: whether they say the same thing, and
+    // whether they are made under different conditions ("On Linux", "On Windows").
+    type Compare<T> = { agree: (a: T, b: T) => boolean; distinct: (a: T, b: T) => boolean };
+    // A group's statements by page, the first of each scope: a page does not contradict
+    // itself, and a page that states a claim under several conditions states it once under
+    // each. A claim without scopes keeps the first statement of each page.
+    const byPageAndScope = <T extends Side>(entries: T[], compare?: Compare<T>): Map<string, T[]> => {
+      const byPage = new Map<string, T[]>();
+      for (const e of entries) {
+        const mine = byPage.get(e.page);
+        if (!mine) byPage.set(e.page, [e]);
+        else if (compare && mine.every((k) => compare.distinct(k, e))) mine.push(e);
+      }
+      return byPage;
     };
-    // Every pair of a group's pages, the first statement of each, that includes the focus.
-    const pairs = function* <T extends Side>(entries: T[]): Generator<[T, T]> {
-      const unique = firstPerPage(entries);
-      if (focus !== undefined && !unique.some((e) => e.page === focus)) return;
+    // Every pair of statements from two of a group's pages that includes the focus. With a
+    // comparison, only pairs in one scope that disagree, and only when neither page also
+    // says what the other says in that scope: a page that gives 30 ms with a cold cache and
+    // 5 ms with a warm one agrees with a page that says 30 ms.
+    const pairs = function* <T extends Side>(entries: T[], compare?: Compare<T>): Generator<[T, T]> {
+      const byPage = byPageAndScope(entries, compare);
+      if (focus !== undefined && !byPage.has(focus)) return;
+      const unique = [...byPage.values()].flat();
+      const alsoSays = (page: string, other: T) =>
+        byPage.get(page)!.some((k) => !compare!.distinct(k, other) && compare!.agree(k, other));
       for (let i = 0; i < unique.length; i++) {
         for (let j = i + 1; j < unique.length; j++) {
-          if (involves(unique[i]!, unique[j]!)) yield [unique[i]!, unique[j]!];
+          const a = unique[i]!;
+          const b = unique[j]!;
+          if (a.page === b.page || !involves(a, b)) continue;
+          if (compare && (compare.agree(a, b) || compare.distinct(a, b) || alsoSays(a.page, b) || alsoSays(b.page, a))) continue;
+          yield [a, b];
         }
       }
     };
+    // One contradiction per pair of pages and claim, however many scopes they disagree in.
+    const reported = new Set<string>();
     // A contradiction a reconciliation page settles does not count toward the limit:
     // settling the first ones must bring the next ones into view. `alternates` are older
     // labels of the same claim that a reconciliation page may still name.
     const add = (c: Contradiction, alternates: Array<string | undefined> = []): boolean => {
+      const once = `${c.kind}\u0000${c.claim}\u0000${contradictionPairKey(c.pageA, c.pageB)}`;
+      if (reported.has(once)) return true;
+      reported.add(once);
       const byClaim = settled.get(contradictionPairKey(c.pageA, c.pageB));
       for (const label of [c.claim, ...alternates]) {
         const resolution = label === undefined ? undefined : byClaim?.get(label);
@@ -2650,8 +2674,7 @@ _Chronological view of all knowledge in this wiki._
     // Product 3 and "Startup takes 104 ms" on Product 4 are about two products; "YOLOv3
     // achieves 55% mAP" on a comparison page is about the YOLOv3 page.
     numbers: for (const entries of truncated ? [] : numericClaims.values()) {
-      for (const [a, b] of pairs(entries)) {
-        if (sameMeasure(a, b) || scopesDiffer(a, b)) continue;
+      for (const [a, b] of pairs(entries, { agree: sameMeasure, distinct: scopesDiffer })) {
         const titleA = subjects.get(a.page)!;
         const titleB = subjects.get(b.page)!;
         const subject = titleA === titleB || mentionsName(b.sentence, titleA) ? titleA
@@ -2665,15 +2688,15 @@ _Chronological view of all knowledge in this wiki._
     }
 
     versions: for (const entries of truncated ? [] : versionGroups.values()) {
-      for (const [a, b] of pairs(entries)) {
-        if (sameVersion(a.version, b.version) || scopesDiffer(a, b) || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+      for (const [a, b] of pairs(entries, { agree: (x, y) => sameVersion(x.version, y.version), distinct: scopesDiffer })) {
+        if (!sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
         if (!add(pair("version", a.label, a.subject, a, b, "warning"))) break versions;
       }
     }
 
     negations: for (const entries of truncated ? [] : polarGroups.values()) {
-      for (const [a, b] of pairs(entries)) {
-        if (a.positive === b.positive || scopesDiffer(a, b) || !sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
+      for (const [a, b] of pairs(entries, { agree: (x, y) => x.positive === y.positive, distinct: scopesDiffer })) {
+        if (!sameThingFor(a.subject, a.named || b.named, a, b) || !related(a.page, b.page)) continue;
         if (!add(pair("negation", a.label, a.subject, a, b, "warning"))) break negations;
       }
     }
@@ -2840,7 +2863,7 @@ _Chronological view of all knowledge in this wiki._
       wasDecision?: boolean;
     },
   ): Contradiction[] {
-    const path = pagePath.replace(/\\/g, "/");
+    const path = pageKey(pagePath);
     // A deleted page needs no page read at all.
     let pages = opts?.pages;
     const allPages = () => (pages ??= this.buildPageCache());
@@ -2901,7 +2924,7 @@ _Chronological view of all knowledge in this wiki._
 
   /** Open contradictions recorded for `pagePath`, from the persisted index. */
   disputesFor(pagePath: string): ContradictionIndexEntry[] {
-    return this.contradictionIndex()?.pages[pagePath.replace(/\\/g, "/")] ?? [];
+    return this.contradictionIndex()?.pages[pageKey(pagePath)] ?? [];
   }
 
   // ── Source drift ──────────────────────────────────────────────

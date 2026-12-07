@@ -18,6 +18,19 @@ const LINK_DIM = "#2a2d36";
  *  a quiet network backdrop, like Supermemory's constellation web. */
 const LINK_BASE = "#3a3d4a";
 
+/** Trust levels as the server computes them (graph-viewer/src/trust.ts), most serious
+ *  first, with their colors and what the legend says. */
+const TRUST = [
+  { level: "attention", color: "#ff6b6b", label: "says otherwise, or its source changed" },
+  { level: "check", color: "#f2b45a", label: "check: a value from nowhere, draft, stale" },
+  { level: "retired", color: "#4a4f5c", label: "deprecated" },
+  { level: "reviewed", color: "#6fcf8a", label: "reviewed by a person" },
+  { level: "grounded", color: "#5fb3d9", label: "grounded in its sources" },
+  { level: "ungrounded", color: "#a7afc0", label: "cites no source" },
+  { level: "system", color: "#7f8696", label: "kept by the wiki (index, log, timeline)" },
+];
+const TRUST_COLOR = Object.fromEntries(TRUST.map((t) => [t.level, t.color]));
+
 const graphEl = document.getElementById("graph");
 const statusEl = document.getElementById("status");
 const colorModeEl = document.getElementById("colorMode");
@@ -28,9 +41,10 @@ const sideEl = document.getElementById("side");
 const sidePathEl = document.getElementById("sidePath");
 const sideMetaEl = document.getElementById("sideMeta");
 const sideLinksEl = document.getElementById("sideLinks");
+const legendEl = document.getElementById("legend");
 document.getElementById("closeSide").onclick = () => clearSelection();
 
-/** @typedef {{id:string, path:string, title:string, type?:string, topic:string, primaryTag?:string, tags:string[], sources:string[], degree:number, inDegree:number, outDegree:number, orphan:boolean, broken:boolean}} Node */
+/** @typedef {{id:string, path:string, title:string, type?:string, topic:string, primaryTag?:string, tags:string[], sources:string[], degree:number, inDegree:number, outDegree:number, orphan:boolean, broken:boolean, trust?:{level:string, reasons:string[]}}} Node */
 /** @typedef {{source:string, target:string, type:string}} Edge */
 /** @type {{nodes:Node[], edges:Edge[], builtAt:string, wikiDir:string}} */
 let currentGraph = { nodes: [], edges: [], builtAt: "", wikiDir: "" };
@@ -65,9 +79,16 @@ function colorFor(key, bright = false) {
 }
 
 function baseColor(n) {
+  const mode = colorModeEl.value;
+  if (mode === "trust") {
+    // A broken link target is no page: dim, not the red of a page in trouble.
+    if (n.broken) return "#7a4a4a";
+    // Index hubs stay bright landmarks, as in the other modes.
+    if (!n.trust || n.trust.level === "system") return colorFor("", isIndex(n));
+    return TRUST_COLOR[n.trust.level] ?? colorFor("", isIndex(n));
+  }
   if (n.broken) return "#e88a8a";   // softened red — not alarming, still readable
   if (n.orphan) return "#545a66";   // muted grey for nodes with no incoming links
-  const mode = colorModeEl.value;
   const key = mode === "topic" ? n.topic : mode === "tag" ? (n.primaryTag ?? "") : (n.type ?? "");
   return colorFor(key, isIndex(n));
 }
@@ -124,7 +145,7 @@ const Graph = ForceGraph3D()(graphEl)
   // Warm blue-black — not pure black, gives the scene some depth.
   .backgroundColor("#0e1014")
   .nodeId("id")
-  .nodeLabel((n) => `${n.title}${n.broken ? " (broken)" : ""}`)
+  .nodeLabel((n) => `${n.title}${n.broken ? " (broken)" : ""}${colorModeEl.value === "trust" && n.trust?.reasons.length ? ` — ${n.trust.reasons[0]}` : ""}`)
   .nodeColor(nodeColor)
   .nodeVal(nodeSize)
   // Slightly translucent nodes: reads as luminescent dots rather than hard solids.
@@ -197,7 +218,7 @@ function refreshColors() {
 
 /** Compact signature of the fields we care about for "did this node change?" */
 function nodeHash(n) {
-  return `${n.title}${n.type ?? ""}${n.topic}${n.inDegree}${n.outDegree}${n.broken ? 1 : 0}`;
+  return `${n.title}${n.type ?? ""}${n.topic}${n.inDegree}${n.outDegree}${n.broken ? 1 : 0}${n.trust?.level ?? ""}`;
 }
 
 /** Diff the incoming graph against the last one; start a pulse on anything new or changed. */
@@ -274,6 +295,7 @@ function applyGraph(g) {
     }
   }
 
+  renderLegend(g);
   const nodes = g.nodes.filter((n) => visible.has(n.id));
   const links = g.edges
     .filter((e) => visible.has(e.source) && visible.has(e.target))
@@ -380,7 +402,10 @@ async function showSide(n) {
   meta.push(["degree", `${n.degree} (in ${n.inDegree}, out ${n.outDegree})`]);
   if (n.orphan) meta.push(["status", "orphan"]);
   if (n.broken) meta.push(["status", "broken link target"]);
-  sideMetaEl.innerHTML = meta.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(v)}</dd>`).join("");
+  const trust = n.trust ? TRUST.find((t) => t.level === n.trust.level) : undefined;
+  if (trust) meta.unshift(["trust", trust.label]);
+  sideMetaEl.innerHTML = meta.map(([k, v]) => `<dt>${k}</dt><dd>${escapeHtml(v)}</dd>`).join("")
+    + (trust && n.trust.reasons.length ? `<dt></dt><dd><ul class="reasons">${n.trust.reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul></dd>` : "");
 
   const outgoing = currentGraph.edges.filter((e) => e.source === n.id);
   const incoming = currentGraph.edges.filter((e) => e.target === n.id);
@@ -429,6 +454,21 @@ async function showSide(n) {
     const fileInfo = document.getElementById("fileInfo");
     if (fileInfo) fileInfo.innerHTML = `<em>no file — this is a broken link target</em>`;
   }
+}
+
+/** The legend of the trust colors, with how many pages each holds; shown in trust mode. */
+function renderLegend(g) {
+  const on = colorModeEl.value === "trust";
+  legendEl.classList.toggle("hidden", !on);
+  if (!on) return;
+  const counts = new Map();
+  for (const n of g.nodes) {
+    if (n.broken || !n.trust) continue;
+    counts.set(n.trust.level, (counts.get(n.trust.level) ?? 0) + 1);
+  }
+  legendEl.innerHTML = TRUST.filter((t) => counts.has(t.level))
+    .map((t) => `<li><span class="swatch" style="background:${t.color}"></span>${escapeHtml(t.label)}<span class="count">${counts.get(t.level)}</span></li>`)
+    .join("");
 }
 
 function escapeHtml(s) {

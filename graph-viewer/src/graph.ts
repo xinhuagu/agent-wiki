@@ -1,4 +1,5 @@
 import type { Graph, GraphEdge, GraphNode, ParsedPage } from "./types.js";
+import type { Trust } from "./trust.js";
 
 /**
  * Resolve a `[[link]]` target against the set of known pages.
@@ -21,8 +22,9 @@ export function resolveLink(
   return null;
 }
 
-/** Build a graph from parsed wiki pages. Pure — no I/O. */
-export function buildGraph(pages: ParsedPage[], wikiDir: string): Graph {
+/** Build a graph from parsed wiki pages. Pure — no I/O. `trustOf` gives each page node its
+ *  trust (trust.ts). */
+export function buildGraph(pages: ParsedPage[], wikiDir: string, trustOf?: (page: ParsedPage) => Trust): Graph {
   const slugSet = new Set(pages.map((p) => p.slug));
   const basenameIndex = new Map<string, string[]>();
   for (const p of pages) {
@@ -73,6 +75,7 @@ export function buildGraph(pages: ParsedPage[], wikiDir: string): Graph {
       outDegree: outD,
       orphan: inD === 0,
       broken: false,
+      ...(trustOf ? { trust: trustOf(p) } : {}),
     };
   });
 

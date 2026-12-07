@@ -5,6 +5,7 @@ import { startServer } from "./server.js";
 
 interface Args {
   wikiPath?: string;
+  workspace?: string;
   port?: number;
   host?: string;
   open?: boolean;
@@ -23,6 +24,9 @@ function parseArgs(argv: string[]): Args {
       case "--wiki-path":
       case "-w":
         out.wikiPath = argv[++i];
+        break;
+      case "--workspace":
+        out.workspace = argv[++i];
         break;
       case "--port":
       case "-p":
@@ -46,10 +50,12 @@ function usage(): string {
     "agent-wiki-graph — realtime 3D knowledge graph viewer",
     "",
     "Usage:",
-    "  agent-wiki-graph --wiki-path <dir> [--port 4711] [--host 127.0.0.1] [--open]",
+    "  agent-wiki-graph --wiki-path <dir> [--workspace <dir>] [--port 4711] [--host 127.0.0.1] [--open]",
     "",
     "Options:",
     "  -w, --wiki-path <dir>   Path to the wiki directory (required)",
+    "      --workspace <dir>   Where agent-wiki keeps its indexes, for page trust",
+    "                          (default: the wiki directory's parent)",
     "  -p, --port <n>          HTTP port (default 4711)",
     "      --host <host>       Bind host (default 127.0.0.1)",
     "      --open              Open the browser on startup",
@@ -87,6 +93,7 @@ async function main(): Promise<void> {
 
   const server = await startServer({
     wikiDir,
+    workspace: args.workspace ? resolve(args.workspace) : undefined,
     port: args.port,
     host: args.host,
   });

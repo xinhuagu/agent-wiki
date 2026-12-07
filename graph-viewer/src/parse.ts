@@ -41,6 +41,8 @@ export function parsePage(relPath: string, raw: string): ParsedPage {
   const base = slug.includes("/") ? slug.slice(slug.lastIndexOf("/") + 1) : slug;
   const topic = slug.includes("/") ? slug.slice(0, slug.indexOf("/")) : "";
 
+  const text = (v: unknown): string | undefined =>
+    v instanceof Date ? v.toISOString() : v === undefined || v === null || v === "" ? undefined : String(v);
   return {
     path: relPath,
     slug,
@@ -51,7 +53,33 @@ export function parsePage(relPath: string, raw: string): ParsedPage {
     sources: Array.isArray(fm.sources) ? fm.sources.map(String) : [],
     topic,
     links: extractLinks(body),
+    status: text(fm.status),
+    supersededBy: text(fm.superseded_by),
+    staleAfter: text(fm.stale_after),
+    reviewedBy: reviewedBy(fm),
+    synthesis: fm.synthesis === true || fm.type === "synthesis",
   };
+}
+
+/** The person who last verified the page since `generated.at` (OKF §5.2, §5.3): a
+ *  `verified` event by `human:<id>` at or after the page's last change. */
+function reviewedBy(fm: Record<string, unknown>): string | undefined {
+  const at = (v: unknown): number | null => {
+    const t = v instanceof Date ? v.getTime() : typeof v === "string" ? Date.parse(v) : NaN;
+    return Number.isFinite(t) ? t : null;
+  };
+  const generated = fm.generated && typeof fm.generated === "object" ? at((fm.generated as Record<string, unknown>).at) : null;
+  const events = Array.isArray(fm.verified) ? fm.verified : fm.verified && typeof fm.verified === "object" ? [fm.verified] : [];
+  let latest: { by: string; at: number } | undefined;
+  for (const e of events) {
+    if (!e || typeof e !== "object") continue;
+    const by = (e as Record<string, unknown>).by;
+    const when = at((e as Record<string, unknown>).at);
+    if (typeof by !== "string" || !by.trim().startsWith("human:") || when === null) continue;
+    if (generated !== null && when < generated) continue; // verified before the last change
+    if (!latest || when >= latest.at) latest = { by: by.trim(), at: when };
+  }
+  return latest?.by;
 }
 
 /** Read and parse every .md file under `wikiDir`. */

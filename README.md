@@ -156,7 +156,7 @@ agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSO
 
 ### Option D: 3D Graph Viewer
 
-See your wiki as a realtime 3D knowledge graph: pages as nodes, `[[wikilinks]]` as edges, edits pushed live via SSE. Included in the main package, no separate install needed.
+See your wiki as a realtime 3D knowledge graph: pages as nodes, `[[wikilinks]]` as edges, edits pushed live via SSE. Each page is colored by how far it can be trusted — red where another page or a cited source says otherwise, amber where it needs a check, blue where it rests on its sources — from the same indexes the worklist reads. Included in the main package, no separate install needed.
 
 <p align="center">
   <img src="docs/graph-1.gif" alt="agent-wiki realtime 3D knowledge graph viewer — live-updating force-directed graph of Markdown pages and [[wikilinks]]" width="900" />
@@ -210,7 +210,7 @@ Instead of retrieving raw fragments every query, your agent compiles, refines, a
 | **Git-Native** | Plain Markdown — diffable, blameable, revertable |
 | **Package profile** | A portable workspace contract: `agent-wiki.yaml` manifest, immutable `raw/`, mutable `wiki/`, schemas, rebuildable indexes, evidence artifacts, and conformance checks (`format-check`). |
 | **OKF v0.3 (in progress)** | Reads upstream [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) pages in place and imports and exports whole bundles (`agent-wiki import`, `agent-wiki export`), and records OKF trust: who generated a page and who reviewed it (`agent-wiki verify`). See the [compatibility plan](docs/okf-compat-plan.md). |
-| **3D Graph Viewer** | Built-in — realtime 3D graph of pages and `[[wikilinks]]`, edits push live over SSE. Run `agent-wiki web`. |
+| **3D Graph Viewer** | Built-in — realtime 3D graph of pages and `[[wikilinks]]`, colored by trust (contradictions, source drift, source check, reviews), edits push live over SSE. Run `agent-wiki web`. |
 
 ## Architecture
 

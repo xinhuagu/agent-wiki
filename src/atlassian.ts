@@ -262,13 +262,18 @@ function writeRawVersion(
   sameSource: (before: string, now: string) => boolean = (a, b) => a === b,
 ): string {
   const latest = latestRawVersion(rawDir, relPath);
-  if (latest) {
-    const before = readMeta(join(rawDir, latest.path));
-    if (before?.sourceUrl && meta.sourceUrl && !sameSource(before.sourceUrl, meta.sourceUrl)) return latest.path;
-  }
+  const before = latest ? readMeta(join(rawDir, latest.path)) : null;
+  if (before?.sourceUrl && meta.sourceUrl && !sameSource(before.sourceUrl, meta.sourceUrl)) return latest!.path;
   const buf = Buffer.from(content);
   const slot = rawSlot(rawDir, relPath, buf, same);
-  if (!slot) return latest!.path;
+  if (!slot) {
+    // The same content, asked for another way (comments off for an issue that has none):
+    // the sidecar keeps how, so that the next refresh asks the same way. The file stays.
+    if (before && meta.importOptions && JSON.stringify(before.importOptions ?? null) !== JSON.stringify(meta.importOptions)) {
+      writeMeta(join(rawDir, latest!.path), { ...before, importOptions: meta.importOptions });
+    }
+    return latest!.path;
+  }
   const abs = join(rawDir, slot.path);
   mkdirSync(dirname(abs), { recursive: true });
   writeFileSync(abs, buf);

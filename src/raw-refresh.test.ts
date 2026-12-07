@@ -236,6 +236,32 @@ describe("raw_ingest mode refresh", () => {
     expect(v4).not.toContain("### Kim");
   });
 
+  it("keeps the options of an import that changed nothing, for the next refresh", async () => {
+    const wiki = fresh();
+    const issue = (comments: Array<{ id: string; body: string }>) => json({
+      key: "SHOP-9",
+      fields: {
+        summary: "Search ignores accents",
+        status: { name: "Open" },
+        comment: { comments: comments.map((c) => ({ ...c, created: "2026-11-03T09:00:00.000+0000", author: { displayName: "Ana" } })) },
+      },
+      renderedFields: { comment: { comments: comments.map((c) => ({ ...c, created: "Today", author: { displayName: "Ana" }, body: `<p>${c.body}</p>` })) } },
+    });
+    upstream["https://shop.atlassian.net/rest/api/3/issue/SHOP-9?"] = issue([]);
+    await call(wiki, "raw_ingest", { mode: "import_jira", url: "https://shop.atlassian.net/browse/SHOP-9", include_links: false });
+    // No comments yet: without them the files are the same, but the setting is kept.
+    const again = await call(wiki, "raw_ingest", { mode: "import_jira", url: "https://shop.atlassian.net/browse/SHOP-9", include_links: false, include_comments: false });
+    expect(again).not.toHaveProperty("new_versions");
+    expect(meta(wiki, "jira/SHOP-9/SHOP-9.md").importOptions).toMatchObject({ includeComments: false });
+    expect(meta(wiki, "jira/SHOP-9/SHOP-9.json").importOptions).toMatchObject({ includeComments: false });
+
+    upstream["https://shop.atlassian.net/rest/api/3/issue/SHOP-9?"] = issue([{ id: "1", body: "Also on mobile." }]);
+    await call(wiki, "raw_ingest", { mode: "refresh" });
+    // The JSON export holds the comment either way; the Markdown, asked without, is as it was.
+    expect(existsSync(join(wiki.config.rawDir, "jira/SHOP-9/SHOP-9_v2.json"))).toBe(true);
+    expect(existsSync(join(wiki.config.rawDir, "jira/SHOP-9/SHOP-9_v2.md"))).toBe(false);
+  });
+
   it("prints what changed and what is due", () => {
     expect(formatRawRefresh({
       checked: 3,

@@ -268,7 +268,8 @@ export async function createDemo(target: string, workspace?: string): Promise<De
     if (existsSync(file)) throw new Error(`${file} already exists; the demo is created only in an empty workspace`);
   }
   Wiki.init(target, apart);
-  const wiki = new Wiki(target, apart);
+  // Name the workspace even when it is the target, so AGENT_WIKI_WORKSPACE does not move it.
+  const wiki = new Wiki(target, ws);
 
   for (const r of RAW_FIRST) wiki.rawAdd(r.name, { content: r.content, description: r.description });
   for (const p of PAGES) wiki.write(p.path, pageText(p));

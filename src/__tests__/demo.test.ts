@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, afterAll, vi } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createDemo, DEMO_QUERIES } from "../demo.js";
@@ -119,6 +119,24 @@ describe("init --demo", () => {
       // The raw-add the message suggests names the file where it is, not under the config directory.
       const message = formatDemoCreated(join(root, "env-config"), made.pages.length, made.raw.length, made.inbox, made.workspace);
       expect(message).toContain(`agent-wiki raw-add ${join(resolve(empty), "inbox", "setl-schedule.md")} `);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("fills the workspace --workspace names when it is the directory given, whatever AGENT_WIKI_WORKSPACE says", async () => {
+    const used = join(root, "env-kept");
+    mkdirSync(join(used, "wiki"), { recursive: true });
+    writeFileSync(join(used, "wiki", "mine.md"), "---\ntitle: Mine\n---\nMine.");
+    const fresh = join(root, "explicit");
+    try {
+      vi.stubEnv("AGENT_WIKI_WORKSPACE", used);
+      const made = await createDemo(fresh, fresh);
+      expect(made.workspace).toBe(resolve(fresh));
+      expect(existsSync(join(fresh, "wiki", "setl01-posting-job.md"))).toBe(true);
+      expect(existsSync(join(fresh, "raw"))).toBe(true);
+      expect(readdirSync(join(used, "wiki"))).toEqual(["mine.md"]);
+      expect(existsSync(join(used, "raw"))).toBe(false);
     } finally {
       vi.unstubAllEnvs();
     }

@@ -44,9 +44,22 @@ export interface XlsxReadOptions {
   sheet?: string;
   /** Refuse any part that would inflate past this many bytes. Default 256 MiB. */
   maxPartBytes?: number;
+  /**
+   * Refuse a workbook whose CSV text, all sheets together, would pass this many characters.
+   * Default 256 Mi. A few bytes of XML can stand for far more text: cells at A and ZZZ pad
+   * their row with 18,000 commas, and a long shared string can repeat in every cell.
+   */
+  maxOutputChars?: number;
 }
 
 const DEFAULT_MAX_PART_BYTES = 256 * 1024 * 1024;
+const DEFAULT_MAX_OUTPUT_CHARS = 256 * 1024 * 1024;
+
+/** Characters of CSV text written so far, against the limit. */
+interface OutputBudget {
+  used: number;
+  limit: number;
+}
 
 // ── XML ──────────────────────────────────────────────────────────
 
@@ -664,7 +677,9 @@ interface CellState {
   inline: string | null;
 }
 
-function readSheet(xml: string, strings: string[], formats: string[], date1904: boolean): string {
+function readSheet(
+  name: string, xml: string, strings: string[], formats: string[], date1904: boolean, budget: OutputBudget,
+): string {
   const rows = new Map<number, Map<number, string>>();
   let minCol = Infinity;
   let maxCol = -1;
@@ -751,11 +766,26 @@ function readSheet(xml: string, strings: string[], formats: string[], date1904: 
     }
   }
 
+  const usedBefore = budget.used;
+  const spend = (chars: number) => {
+    budget.used += chars;
+    if (budget.used > budget.limit) {
+      const hint = usedBefore > 0 ? ` Earlier sheets count too: read this one on its own with sheet "${name}".` : "";
+      throw new Error(`Not read: as CSV, sheet "${name}" would pass the limit of ${budget.limit} characters.${hint}`);
+    }
+  };
+  // Separators and line breaks first, before any row is built: a sparse sheet is refused at once.
+  if (rows.size > 0) spend(rows.size * (maxCol - minCol + 1));
   const lines: string[] = [];
   for (const index of [...rows.keys()].sort((x, y) => x - y)) {
     const cells = rows.get(index)!;
     const fields: string[] = [];
-    for (let c = minCol; c <= maxCol; c++) fields.push(csvField(cells.get(c) ?? ""));
+    for (let c = minCol; c <= maxCol; c++) {
+      const text = cells.get(c);
+      const field = text === undefined ? "" : csvField(text);
+      spend(field.length);
+      fields.push(field);
+    }
     lines.push(fields.join(","));
   }
   return lines.join("\n");
@@ -764,6 +794,7 @@ function readSheet(xml: string, strings: string[], formats: string[], date1904: 
 /** Read the worksheets of an .xlsx file (a path or its contents) as CSV text. */
 export function readXlsx(file: string | Buffer, options: XlsxReadOptions = {}): XlsxWorkbook {
   const maxPartBytes = options.maxPartBytes ?? DEFAULT_MAX_PART_BYTES;
+  const budget: OutputBudget = { used: 0, limit: options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS };
   let zip: AdmZip;
   try {
     zip = new AdmZip(file);
@@ -804,7 +835,7 @@ export function readXlsx(file: string | Buffer, options: XlsxReadOptions = {}): 
       const rel = rels.get(a.get("id") ?? "");
       if (!rel || !rel.type.endsWith("/worksheet")) continue; // chart and dialog sheets have no cells
       const xml = part(rel.target);
-      if (xml) sheets.push({ name, csv: readSheet(xml, strings, formats, date1904) });
+      if (xml) sheets.push({ name, csv: readSheet(name, xml, strings, formats, date1904, budget) });
     }
   }
   return { sheetNames, sheets };

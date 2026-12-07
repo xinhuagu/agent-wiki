@@ -282,6 +282,31 @@ describe("readXlsx", () => {
     expect(() => readXlsx(big, { maxPartBytes: 1000 })).toThrow(/inflates to \d+ bytes, over the limit of 1000/);
   });
 
+  it("refuses a workbook whose CSV would pass the output limit, before building it", () => {
+    // Two cells far apart: a few bytes of XML, and every row padded out to column ZZZ.
+    const sparse = workbook([{ name: "Sparse", rows: Array.from({ length: 50 }, (_, i) =>
+      `<row r="${i + 1}"><c r="A${i + 1}"><v>1</v></c><c r="ZZZ${i + 1}"><v>2</v></c></row>`).join("") }]);
+    const started = performance.now();
+    expect(() => readXlsx(sparse, { maxOutputChars: 100_000 }))
+      .toThrow(/as CSV, sheet "Sparse" would pass the limit of 100000 characters/);
+    expect(performance.now() - started).toBeLessThan(1000);
+    expect(readXlsx(sparse, { maxOutputChars: 1_000_000 }).sheets[0]!.csv).toMatch(/^1,{18277}2\n/);
+
+    // One shared string repeated in many cells.
+    const cells = Array.from({ length: 100 }, (_, i) => `<c r="A${i + 1}" t="s"><v>0</v></c>`);
+    const repeated = workbook([{ name: "Repeated", rows: cells.map((c, i) => `<row r="${i + 1}">${c}</row>`).join("") }],
+      { strings: ["y".repeat(1000)] });
+    expect(() => readXlsx(repeated, { maxOutputChars: 50_000 })).toThrow(/sheet "Repeated" would pass the limit/);
+    expect(readXlsx(repeated, { maxOutputChars: 200_000 }).sheets[0]!.csv.length).toBe(100 * 1001 - 1);
+
+    // The limit counts all sheets together.
+    const two = workbook([{ name: "Empty", rows: "" }, { name: "One", rows: '<row r="1"><c r="A1"><v>12345</v></c></row>' },
+      { name: "Two", rows: '<row r="1"><c r="A1"><v>67890</v></c></row>' }]);
+    expect(() => readXlsx(two, { maxOutputChars: 8 })).toThrow(/sheet "Two" would pass the limit of 8 characters\. Earlier sheets count too: read this one on its own with sheet "Two"/);
+    expect(readXlsx(two, { maxOutputChars: 8, sheet: "Two" }).sheets.map((sheet) => sheet.csv)).toEqual(["67890"]);
+    expect(readXlsx(two, { maxOutputChars: 12 }).sheets.map((sheet) => sheet.csv)).toEqual(["", "12345", "67890"]);
+  });
+
   it("reads malformed XML in one pass", () => {
     // Unclosed tags with no ">" after them: a tag pattern that may run past the next "<" scans
     // to the end of the part from each of them, and this input would take hours, not milliseconds.

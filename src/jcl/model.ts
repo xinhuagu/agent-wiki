@@ -23,7 +23,7 @@
  */
 
 import { basename } from "node:path";
-import { parseOperands, subparameters, tsoCommands, unquote, type ParsedOperands } from "./parser.js";
+import { parseOperands, runProgram, subparameters, tsoCommands, unquote, type ParsedOperands } from "./parser.js";
 import type {
   DatasetUse,
   JclAst,
@@ -694,9 +694,8 @@ function startedPrograms(step: JclStep): JclStep["runs"] {
     const data = systsin?.instream;
     const all = [...(data?.lines ?? []).map((text, at) => ({ at, text })), ...(data?.programLines ?? [])].sort((a, b) => a.at - b.at);
     for (const { at, text } of tsoCommands(all)) {
-      for (const m of text.matchAll(/\bRUN\s+PROG(?:RAM)?\s*\(\s*([A-Z@#$][A-Z0-9@#$]{0,7})\s*\)/gi)) {
-        runs.push({ program: m[1]!.toUpperCase(), via: `RUN PROGRAM(${m[1]!.toUpperCase()}) in SYSTSIN`, line: systsin!.line + at + 1 });
-      }
+      const program = runProgram(text);
+      if (program) runs.push({ program, via: `RUN PROGRAM(${program}) in SYSTSIN`, line: systsin!.line + at + 1 });
     }
   }
   if (step.program === "DFSRRC00" && step.params.PARM) {

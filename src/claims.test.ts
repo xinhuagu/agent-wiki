@@ -44,6 +44,17 @@ describe("number claims", () => {
     expect(linux!.key).toBe(numberClaims("The timeout is 60 s (on Linux).", table)[0]!.key);
   });
 
+  it("keeps a comparison sign in what is compared, as the words for it", () => {
+    const table = unitTable();
+    const key = (text: string) => numberClaims(text, table)[0]!.key;
+    expect(key("Tool T latency is < 30 ms.")).not.toBe(key("Tool T latency is > 10 ms."));
+    expect(key("Tool T latency is < 30 ms.")).not.toBe(key("Tool T latency is 30 ms."));
+    expect(key("Tool T latency is < 30 ms.")).toBe(key("Tool T latency is less than 40 ms."));
+    expect(key("Tool T latency is <= 30 ms.")).toBe(key("Tool T latency is ≤ 40 ms."));
+    expect(key("Tool T latency is ≥ 30 ms.")).toBe(key("Tool T latency is at least 40 ms."));
+    expect(key("Tool T latency is ≥30 ms.")).not.toBe(key("Tool T latency is ≤30 ms."));
+  });
+
   it("does not read a question as a measurement", () => {
     expect(numberClaims("Is the timeout 30 s?", unitTable())).toEqual([]);
     expect(numberClaims("The timeout is 30 s?", unitTable())).toEqual([]);
@@ -282,6 +293,14 @@ describe("in a wiki", () => {
     const state = wiki.contradictionState();
     expect(state.active).toEqual([]);
     expect(state.reconciled.map((c) => c.claim)).toEqual(["service a responds in ? s."]);
+  });
+
+  it("does not set a bound against a bound the other way", () => {
+    wiki.write("tool-t.md", page("Tool T", "Tool T latency is < 30 ms on a warm cache. Tool T memory is > 2 GB."));
+    wiki.write("tool-t-notes.md", page("Tool T Notes", "Tool T latency is > 10 ms on a warm cache. Tool T memory is < 8 GB."));
+    expect(wiki.contradictionState().active).toEqual([]);
+    wiki.write("tool-t-notes.md", page("Tool T Notes", "Tool T latency is less than 50 ms on a warm cache."));
+    expect(wiki.contradictionState().active.map((c) => c.kind)).toEqual(["number"]);
   });
 
   it("does not compare statements made under different conditions in their headings", () => {

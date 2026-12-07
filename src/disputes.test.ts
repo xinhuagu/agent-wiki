@@ -117,6 +117,28 @@ describe("wiki_admin dispute", () => {
     expect((await search()).evidence.confidence).toBe("strong");
   });
 
+  it("is not settled by a decision on other passages: a new recording after the text changed stays open", async () => {
+    await dispute();
+    await admin({ action: "reconcile", page_a: "tool-t.md", page_b: "tool-t-limits.md", winner: "tool-t.md", note: "2.0 release notes." });
+    expect(await worklist()).toEqual([]);
+
+    // Both pages change, and the new passages disagree again.
+    wiki.write("tool-t.md", `---\ntitle: Tool T\ntype: concept\ntags: [tool-t]\nsources: [raw/notes.md]\n---\nZebrafish notes. Tool T keeps its index in MySQL.`);
+    wiki.write("tool-t-limits.md", `---\ntitle: Tool T Limits\ntype: concept\ntags: [tool-t]\nsources: [raw/faq.md]\n---\nTool T keeps its index in Redis.`);
+    const again = await dispute({ excerpt_a: "Tool T keeps its index in MySQL.", excerpt_b: "Tool T keeps its index in Redis." });
+    expect(again).toMatchObject({ ok: true, still_disputed: 2 });
+    const open = wiki.contradictionState().active;
+    expect(open).toEqual([expect.objectContaining({ kind: "recorded" })]);
+    expect([open[0]!.excerptA, open[0]!.excerptB].sort()).toEqual(["Tool T keeps its index in MySQL.", "Tool T keeps its index in Redis."]);
+    expect(await worklist()).toHaveLength(1);
+    expect((await search()).evidence.confidence).toBe("weak");
+
+    // Deciding it again settles it.
+    const decided = await admin({ action: "reconcile", page_a: "tool-t.md", page_b: "tool-t-limits.md", winner: "tool-t-limits.md", note: "3.0 moved to Redis." });
+    expect(decided).toMatchObject({ ok: true, reconciled_claims: ["recorded dispute"], still_disputed: 0 });
+    expect(await worklist()).toEqual([]);
+  });
+
   it("can be withdrawn, keeping the page as a record, and recorded again", async () => {
     const { dispute_page } = await dispute();
     const withdrawn = await admin({ action: "dispute", page_a: "tool-t-limits.md", page_b: "tool-t.md", withdraw: true, by: "human:ana", note: "Misread the FAQ." });

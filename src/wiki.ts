@@ -282,6 +282,23 @@ export function pagesRelated(a: string, pA: Pick<WikiPage, "tags" | "links">, b:
     || pB.links.includes(slugA) || pB.links.includes(pathA) || pB.links.includes("/" + pathA);
 }
 
+/**
+ * Whether the reconciliation page's decision on a recorded dispute's claim judged the
+ * passages the dispute names now. Recordings without a claim of their own share one label,
+ * so a decision on passages that have since changed must not settle a dispute recorded
+ * later about the new ones. A page without the passages it judged settles the claim by
+ * its name, as before.
+ */
+function decidedOn(resolution: WikiPage | undefined, c: Contradiction): boolean {
+  const decisions = resolution?.frontmatter.decisions;
+  if (!Array.isArray(decisions)) return true;
+  const d = (decisions as Array<Record<string, unknown> | null>).find((x) => x !== null && typeof x === "object" && String(x.claim) === c.claim);
+  if (!d || typeof d.kept_excerpt !== "string" || typeof d.superseded_excerpt !== "string") return true;
+  const judged = [d.kept_excerpt, d.superseded_excerpt].map(normalizePassage).sort();
+  const disputed = [c.excerptA, c.excerptB].map(normalizePassage).sort();
+  return judged[0] === disputed[0] && judged[1] === disputed[1];
+}
+
 function contradictionPairKey(a: string, b: string): string {
   return [a, b].sort().join("\u0000");
 }
@@ -2858,7 +2875,7 @@ _Chronological view of all knowledge in this wiki._
       if (seen.has(`${pair}\u0000${c.claim}`)) continue;
       seen.add(`${pair}\u0000${c.claim}`);
       const resolution = settled.get(pair)?.get(c.claim);
-      if (resolution) state.reconciled.push({ ...c, resolution });
+      if (resolution && decidedOn(pages.get(resolution), c)) state.reconciled.push({ ...c, resolution });
       else state.active.push(c);
     }
     return state;

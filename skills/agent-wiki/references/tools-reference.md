@@ -271,7 +271,7 @@ Wiki administration and maintenance.
   "winner":     "[reconcile] string — page_a or page_b: the page whose claim you judge correct. Omit to only view both claims.",
   "note":       "[reconcile] string — Why that page wins; recorded in the reconciliation page",
   "format":     "[import, export] string — okf (Open Knowledge Format v0.3). Default: okf.",
-  "kind":       "[worklist] string — rewrite | reconcile | review | ingest. Default: all.",
+  "kind":       "[worklist] string — rewrite | reconcile | review | parse | ingest. Default: all.",
   "limit":      "[worklist] number — Max items. Default: 50.",
   "page":       "[verify] string — The page that was reviewed, relative to wiki/",
   "by":         "[verify] string — Who reviewed it: human:<id>, process:<id> or <producer>/<version>",
@@ -315,9 +315,9 @@ Returns: `{ ok, dryRun, bundle: { okf_version, title, conformant, concepts, othe
 
 `ok: false` with `refused` when the bundle is not conformant (see `findings` with `level: "error"`) or when files already exist and `overwrite` is not set. Nothing is written in either case.
 
-**action: worklist** — What needs attention, most urgent first: pages to `rewrite` (a cited source changed, is gone or has a newer version, or the page states something otherwise than a source it cites), pairs to `reconcile`, pages to `review` (changed after their last review, past `stale_after`, or stating a value none of their sources contains), raw files to `ingest`.
+**action: worklist** — What needs attention, most urgent first: pages to `rewrite` (a cited source changed, is gone or has a newer version, or the page states something otherwise than a source it cites), pairs to `reconcile`, pages to `review` (changed after their last review, past `stale_after`, or stating a value none of their sources contains), code files to `parse` (with a language plugin on: the latest version of the file is not parsed, or changed since it was), raw files to `ingest`.
 
-Returns: `{ summary: { rewrite, reconcile, review, ingest, total }, items: [{ kind, priority, page?, other_page?, raw?, reason, action, dependents? }], truncated }`
+Returns: `{ summary: { rewrite, reconcile, review, parse, ingest, total }, items: [{ kind, priority, page?, other_page?, raw?, reason, action, dependents? }], truncated }`
 
 Call it at the start of a maintenance session and after adding raw files, and work from the top. Each item says what to do; doing it takes the item off the list.
 

@@ -88,17 +88,22 @@ describe("the COBOL batch case study", () => {
     // PAYCALC changes: the new file is the next version of the old one.
     const changed = readFileSync(join(SOURCES, "PAYCALC.cbl"), "utf-8").replace('CALL "TAXCALC"', 'CALL "TAXCALC2"');
     wiki.rawAdd("PAYCALC.cbl", { content: changed, autoVersion: true });
-    const due = buildWorklist(wiki, { kind: "rewrite" }).items.map((item) => item.page).sort();
-    expect(due).toEqual([
-      "cobol/call-graph.md",
-      "cobol/field-lineage.md",
-      "cobol/programs/paycalc.md",
-      "cobol/system-map.md",
-      "jcl/batch-flow.md",
-    ]);
+    // The pages written from it are not to rewrite by hand: the one thing due is to parse
+    // the new version, which writes them again.
+    expect(buildWorklist(wiki, { kind: "rewrite" }).items).toEqual([]);
+    const due = buildWorklist(wiki, { kind: "parse" }).items;
+    expect(due).toHaveLength(1);
+    expect(due[0]).toMatchObject({
+      kind: "parse",
+      raw: ["PAYCALC_v2.cbl"],
+      reason: expect.stringContaining("newer version of raw/PAYCALC.cbl, the version parsed"),
+      action: expect.stringContaining('code_parse path:"PAYCALC_v2.cbl"'),
+    });
+    // call-graph, field-lineage, programs/paycalc, system-map, batch-flow
+    expect(due[0]!.dependents).toBe(5);
 
-    // Rewriting means parsing the new version.
     await handleTool(wiki, "code_parse", { path: "PAYCALC_v2.cbl" });
+    expect(buildWorklist(wiki, { kind: "parse" }).items).toEqual([]);
     expect(buildWorklist(wiki, { kind: "rewrite" }).items).toEqual([]);
 
     // The new version replaces the old one: PAYCALC_v2.cbl is what PAYCALC is now, and the

@@ -472,10 +472,11 @@ program
     "  rewrite    a page cites a source that has changed, is gone or has a newer version\n" +
     "  reconcile  two pages state different things\n" +
     "  review     a page is past its stale_after, or was changed after its last review\n" +
+    "  parse      a code file whose latest version is not parsed (with a language plugin on)\n" +
     "  ingest     a raw file that no page cites yet\n" +
     "Within a kind, pages that many other pages rest on come first."
   )
-  .option("--kind <kind>", "Only rewrite, reconcile, review or ingest")
+  .option("--kind <kind>", "Only rewrite, reconcile, review, parse or ingest")
   .option("--limit <n>", "Max items", "50")
   .option("-w, --wiki-path <path>", "Path to config root", ".")
   .option("--workspace <path>", "Workspace directory override")

@@ -15,9 +15,9 @@ export interface WorklistOutput {
 export function formatWorklist(list: WorklistOutput): string {
   const s = list.summary;
   if (s.total === 0) {
-    return "Nothing is due: no drifted sources, no page at odds with its sources, no open contradictions, no lapsed reviews, no unread raw files.";
+    return "Nothing is due: no drifted sources, no page at odds with its sources, no open contradictions, no lapsed reviews, no code to parse, no unread raw files.";
   }
-  const lines = [`${s.total} item(s): ${s.rewrite} rewrite, ${s.reconcile} reconcile, ${s.review} review, ${s.ingest} ingest`, ""];
+  const lines = [`${s.total} item(s): ${s.rewrite} rewrite, ${s.reconcile} reconcile, ${s.review} review, ${s.parse ? `${s.parse} parse, ` : ""}${s.ingest} ingest`, ""];
   for (const [i, item] of list.items.entries()) {
     const subject = item.page ? (item.other_page ? `${item.page} vs ${item.other_page}` : item.page) : `raw/${item.raw?.[0]}`;
     const rests = item.dependents ? `  (${item.dependents} page(s) rest on it)` : "";
@@ -136,7 +136,7 @@ export function formatStatus(st: WorkspaceStatus): string {
     "",
     `${pad("Pages")}${p.total}: ${p.grounded} with sources, ${p.synthesis} synthesis, ${pagesWithoutSources(p)} without sources`,
     `${pad("Raw")}${st.raw.total} file(s): ${st.raw.cited} cited by a page, ${st.raw.uncited} not`,
-    `${pad("Due")}${d.total === 0 ? "nothing" : `${d.total}: ${d.rewrite} rewrite, ${d.reconcile} reconcile, ${d.review} review, ${d.ingest} ingest (agent-wiki worklist)`}`,
+    `${pad("Due")}${d.total === 0 ? "nothing" : `${d.total}: ${d.rewrite} rewrite, ${d.reconcile} reconcile, ${d.review} review, ${d.parse ? `${d.parse} parse, ` : ""}${d.ingest} ingest (agent-wiki worklist)`}`,
     `${pad("Last lint")}${st.lastLint ? `${st.lastLint.at}: ${st.lastLint.summary}` : "never (agent-wiki lint)"}`,
     // Only a workspace that uses a language plugin, or has a note about one, gets the line.
     ...(st.plugins && st.plugins.enabled.length > 0 ? [`${pad("Plugins")}${st.plugins.enabled.join(", ")}`] : []),

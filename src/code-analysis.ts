@@ -346,6 +346,12 @@ export function getPluginForFile(filename: string): CodeAnalysisPlugin | null {
   return registeredPlugins().forFile(filename);
 }
 
+/** The name a source file's parsed artifacts are saved under in raw/parsed/<lang>/: the
+ *  plugin's, else the path without its extension. */
+export function parsedArtifactStem(plugin: CodeAnalysisPlugin, filePath: string): string {
+  return plugin.artifactStem ? plugin.artifactStem(filePath) : filePath.replace(/\.[^.]+$/, "");
+}
+
 export function getPlugin(id: string): CodeAnalysisPlugin | null {
   return registered.get(id) ?? null;
 }

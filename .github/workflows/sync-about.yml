@@ -1,0 +1,38 @@
+name: Sync About
+
+# Applies .github/about.json to the repository's About box: description,
+# website and topics. Runs when that file changes on main, or by hand.
+# GITHUB_TOKEN cannot change repository settings, so this uses the secret
+# REPO_SETTINGS_TOKEN: a fine-grained token for this repository only, with
+# Administration read and write and no other permission.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/about.json
+      - .github/workflows/sync-about.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply .github/about.json
+        env:
+          GH_TOKEN: ${{ secrets.REPO_SETTINGS_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The secret REPO_SETTINGS_TOKEN is not set. Add a fine-grained token with Administration read and write for this repository under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          jq '{description, homepage}' .github/about.json \
+            | gh api -X PATCH "repos/$REPO" --input - --jq '"description: \(.description)\nhomepage: \(.homepage)"'
+          jq '{names: .topics}' .github/about.json \
+            | gh api -X PUT "repos/$REPO/topics" --input - --jq '"topics: \(.names | join(", "))"'

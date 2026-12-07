@@ -1,0 +1,26 @@
+{
+  "description": "The LLM wiki that checks itself. Your agent writes Markdown pages; agent-wiki checks each against the sources it cites, flags drift and contradictions, and says when an answer isn't safe to rely on. Agent Skill + CLI.",
+  "homepage": "https://www.npmjs.com/package/@agent-wiki/cli",
+  "topics": [
+    "llm-wiki",
+    "karpathy-llm-wiki",
+    "knowledge-base",
+    "knowledge-management",
+    "agent-skills",
+    "claude-skills",
+    "claude-code",
+    "codex",
+    "cursor",
+    "ai-agents",
+    "agent-memory",
+    "context-engineering",
+    "rag",
+    "markdown",
+    "provenance",
+    "fact-checking",
+    "mcp-server",
+    "cobol",
+    "legacy-modernization",
+    "okf"
+  ]
+}

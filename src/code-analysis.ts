@@ -150,6 +150,13 @@ export interface CodeAnalysisPlugin {
   /** Optional: trace variable references. */
   traceVariable?(ast: unknown, variable: string): VariableReference[];
   /**
+   * Optional: the name a source file's parsed artifacts are saved under in
+   * raw/parsed/<lang>/ (<stem>.ast.json, <stem>.normalized.json, ...). The default
+   * is the path without its extension. A plugin whose extensions may share a file
+   * name (a job PAY.jcl and a PROC PAY.proc) keeps the extension.
+   */
+  artifactStem?(filePath: string): string;
+  /**
    * Optional: extract a language-specific model richer than NormalizedCodeModel.
    * Returned object is persisted as <stem>.model.json alongside the normalized
    * artifacts. Plugins that need language-specific detail (e.g. COBOL PIC

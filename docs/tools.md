@@ -92,7 +92,7 @@ raw/PAYROLL.cbl
 
 raw/PAYJOB01.jcl
   → code_parse
-    → raw/parsed/jcl/PAYJOB01.model.json         (statements, jobs, steps, DDs)
+    → raw/parsed/jcl/PAYJOB01.jcl.model.json     (statements, jobs, steps, DDs)
     → raw/parsed/jcl/knowledge-graph.json        (jobs, steps, programs, datasets)
     → wiki/jcl/jobs/payjob01.md                  (steps, programs, datasets, PROC expansion)
     → wiki/jcl/batch-flow.md                     (every job; datasets passed between jobs)

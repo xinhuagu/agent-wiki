@@ -40,7 +40,7 @@ describe("JCL through code_parse and code_query", () => {
     const result = JSON.parse((await handleTool(wiki, "code_parse", { path: "PAYJOB01.jcl" })) as string);
     expect(result.summary).toMatchObject({ unitName: "PAYJOB01", language: "JCL", procedureCount: 3 });
     expect(result.artifacts).toEqual(expect.arrayContaining([
-      "raw/parsed/jcl/PAYJOB01.model.json",
+      "raw/parsed/jcl/PAYJOB01.jcl.model.json",
       "raw/parsed/jcl/knowledge-graph.json",
     ]));
     expect(result.wikiPages).toEqual(["jcl/jobs/payjob01.md", "jcl/batch-flow.md"]);
@@ -183,6 +183,21 @@ describe("JCL through code_parse and code_query", () => {
 
     const lint = JSON.parse((await handleTool(wiki, "wiki_lint", {})) as string) as { issues: Array<{ page: string; category: string }> };
     expect(lint.issues.filter((i) => i.page.startsWith("jcl/"))).toEqual([]);
+  });
+
+  it("keeps a job and a PROC with the same file name apart, whichever is parsed first", async () => {
+    for (const [name, procFirst] of [["PAY", false], ["PAZ", true]] as const) {
+      const lower = name.toLowerCase();
+      wiki.rawAdd(`${name}.jcl`, { content: `//${name}JOB   JOB (ACCT01),'PAY'\n//STEP1    EXEC ${name}\n` });
+      wiki.rawAdd(`${name}.proc`, { content: `//${name}      PROC\n//S1       EXEC PGM=PAYCALC\n//         PEND\n` });
+      await parseAll(procFirst ? [`${name}.proc`, `${name}.jcl`] : [`${name}.jcl`, `${name}.proc`]);
+      expect(existsSync(join(tmp, "raw", "parsed", "jcl", `${name}.jcl.model.json`)), name).toBe(true);
+      expect(existsSync(join(tmp, "raw", "parsed", "jcl", `${name}.proc.model.json`)), name).toBe(true);
+      expect(page(`jcl/jobs/${lower}job.md`), name).toContain(`| 1 | STEP1.S1 | PAYCALC | [${name}](../procs/${lower}.md) |`);
+      expect(page(`jcl/procs/${lower}.md`), name).toContain(`- [${name}JOB](../jobs/${lower}job.md), step STEP1`);
+      const graph = JSON.parse(readFileSync(join(tmp, "raw", "parsed", "jcl", "knowledge-graph.json"), "utf-8")) as { nodes: Array<{ id: string }> };
+      expect(graph.nodes.map((n) => n.id), name).toContain(`job:${name}JOB`);
+    }
   });
 
   it("gives two members with the same PROC statement a page each, linked from their own callers", async () => {

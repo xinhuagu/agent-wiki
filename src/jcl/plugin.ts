@@ -148,6 +148,8 @@ export const jclPlugin: CodeAnalysisPlugin = {
   id: "jcl",
   languages: ["JCL"],
   extensions: [".jcl", ".proc", ".prc"],
+  // A job PAY.jcl and a PROC PAY.proc are two files: their artifacts keep the extension.
+  artifactStem: (filePath: string) => filePath,
   graphInputs: ["cobol"],
 
   parse(source: string, filename: string): unknown {

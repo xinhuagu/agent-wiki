@@ -1038,8 +1038,10 @@ function normalizeProcedureKind(raw?: string): "section" | "paragraph" | undefin
   throw new Error(`Unsupported procedure_kind: ${raw}. Expected one of: section, paragraph.`);
 }
 
-function parsedArtifactStem(filePath: string): string {
-  return filePath.replace(/\.[^.]+$/, "");
+/** The name a source file's parsed artifacts are saved under: the plugin's, else the path
+ *  without its extension. */
+function parsedArtifactStem(plugin: CodeAnalysisPlugin, filePath: string): string {
+  return plugin.artifactStem ? plugin.artifactStem(filePath) : filePath.replace(/\.[^.]+$/, "");
 }
 
 async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<NormalizedCodeModel> {
@@ -1048,7 +1050,7 @@ async function loadParsedNormalizedModel(wiki: Wiki, filePath: string): Promise<
     const supported = listPlugins().flatMap((p) => p.extensions).join(", ");
     throw new Error(`Unsupported file type: ${filePath}. Supported extensions: ${supported}`);
   }
-  const rawResult = await wiki.rawRead(`parsed/${plugin.id}/${parsedArtifactStem(filePath)}.normalized.json`);
+  const rawResult = await wiki.rawRead(`parsed/${plugin.id}/${parsedArtifactStem(plugin, filePath)}.normalized.json`);
   if (!rawResult || rawResult.content === null) {
     throw new Error(`${filePath} has not been parsed yet. Run code_parse on it first.`);
   }
@@ -3448,7 +3450,7 @@ export async function handleTool(
       const wikiPages = plugin.generateWikiPages(normalized, filePath, ast);
 
       // Persist parsed artifacts
-      const stem = filePath.replace(/\.[^.]+$/, "");
+      const stem = parsedArtifactStem(plugin, filePath);
       const lang = plugin.id;
       wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.ast.json`, JSON.stringify(ast, null, 2));
       wiki.rawAddParsedArtifact(`parsed/${lang}/${stem}.normalized.json`, JSON.stringify(normalized, null, 2));

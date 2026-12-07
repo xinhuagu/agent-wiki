@@ -39,7 +39,7 @@ In the COBOL plugin (`src/cobol/`):
 
 ## Stage 2 · Persistence
 
-For every parsed source file, agent-wiki writes a fixed set of artifacts under `raw/parsed/<lang>/<stem>.*` and one wiki page:
+For every parsed source file, agent-wiki writes a fixed set of artifacts under `raw/parsed/<lang>/<stem>.*` and one wiki page. `<stem>` is the source path without its extension, unless the plugin sets `artifactStem(filePath)`: the JCL plugin keeps the extension, so a job `PAY.jcl` and a PROC `PAY.proc` do not overwrite each other.
 
 | Artifact | Source | Purpose |
 |----------|--------|---------|

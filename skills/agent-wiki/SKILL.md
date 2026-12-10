@@ -72,20 +72,20 @@ A server set to `tools: core` lists `raw_ingest`, `raw_read`, `wiki_read`, `wiki
 `reconcile`, `dispute`), and refuses the rest. Work from
 `skills/agent-wiki/references/core-tools.md` then: it covers everything those six do.
 
-## Available Tools (18)
+## Available Tools
+
+`agent-wiki tools` lists the tools of the installed version, and `agent-wiki help <tool>`
+shows one tool's arguments. `references/tools.md` has all of them.
 
 ### RAW LAYER — Immutable Source Documents
 
 | Tool | Purpose |
 |------|---------|
-| `raw_add` | Add a file to raw/ (from content string, local path, or directory) |
+| `raw_ingest` | Put a source into raw/. `mode`: `add` (content, a local file or a directory), `fetch` (a URL), `import_confluence`, `import_jira`, `refresh` (fetch URL, Confluence and Jira sources again; what changed becomes a new version) |
 | `raw_list` | List all raw documents with metadata |
-| `raw_read` | Read a raw document's content and metadata |
+| `raw_read` | Read a raw document's content and metadata. For an image, the result names the file (`file`): open it with your own reader |
 | `raw_versions` | List all versions of a raw file |
-| `raw_fetch` | Download a file from URL into raw/ |
-| `raw_import_confluence` | Import Confluence page(s) recursively |
-| `raw_import_jira` | Import Jira issue with comments/attachments/links |
-| `raw_ingest` mode `refresh` | Fetch URL, Confluence and Jira sources again; what changed becomes a new version |
+| `raw_coverage` | Which raw files no page cites yet |
 
 ### WIKI LAYER — Mutable Knowledge
 
@@ -95,12 +95,11 @@ A server set to `tools: core` lists `raw_ingest`, `raw_read`, `wiki_read`, `wiki
 | `wiki_write` | Create or update a wiki page (auto-classified, auto-routed) |
 | `wiki_delete` | Delete a wiki page (cannot delete system pages) |
 | `wiki_list` | List wiki pages, optionally filtered by type/tag |
-| `wiki_search` | Full-text BM25 search with snippets |
+| `wiki_search` | Full-text BM25 search with snippets, and how far to trust the answer |
 | `wiki_graph` | Query the `[[wikilink]]` graph — pick a `query_type`: `backlinks`, `neighbors`, `orphans`, `broken_links`, `shortest_path` |
-| `wiki_lint` | Health checks: contradictions, orphans, broken links, integrity |
-| `wiki_init` | Initialize a new knowledge base |
-| `wiki_config` | Show workspace configuration |
-| `wiki_rebuild` | Rebuild index.md and timeline.md |
+| `wiki_admin` | Upkeep. `action`: `worklist`, `status`, `lint`, `verify`, `reconcile`, `dispute`, `dispute-candidates`, `rebuild`, `config`, `init`, `import`, `export`, `format-check`, `evidence-report` |
+| `knowledge_ingest` | Many files at once. `mode`: `batch` (import a directory into digest packs), `digest_write` (write several pages with provenance) |
+| `batch` | Several tool calls in one |
 
 ### CODE ANALYSIS
 
@@ -115,10 +114,10 @@ A server set to `tools: core` lists `raw_ingest`, `raw_read`, `wiki_read`, `wiki
 
 ```bash
 # Download from URL
-agent-wiki call raw_fetch '{"url":"https://example.com/paper.pdf","description":"Research paper on X"}'
+agent-wiki call raw_ingest '{"mode":"fetch", "url":"https://example.com/paper.pdf","description":"Research paper on X"}'
 
 # Or add from local file
-agent-wiki call raw_add '{"filename":"report.pdf","source_path":"/path/to/report.pdf"}'
+agent-wiki call raw_ingest '{"mode":"add", "filename":"report.pdf","source_path":"/path/to/report.pdf"}'
 
 # Read the imported content
 agent-wiki call raw_read '{"filename":"paper.pdf"}'
@@ -143,7 +142,7 @@ agent-wiki call wiki_write '{"page":"concept-x.md","content":"...updated content
 ### 3. Health check
 
 ```bash
-agent-wiki call wiki_lint
+agent-wiki call wiki_admin '{"action":"lint"}'
 ```
 
 To see what is due and in which order (pages whose source changed, contradictions, lapsed reviews, raw files nobody has read yet), ask for the worklist and work from the top:
@@ -165,7 +164,7 @@ The code tools need a language plugin. They are off unless the workspace has `pl
 
 ```bash
 # First add the source file
-agent-wiki call raw_add '{"filename":"PAYROLL.cbl","source_path":"/path/to/PAYROLL.cbl"}'
+agent-wiki call raw_ingest '{"mode":"add", "filename":"PAYROLL.cbl","source_path":"/path/to/PAYROLL.cbl"}'
 
 # Parse it — generates AST, normalized model, COBOL-specific model,
 # per-file wiki page, and refreshes cross-file lineage / system map.
@@ -186,40 +185,37 @@ agent-wiki call code_query '{"query_type":"impact","node_id":"dataset:PROD.PAYRO
 
 ## Writing Wiki Pages with Long Content
 
-For `wiki_write`, the content can be long (full Markdown with frontmatter). Two approaches:
+A page is long, and has quotes and line breaks. Do not put it on the command line: write
+the arguments to a file as JSON and pass the file, or pipe them in.
 
-**Approach A — Direct JSON (short content):**
+```bash
+cat > /tmp/wiki-page.json <<'ENDJSON'
+{"page":"concept-x.md","content":"---\ntitle: Concept X\ntype: concept\ntags: [research, ml]\nsources: [raw/paper.pdf]\n---\n\n# Concept X\n\nThis is a detailed page about Concept X.\n\n## Key Points\n\n- Point 1\n- Point 2\n"}
+ENDJSON
+agent-wiki call wiki_write --args-file /tmp/wiki-page.json
+```
+
+With a tool that writes files, write the JSON file with that tool: it does the escaping.
+A short page can go on the command line:
+
 ```bash
 agent-wiki call wiki_write '{"page":"note-x.md","content":"---\ntitle: X\ntype: note\ntags: []\n---\n\nShort note."}'
 ```
 
-**Approach B — Write to temp file first (recommended for long content):**
-1. Use the Write tool to create a temp file (e.g., `/tmp/wiki-page.md`)
-2. Then use `raw_add` + manual copy, or pass it via JSON with escaped content
-
-For multi-line content, use a heredoc to avoid escaping issues:
-
-```bash
-agent-wiki call wiki_write "$(cat <<'ENDJSON'
-{"page":"concept-x.md","content":"---\ntitle: Concept X\ntype: concept\ntags: [research, ml]\nsources: [raw/paper.pdf]\n---\n\n# Concept X\n\nThis is a detailed page about Concept X.\n\n## Key Points\n\n- Point 1\n- Point 2\n"}
-ENDJSON
-)"
-```
-
 ## Important Notes
 
-- **COBOL and JCL auto-parse**: In a workspace with the `cobol` and `jcl` plugins on, when adding ANY COBOL file (.cbl, .cob, .cpy) or JCL file (.jcl, .proc, .prc) via `raw_add`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add such a file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages. For many files, put the `code_parse` calls in one `batch`: the graphs are then built once, at the end.
+- **COBOL and JCL auto-parse**: In a workspace with the `cobol` and `jcl` plugins on, when adding ANY COBOL file (.cbl, .cob, .cpy) or JCL file (.jcl, .proc, .prc) via `raw_ingest`, you MUST ALWAYS immediately run `code_parse` on it. This is mandatory — never add such a file without parsing it. The parse generates AST, normalized model, and auto-creates wiki pages. For many files, put the `code_parse` calls in one `batch`: the graphs are then built once, at the end.
 - **Raw files are immutable** — once added, they cannot be modified. Use `raw_versions` + `auto_version` for updates.
 - **Wiki pages are mutable** — they represent compiled knowledge that improves over time.
 - **Auto-classification**: `wiki_write` automatically infers `type` and `tags` if missing from frontmatter.
 - **Auto-routing**: Root-level pages are automatically routed to matching topic subdirectories.
 - **System pages** (`index.md`, `log.md`, `timeline.md`, `*/index.md`) cannot be deleted, and the root `log.md` cannot be written: it is the operation log.
-- **Lint regularly** — `wiki_lint` catches contradictions, orphans, broken links, and integrity issues.
-- Most tool outputs are **JSON** (e.g. `wiki_list`, `wiki_search`, `raw_add`). Exceptions: `wiki_read` returns raw Markdown content; missing-page lookups return plain text error messages.
+- **Lint regularly** — `wiki_admin` with action `lint` catches contradictions, orphans, broken links, and integrity issues.
+- Most tool outputs are **JSON** (e.g. `wiki_list`, `wiki_search`, `raw_ingest`). Exceptions: `wiki_read` returns raw Markdown content; missing-page lookups return plain text error messages.
 
 ## Error Handling
 
-If a command fails, it exits with code 1 and prints an error. Always check the exit code:
+If a command fails, it prints one line, `Error: ...`, on stderr. Exit code 1: the tool refused or failed. Exit code 2: the call itself was wrong, and nothing was done. Always check the exit code:
 
 ```bash
 agent-wiki call wiki_read '{"page":"nonexistent.md"}' || echo "Page not found"
@@ -227,5 +223,7 @@ agent-wiki call wiki_read '{"page":"nonexistent.md"}' || echo "Page not found"
 
 ## Full Parameter Reference
 
-For detailed parameter schemas of each tool, read the reference file:
-`skills/agent-wiki/references/tools-reference.md`
+For every tool's arguments, read `skills/agent-wiki/references/tools.md`. It is generated
+from the tool definitions, so it matches the installed version; so does `agent-wiki help <tool>`.
+
+For what each tool returns, with examples, read `skills/agent-wiki/references/tools-reference.md`.

@@ -8,6 +8,8 @@
  *   P1-c  the result on stdout and nothing else there; an error as one line on stderr;
  *         exit 0 done, 1 the tool failed, 2 the command was wrong. Arguments also from a
  *         file or stdin, so that a page needs no shell quoting.
+ *   P1-d  an image in raw/ comes back as its metadata and the path of the file.
+ *   P1-e  `tools` and `help <tool>` say what the tools are, from the definitions.
  *
  * These run the built CLI (dist/cli.js); `npm test` builds it first.
  */
@@ -380,5 +382,105 @@ describe("P1-c: arguments, output and exit codes", () => {
     const again = await run(tmp, ["init", target]);
     expect(again.code).toBe(1);
     oneErrorLine(again);
+  });
+});
+
+describe("P1-d: an image", () => {
+  // A 1x1 PNG.
+  const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+
+  it("raw_read prints its metadata and the absolute path of the file, which is there", async () => {
+    const base = await kb("image");
+    const source = join(base, "diagram.png");
+    writeFileSync(source, PNG);
+    const added = await run(base, ["call", "raw_ingest", JSON.stringify({ mode: "add", filename: "diagrams/flow.png", source_path: source })]);
+    expect(added.code).toBe(0);
+    expect(added.stderr).toBe("");
+    const addedFile = (JSON.parse(added.stdout) as { file: string }).file;
+    expect(addedFile).toBe(join(base, "raw", "diagrams", "flow.png"));
+
+    {
+      const r = await run(base, ["call", "raw_read", JSON.stringify({ filename: "diagrams/flow.png" })]);
+      expect(r.code).toBe(0);
+      expect(r.stderr).toBe("");
+      const out = JSON.parse(r.stdout) as { binary: boolean; file: string; meta: { mimeType: string; path: string } };
+      expect(out).toMatchObject({ binary: true, meta: { mimeType: "image/png", path: "diagrams/flow.png" } });
+      expect(out.file).toBe(join(base, "raw", "diagrams", "flow.png"));
+      expect(readFileSync(out.file).equals(PNG)).toBe(true);
+      // The picture itself is not printed.
+      expect(r.stdout).not.toContain(PNG.toString("base64"));
+    }
+  });
+
+  it("a text file has no file path in its result: its content is there", async () => {
+    const base = await kb("text");
+    expect((await run(base, ["call", "raw_ingest", '{"mode":"add","filename":"notes.md","content":"# Notes"}'])).code).toBe(0);
+    const out = JSON.parse((await run(base, ["call", "raw_read", '{"filename":"notes.md"}'])).stdout) as Record<string, unknown>;
+    expect(out.content).toBe("# Notes");
+    expect(out).not.toHaveProperty("file");
+  });
+});
+
+describe("P1-e: what the tools are", () => {
+  it("tools lists every tool outside a knowledge base, and the knowledge base's own inside one", async () => {
+    const outside = await run(dir("outside"), ["tools"]);
+    expect(outside.code).toBe(0);
+    expect(outside.stdout).toMatch(/^16 tools\./);
+    expect(outside.stdout).toMatch(/^  code_parse +Parse a source file/m);
+
+    const base = await kb("tools");
+    const inside = await run(base, ["tools"]);
+    expect(inside.stdout).toMatch(/^14 tools\./);
+    expect(inside.stdout).not.toMatch(/^  code_parse/m);
+    expect(inside.stdout).toContain("plugins: [cobol, jcl]");
+
+    const withPlugins = await run(base, ["tools"], { AGENT_WIKI_PLUGINS: "cobol" });
+    expect(withPlugins.stdout).toMatch(/^16 tools\./);
+  });
+
+  it("tools --json is the definitions, and help <tool> --json one of them", async () => {
+    const base = await kb("tools");
+    const list = JSON.parse((await run(base, ["--json", "tools"])).stdout) as { count: number; tools: Array<{ name: string; inputSchema: { required?: string[] } }> };
+    expect(list.count).toBe(14);
+    expect(list.tools.find((t) => t.name === "wiki_write")!.inputSchema.required).toEqual(["page", "content"]);
+    const one = JSON.parse((await run(base, ["--json", "help", "wiki_write"])).stdout) as { name: string };
+    expect(one.name).toBe("wiki_write");
+  });
+
+  it("help <tool> shows its arguments; help <command> the command; anything else exits 2", async () => {
+    const where = dir("help");
+    const tool = await run(where, ["help", "wiki_search"]);
+    expect(tool.code).toBe(0);
+    expect(tool.stdout).toContain("  query  (string, required)");
+    expect(tool.stdout).toContain(`agent-wiki call wiki_search '{"query":"..."}'`);
+
+    const code = await run(where, ["help", "code_query"]);
+    expect(code.code).toBe(0);
+    expect(code.stdout).toContain("query_type");
+
+    const command = await run(where, ["help", "raw-add"]);
+    expect(command.code).toBe(0);
+    expect(command.stdout).toContain("Usage: agent-wiki raw-add");
+
+    const all = await run(where, ["help"]);
+    expect(all.code).toBe(0);
+    expect(all.stdout).toContain("Usage: agent-wiki");
+
+    const none = await run(where, ["help", "wiki_serch"]);
+    expect(none.code).toBe(2);
+    expect(none.stderr).toContain('No tool or command named "wiki_serch"');
+  });
+
+  it("an unknown tool in a call says where the list is", async () => {
+    const base = await kb("unknown");
+    const r = await run(base, ["call", "wiki_serch"]);
+    expect(r.code).toBe(2);
+    expect(r.stderr.trim()).toBe("Error: Unknown tool: wiki_serch. agent-wiki tools lists the tools.");
+  });
+
+  it("tools --markdown prints the reference the skill ships", async () => {
+    const r = await run(dir("markdown"), ["tools", "--markdown"]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toBe(readFileSync(resolve("skills", "agent-wiki", "references", "tools.md"), "utf-8"));
   });
 });

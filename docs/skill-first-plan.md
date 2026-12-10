@@ -1,7 +1,7 @@
 # Skill-first plan: from MCP server to Agent Skill + CLI
 
 Status: accepted, 2026-12-07. The four decisions it needed (**D1–D4**) are
-settled; see [Decisions](#decisions). P1-a, P1-b and P1-c are done (2026-12-10); see
+settled; see [Decisions](#decisions). P1 is done (2026-12-10); see
 [P1](#p1--the-cli-is-the-product-surface).
 
 ## Decision
@@ -191,6 +191,20 @@ Done so far:
   - A file may carry a byte order mark, UTF-8 or UTF-16, for what PowerShell writes.
     Not tested on Windows itself: CI runs Ubuntu only.
   - `init` says what it made on stdout; it used to say it on stderr.
+
+- **P1-d.** A binary result of `raw_read` has `file`, the absolute path, and so has the
+  result of adding or fetching an image. It is in the tool's result, not only in what the
+  CLI prints, so an MCP client gets it too. `call` no longer prints a line about the
+  image on stderr.
+- **P1-e** (`src/tool-docs.ts`). `tools`, `help <tool>` and `references/tools.md` are all
+  made from `toolDefinitions()`.
+  - `help <name>` also answers for a command, as commander's own `help` did.
+  - Outside a knowledge base `tools` lists every tool; inside one, the tools it has.
+  - The names test found 18 uses of older tool names in the two `SKILL.md` files
+    (`raw_add`, `wiki_lint`, `wiki_search_read`, …). They now use the public names. The
+    test also checks every mode, action and argument in a call the skills show.
+  - `references/tools-reference.md`, written by hand, stays until P2-b: it has what the
+    tools return, which the definitions do not. Its tool names are under the same test.
 
 ### P2 — The skill
 

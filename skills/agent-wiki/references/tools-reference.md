@@ -1,6 +1,7 @@
 # Agent Wiki — Tool Parameter Reference
 
-Complete parameter schemas for all 15 public tools.
+What each tool takes and returns, with examples. This file is written by hand. For the arguments as the installed
+version has them, see `tools.md` next to it, which is generated from the tool definitions, or run `agent-wiki help <tool>`.
 
 Legacy tool names (raw_add, raw_fetch, raw_import_confluence, raw_import_jira, wiki_search_read, wiki_init, wiki_config, wiki_rebuild, wiki_lint, code_trace_variable, code_impact, knowledge_ingest_batch, knowledge_digest_write) remain supported for backward compatibility but are no longer listed in the public MCP tool surface.
 

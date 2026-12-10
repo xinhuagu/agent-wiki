@@ -376,7 +376,7 @@ export function toolDefinitions(plugins: PluginSet = new PluginSet()): ToolDefin
       {
         name: "raw_read",
         description:
-          "Read a raw source document's content and metadata. Raw files are immutable — this is read-only. Text/SVG files return content as string; document files (PDF, DOCX, XLSX, PPTX) have text extracted automatically; other binary files (images, etc.) return metadata only.\n\nPagination by format:\n- PDF: use 'pages' for page ranges (e.g. '1-5')\n- PPTX: use 'pages' for slide ranges (e.g. '1-10')\n- XLSX: use 'sheet' to read a specific sheet; response always includes 'sheet_names'\n- DOCX / text: use 'offset' + 'limit' for line-based pagination (default limit: 200)\n\nFor large documents, paginate rather than reading all at once.",
+          "Read a raw source document's content and metadata. Raw files are immutable — this is read-only. Text/SVG files return content as string; document files (PDF, DOCX, XLSX, PPTX) have text extracted automatically; an image is returned inline (<10MB) where the client shows images; other binary files return metadata only. A binary result has `file`, the absolute path of the file: over the CLI, open an image from there.\n\nPagination by format:\n- PDF: use 'pages' for page ranges (e.g. '1-5')\n- PPTX: use 'pages' for slide ranges (e.g. '1-10')\n- XLSX: use 'sheet' to read a specific sheet; response always includes 'sheet_names'\n- DOCX / text: use 'offset' + 'limit' for line-based pagination (default limit: 200)\n\nFor large documents, paginate rather than reading all at once.",
         inputSchema: {
           type: "object" as const,
           properties: {
@@ -1037,6 +1037,11 @@ const IMAGE_MIME_TYPES = new Set([
   "image/avif", "image/bmp", "image/tiff",
 ]);
 const MAX_INLINE_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+/** The absolute path of a raw file, from its name relative to raw/ (with or without "raw/"). */
+export function rawFilePath(wiki: Wiki, name: string): string {
+  return resolve(wiki.config.rawDir, name.replace(/^raw\//, ""));
+}
 
 /** If filePath is a displayable image under the size limit, return an image ContentBlock; else null. */
 export function tryImageBlock(filePath: string, mimeType: string): ContentBlock | null {
@@ -2595,9 +2600,13 @@ export async function handleTool(
       // A new version of a file that pages already cite: say which pages now rest on the
       // older one, so the caller does not have to go looking.
       const affected = pagesCitingEarlierVersion(wiki, result.path);
+      // For single image files, include image content block so agent can describe it; `file`
+      // says where it is, for a caller that gets no image block.
+      const imgBlock = tryImageBlock(join(wiki.config.rawDir, result.path), result.mimeType ?? "");
       const text = JSON.stringify({
         ok: true,
         document: result,
+        ...(imgBlock ? { file: rawFilePath(wiki, result.path) } : {}),
         ...(affected.length > 0
           ? {
               affected_pages: affected,
@@ -2605,8 +2614,6 @@ export async function handleTool(
             }
           : {}),
       }, null, 2);
-      // For single image files, include image content block so agent can describe it
-      const imgBlock = tryImageBlock(join(wiki.config.rawDir, result.path), result.mimeType ?? "");
       return imgBlock ? [{ type: "text", text }, imgBlock] : text;
     }
 
@@ -2658,13 +2665,16 @@ export async function handleTool(
         if (result.imageData) {
           // Return text first (consistent with raw_add/raw_fetch), then image block
           return [
-            { type: "text", text: JSON.stringify({ meta: result.meta, binary: true, evidence }, null, 2) },
+            // `file`: where the image is, for a caller that gets no image block (the CLI)
+            // and opens the file with a reader of its own.
+            { type: "text", text: JSON.stringify({ meta: result.meta, binary: true, file: rawFilePath(wiki, result.meta?.path ?? filename), evidence }, null, 2) },
             { type: "image", data: result.imageData.data, mimeType: result.imageData.mimeType },
           ];
         }
         return JSON.stringify({
           meta: result.meta,
           binary: true,
+          file: rawFilePath(wiki, result.meta?.path ?? filename),
           note: result.note ?? `Binary file (${result.meta?.mimeType ?? "unknown type"}, ${result.meta?.size != null ? result.meta.size + " bytes" : "unknown size"}). Content cannot be read as text. Use the file path directly if you need to process it.`,
           evidence,
         }, null, 2);
@@ -2694,9 +2704,10 @@ export async function handleTool(
         description: args.description as string | undefined,
         tags: args.tags as string[] | undefined,
       });
-      const text = JSON.stringify({ ok: true, document: doc }, null, 2);
-      // For image files, include image content block so agent can describe it
+      // For image files, include image content block so agent can describe it; `file` says
+      // where it is, for a caller that gets no image block.
       const imgBlock = tryImageBlock(join(wiki.config.rawDir, doc.path), doc.mimeType ?? "");
+      const text = JSON.stringify({ ok: true, document: doc, ...(imgBlock ? { file: rawFilePath(wiki, doc.path) } : {}) }, null, 2);
       return imgBlock ? [{ type: "text", text }, imgBlock] : text;
     }
 

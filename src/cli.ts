@@ -23,6 +23,8 @@ import {
   clearDefault, describeSource, NoKnowledgeBaseError, readDefault, resolveKnowledgeBase, saveDefault, userConfigPath,
 } from "./kb-resolve.js";
 import { withWriteLock } from "./write-lock.js";
+import { allToolDefinitions, formatToolHelp, formatToolList, renderToolsReference } from "./tool-docs.js";
+import { loadWorkspacePlugins } from "./plugins.js";
 import { checkRequired, errorLine, exitCodeFor, EXIT_USAGE, readToolArgs, UsageError } from "./cli-args.js";
 import { VERSION } from "./version.js";
 import { copySkillReferences, PACKAGE_NAME, setMcpServerEntry } from "./skill-install.js";
@@ -115,6 +117,9 @@ program
   // mistake: exit 2, like the other mistakes. --help and --version still exit 0.
   // Subcommands take this over when they are made, so it comes before them.
   .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : EXIT_USAGE));
+
+// `help <tool>` is ours (below); commander's own `help <command>` is folded into it.
+program.helpCommand(false);
 
 // Default command: start MCP server
 program
@@ -449,11 +454,74 @@ program
         for (const block of result) {
           if (block.type === "text") {
             console.log(block.text);
-          } else if (block.type === "image") {
-            console.error(`[image: ${block.mimeType}, ${block.data.length} bytes base64]`);
           }
+          // An image block is for an MCP client to show. Here the text block names the
+          // file (`file`), and the agent opens it with its own reader.
+
         }
       }
+    } catch (err) {
+      fail(err);
+    }
+  });
+
+// ── What the tools are ─────────────────────────────────────
+/** The tools a call here can use: with a knowledge base, the ones it lists (the code tools
+ *  only with a language plugin on); without one, all of them. */
+async function toolsHere(opts: KbOpts): Promise<{ defs: Awaited<ReturnType<typeof allToolDefinitions>>; codeToolsOff: boolean }> {
+  let root: string | null = null;
+  try {
+    root = resolveKnowledgeBase({ flag: opts.wikiPath }).root;
+  } catch (err) {
+    // Outside a knowledge base this is still worth answering: it is documentation.
+    if (!(err instanceof NoKnowledgeBaseError) || err.reason !== "none") throw err;
+  }
+  if (root === null) return { defs: await allToolDefinitions(), codeToolsOff: false };
+  const plugins = await loadWorkspacePlugins(new Wiki(root, opts.workspace));
+  return { defs: toolDefinitions(plugins), codeToolsOff: plugins.size === 0 };
+}
+
+program
+  .command("tools")
+  .description(
+    "List the tools `call` runs, one line each. In a knowledge base: the tools it has (the code\n" +
+    "tools only with a language plugin on). `help <tool>` shows a tool's arguments."
+  )
+  .option("--markdown", "Print the full reference of every tool, as the skill ships it (references/tools.md)")
+  .option("-w, --wiki-path <path>", KB_OPTION)
+  .option("--workspace <path>", "Workspace directory override")
+  .action(async (opts: { markdown?: boolean; wikiPath?: string; workspace?: string }) => {
+    try {
+      if (opts.markdown) {
+        process.stdout.write(renderToolsReference(await allToolDefinitions()));
+        return;
+      }
+      const { defs, codeToolsOff } = await toolsHere(opts);
+      if (program.opts().json) console.log(JSON.stringify({ tools: defs, count: defs.length }, null, 2));
+      else console.log(formatToolList(defs, { codeToolsOff }));
+    } catch (err) {
+      fail(err);
+    }
+  });
+
+program
+  .command("help [name]")
+  .description("Show a tool's description and arguments, or a command's options")
+  .action(async (name: string | undefined) => {
+    try {
+      if (name === undefined) {
+        program.outputHelp();
+        return;
+      }
+      const command = program.commands.find((c) => c.name() === name);
+      if (command) {
+        command.outputHelp();
+        return;
+      }
+      const def = (await allToolDefinitions()).find((t) => t.name === name);
+      if (!def) throw new UsageError(`No tool or command named "${name}". agent-wiki tools lists the tools; agent-wiki --help lists the commands.`);
+      if (program.opts().json) console.log(JSON.stringify(def, null, 2));
+      else console.log(formatToolHelp(def));
     } catch (err) {
       fail(err);
     }

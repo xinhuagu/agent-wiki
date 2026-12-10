@@ -221,6 +221,7 @@ agent-wiki raw-add notes/runbook.md     # add a source file, or its next version
 agent-wiki raw-refresh                  # fetch URL, Confluence and Jira sources again
 agent-wiki worklist                     # what is due, and why
 agent-wiki status                       # the workspace on one screen
+agent-wiki tools                        # the tools, one line each; agent-wiki help <tool> for one
 agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSON arguments
 agent-wiki call wiki_write --args-file page.json            # long arguments from a file, or from stdin with -
 ```

@@ -152,6 +152,7 @@ export function exitCodeFor(err: unknown): number {
 
 /** An error as the one line a command prints for it. */
 export function errorLine(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
+  let message = err instanceof Error ? err.message : String(err);
+  if (/^Unknown tool: \S+$/.test(message)) message += ". agent-wiki tools lists the tools.";
   return `Error: ${message.replace(/\s*\n\s*/g, " ").trim()}`;
 }

@@ -30,6 +30,7 @@
     "release:patch": "gh workflow run release.yml -f bump=patch",
     "release:minor": "gh workflow run release.yml -f bump=minor",
     "release:major": "gh workflow run release.yml -f bump=major",
+    "gen:tools": "npm run build && node dist/cli.js tools --markdown > skills/agent-wiki/references/tools.md",
     "build:graph": "npm ci --prefix graph-viewer && npm run build --prefix graph-viewer"
   },
   "keywords": [

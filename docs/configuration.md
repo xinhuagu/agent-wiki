@@ -276,7 +276,12 @@ agent-wiki raw-list                           # list raw sources
 agent-wiki raw-verify                         # verify raw file integrity
 agent-wiki lint                               # run health checks
 
-# Direct tool call (15 public tools)
+# What the tools are
+agent-wiki tools                              # the tools, one line each (--json: their schemas)
+agent-wiki help wiki_write                    # one tool: what it does, its arguments, an example
+agent-wiki help raw-add                       # or one command
+
+# Direct tool call
 agent-wiki call wiki_search '{"query":"yolo"}'
 agent-wiki call raw_ingest '{"mode":"add","filename":"doc.pdf","source_path":"/path/to/file"}'
 agent-wiki call code_parse '{"path":"PAYROLL.cbl"}'   # with plugins: [cobol]
@@ -317,6 +322,21 @@ agent-wiki call wiki_write --args-file page.json
 
 This is the primary interface used by Claude Code and AceClaw skills. Without `-w`, the knowledge base is found as
 described in [Which knowledge base a command uses](#which-knowledge-base-a-command-uses).
+
+### `tools` and `help`
+
+`agent-wiki tools` lists the tools `call` runs. Inside a knowledge base it lists the tools that knowledge base has:
+the code tools appear only with a [language plugin](#plugins) on. Outside one it lists them all. `agent-wiki help <tool>`
+prints one tool's description, its arguments with their types, and a minimal call. Both print the tool definitions
+the MCP server serves, so they describe the installed version; `--json` gives the definitions themselves.
+
+The skill's reference, `skills/agent-wiki/references/tools.md`, is generated from the same definitions
+(`npm run gen:tools`), and a test fails when it is not what they generate.
+
+### Images
+
+`call` prints text. Where an MCP client would get an image block (`raw_read` of an image, or adding one), the result
+has `file`, the absolute path of the image in `raw/`: open it with a tool that reads images.
 
 ### Output and exit codes
 

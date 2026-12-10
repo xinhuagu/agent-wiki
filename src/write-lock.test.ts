@@ -177,6 +177,22 @@ describe("the count of writes", () => {
     expect(readWriteSeq(ws)).toBe(2);
   });
 
+  it("goes up when the write is done, so a reader that looked during it looks again after", async () => {
+    const ws = workspace();
+    const watch = new WriteWatch(ws);
+    await withWriteLock(ws, async () => {
+      // Another process reads while this write is under way, e.g. while it waits for a fetch.
+      expect(readWriteSeq(ws)).toBe(0);
+      expect(watch.othersWrote()).toBe(false);
+      await sleep(5);
+    });
+    expect(watch.othersWrote()).toBe(true);
+
+    // A write that failed may have changed files all the same.
+    await expect(withWriteLock(ws, () => { throw new Error("failed halfway"); })).rejects.toThrow("failed halfway");
+    expect(watch.othersWrote()).toBe(true);
+  });
+
   it("tells a watcher about the writes of others, not about its own", async () => {
     const ws = workspace();
     const watch = new WriteWatch(ws);

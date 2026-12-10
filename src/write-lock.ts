@@ -279,11 +279,11 @@ export function readWriteSeq(workspace: string): number {
   }
 }
 
-/** The count before and after the holder of the lock added its own write to it. */
+/** The count of writes, as the holder of the lock finds it and as it will leave it. */
 export interface WriteTurn {
   /** The count when the lock was taken: the writes made before this one. */
   previousSeq: number;
-  /** The count now, this write included. */
+  /** The count once this write is done. It is written to the file when the work ends. */
   seq: number;
 }
 
@@ -293,8 +293,16 @@ export async function withWriteLock<T>(workspace: string, fn: (turn: WriteTurn) 
   try {
     const previousSeq = readWriteSeq(workspace);
     const seq = Math.max(previousSeq, 0) + 1;
-    writeFileSync(join(workspace, LOCK_DIR, SEQ_FILE), `${seq}\n`);
-    return await fn({ previousSeq, seq });
+    try {
+      return await fn({ previousSeq, seq });
+    } finally {
+      // The count goes up when the write is done, not when it starts: a reader that looks
+      // while the write is under way must find a change again once the pages are there.
+      // It also goes up after a write that failed, which may have changed some files.
+      try {
+        writeFileSync(join(workspace, LOCK_DIR, SEQ_FILE), `${seq}\n`);
+      } catch { /* a reader misses this write; it must not replace the write's own result */ }
+    }
   } finally {
     release();
   }

@@ -125,6 +125,8 @@ const WRITE_TOOLS = new Set([
   "wiki_init", "wiki_rebuild",
   "wiki_lint", // writes .lint-cache.json + log.md
   "wiki_reconcile", "wiki_verify", "wiki_import",
+  "wiki_dispute", // records or withdraws a dispute: a page, the log, the indexes
+  "wiki_evidence_report", // with write: true, writes evidence-report.md
   "code_parse", // writes parsed artifacts under raw/parsed/
   "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
   "knowledge_digest_write", // writes to wiki/

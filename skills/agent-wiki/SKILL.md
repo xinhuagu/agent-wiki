@@ -32,8 +32,19 @@ Every tool is invoked via the CLI `call` command. The binary is `agent-wiki` (or
 agent-wiki call <tool_name> '<json_args>'
 ```
 
-- Arguments are a **JSON string** with snake_case keys.
+- Arguments are one **JSON object** with snake_case keys.
 - Tools with no required args can omit the JSON: `agent-wiki call wiki_list`
+- For page content, or anything with quotes or line breaks, do not put the JSON on the
+  command line. Write it to a file and pass `--args-file <path>`, or pipe it in and pass `-`:
+
+  ```bash
+  agent-wiki call wiki_write --args-file /tmp/page.json
+  agent-wiki call wiki_write - < /tmp/page.json
+  ```
+
+- The result is on stdout. Exit code 0: done. 1: the tool refused or failed; the reason is
+  one line on stderr. 2: the call itself was wrong (bad JSON, a missing argument, an
+  unknown tool, no knowledge base) and nothing was done; correct the call and run it again.
 - Add `--workspace <path>` if data lives in a separate workspace directory.
 
 ### Which knowledge base

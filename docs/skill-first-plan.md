@@ -1,7 +1,7 @@
 # Skill-first plan: from MCP server to Agent Skill + CLI
 
 Status: accepted, 2026-12-07. The four decisions it needed (**D1–D4**) are
-settled; see [Decisions](#decisions). P1-a and P1-b are done (2026-12-10); see
+settled; see [Decisions](#decisions). P1-a, P1-b and P1-c are done (2026-12-10); see
 [P1](#p1--the-cli-is-the-product-surface).
 
 ## Decision
@@ -181,6 +181,16 @@ Done so far:
   - Left open: calls that only read still write derived caches (`.contradiction-index.json`
     and the like) without the lock. They are rebuilt from the pages, so a lost update
     costs a rebuild, not data.
+
+- **P1-c** (`src/cli-args.ts`). As planned, plus:
+  - Exit 2 also covers an unknown tool, a required argument that is missing (checked
+    against the tool's schema before anything runs, as an MCP client would), a command
+    line commander refuses, and no knowledge base (P1-a).
+  - stdin is read as a stream. A synchronous read failed with `EAGAIN` on a pipe whose
+    writer had not written yet, which the 200 KB test showed at once.
+  - A file may carry a byte order mark, UTF-8 or UTF-16, for what PowerShell writes.
+    Not tested on Windows itself: CI runs Ubuntu only.
+  - `init` says what it made on stdout; it used to say it on stderr.
 
 ### P2 — The skill
 

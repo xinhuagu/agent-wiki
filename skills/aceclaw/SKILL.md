@@ -28,6 +28,10 @@ All 18 tools are invoked via `agent-wiki call`:
 agent-wiki call <tool_name> '<json_args>'
 ```
 
+For page content, write the JSON to a file and pass `--args-file <path>`, or pipe it in and pass `-` in place
+of the JSON: no shell quoting is involved. Exit code 1 means the tool refused or failed, 2 that the call itself
+was wrong and nothing was done.
+
 Without `-w <path>`, the knowledge base is `AGENT_WIKI_PATH`, else the nearest `.agent-wiki.yaml` from the
 current directory upward, else the default saved with `agent-wiki use <path>`. With none of these the command
 fails and writes nothing; `agent-wiki use` shows which one a command would use.

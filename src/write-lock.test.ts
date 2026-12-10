@@ -11,7 +11,7 @@ import { hostname, tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { acquireWriteLock, lockPath, readLock, readWriteSeq, withWriteLock, WriteLockTimeoutError, WriteWatch } from "./write-lock.js";
 import { Wiki } from "./wiki.js";
-import { runTool } from "./server.js";
+import { isWriteCall, runTool } from "./server.js";
 
 const tmp = mkdtempSync(join(tmpdir(), "write-lock-"));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
@@ -229,5 +229,26 @@ describe("the count of writes", () => {
 
     expect(await search(server)).toEqual([]); // unwatched, the old index answers
     expect(await search(server, watch)).toEqual(["second.md"]);
+  });
+});
+
+describe("which calls take the lock", () => {
+  it("every tool that writes, under its public name and its older one", () => {
+    const writers = [
+      "raw_ingest", "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira", "raw_refresh",
+      "wiki_write", "wiki_delete", "wiki_admin", "wiki_init", "wiki_rebuild", "wiki_lint",
+      "wiki_reconcile", "wiki_dispute", "wiki_verify", "wiki_import", "wiki_evidence_report",
+      "knowledge_ingest", "knowledge_ingest_batch", "knowledge_digest_write", "code_parse",
+    ];
+    for (const name of writers) expect(isWriteCall(name, {}), name).toBe(true);
+    for (const name of ["wiki_read", "wiki_search", "wiki_list", "wiki_graph", "raw_read", "raw_list", "raw_versions", "raw_coverage"]) {
+      expect(isWriteCall(name, {}), name).toBe(false);
+    }
+  });
+
+  it("a batch, when any of its operations writes", () => {
+    expect(isWriteCall("batch", { operations: [{ tool: "wiki_read" }, { tool: "wiki_dispute" }] })).toBe(true);
+    expect(isWriteCall("batch", { operations: [{ tool: "wiki_read" }, { tool: "wiki_search" }] })).toBe(false);
+    expect(isWriteCall("batch", { operations: "not a list" })).toBe(false);
   });
 });

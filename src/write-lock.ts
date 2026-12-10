@@ -134,7 +134,11 @@ function createExclusive(path: string, body: string): boolean {
   try {
     fd = openSync(path, "wx");
   } catch (err) {
-    if (errno(err) === "EEXIST") return false;
+    const code = errno(err);
+    if (code === "EEXIST") return false;
+    // Windows refuses with one of these while a file of that name is being deleted or is
+    // open elsewhere. To the caller it is the same thing: not free yet.
+    if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES")) return false;
     throw err;
   }
   try {
@@ -222,6 +226,8 @@ export async function acquireWriteLock(workspace: string, options: LockOptions =
     if (createExclusive(path, JSON.stringify(info) + "\n")) break;
     if (isStale(path, staleMs)) {
       breakIfStale(path, staleMs);
+      // A moment, not a spin: another waiter may be the one breaking it.
+      await sleep(5);
       continue;
     }
     const waited = Date.now() - start;
@@ -255,7 +261,11 @@ export async function acquireWriteLock(workspace: string, options: LockOptions =
     clearInterval(heartbeat);
     held.delete(path);
     // Remove our lock only: if it was broken as stale and taken by another, leave theirs.
-    if (readLock(path)?.token === info.token) removeIfExists(path);
+    // A failure to remove it must not replace the result of the write: a lock that stays
+    // is taken over as stale, since its process ends or stops touching it.
+    try {
+      if (readLock(path)?.token === info.token) removeIfExists(path);
+    } catch { /* see above */ }
   };
 }
 

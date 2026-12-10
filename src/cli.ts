@@ -18,11 +18,12 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
-import { runServer, handleTool, isWriteCall } from "./server.js";
+import { runServer, handleTool, isWriteCall, toolDefinitions } from "./server.js";
 import {
   clearDefault, describeSource, NoKnowledgeBaseError, readDefault, resolveKnowledgeBase, saveDefault, userConfigPath,
 } from "./kb-resolve.js";
 import { withWriteLock } from "./write-lock.js";
+import { checkRequired, errorLine, exitCodeFor, EXIT_USAGE, readToolArgs, UsageError } from "./cli-args.js";
 import { VERSION } from "./version.js";
 import { copySkillReferences, PACKAGE_NAME, setMcpServerEntry } from "./skill-install.js";
 import {
@@ -39,8 +40,12 @@ const KB_OPTION =
   "Knowledge base: the directory that holds .agent-wiki.yaml. Default: AGENT_WIKI_PATH, else the nearest " +
   "one from the current directory upward, else the one saved by `agent-wiki use`";
 
-/** Exit code when no knowledge base is found, or the command line is wrong. A tool that fails exits 1. */
-const EXIT_USAGE = 2;
+/** End the command on an error: one line on stderr, and the exit code that says whose fault
+ *  it was (src/cli-args.ts: 2 for a command that was wrong, 1 for one that failed). */
+function fail(err: unknown): never {
+  console.error(errorLine(err));
+  process.exit(exitCodeFor(err));
+}
 
 interface KbOpts { wikiPath?: string; workspace?: string }
 
@@ -53,9 +58,7 @@ function kbRoot(opts: KbOpts): string {
   try {
     return resolveKnowledgeBase({ flag: opts.wikiPath }).root;
   } catch (err) {
-    if (!(err instanceof NoKnowledgeBaseError)) throw err;
-    console.error(`Error: ${err.message}`);
-    process.exit(EXIT_USAGE);
+    fail(err);
   }
 }
 
@@ -107,7 +110,11 @@ program
     "raw/ = immutable sources | wiki/ = mutable knowledge | schemas/ = templates"
   )
   .version(VERSION)
-  .option("--json", "Output JSON instead of human-readable text");
+  .option("--json", "Output JSON instead of human-readable text")
+  // A command line commander refuses (unknown option, missing argument) is the caller's
+  // mistake: exit 2, like the other mistakes. --help and --version still exit 0.
+  // Subcommands take this over when they are made, so it comes before them.
+  .exitOverride((err) => process.exit(err.exitCode === 0 ? 0 : EXIT_USAGE));
 
 // Default command: start MCP server
 program
@@ -135,28 +142,26 @@ program
         if (program.opts().json) console.log(JSON.stringify({ ok: true, ...demo }));
         else console.log(formatDemoCreated(target, demo.pages.length, demo.raw.length, demo.inbox, demo.workspace));
       } catch (err) {
-        console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-        process.exit(1);
+        fail(err);
       }
       return;
     }
     try {
       Wiki.init(target, ws);
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
     if (program.opts().json) {
       console.log(JSON.stringify({ ok: true, configRoot: target, workspace: ws ?? target }));
     } else {
-      console.error(`Knowledge base initialized:`);
-      console.error(`  Config:    ${target}/.agent-wiki.yaml`);
+      console.log(`Knowledge base initialized:`);
+      console.log(`  Config:    ${target}/.agent-wiki.yaml`);
       if (ws) {
-        console.error(`  Workspace: ${ws}/`);
+        console.log(`  Workspace: ${ws}/`);
       }
-      console.error("  wiki/     — Mutable Markdown pages (agent-managed)");
-      console.error("  raw/      — Immutable source documents (write-once)");
-      console.error("  schemas/  — Entity templates (person, concept, event, ...)");
+      console.log("  wiki/     — Mutable Markdown pages (agent-managed)");
+      console.log("  raw/      — Immutable source documents (write-once)");
+      console.log("  schemas/  — Entity templates (person, concept, event, ...)");
     }
   });
 
@@ -203,8 +208,7 @@ program
         console.log(`  ${describeSource(kb.source)}`);
       }
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(err instanceof NoKnowledgeBaseError ? EXIT_USAGE : 1);
+      fail(err);
     }
   });
 
@@ -299,8 +303,7 @@ program
       if (program.opts().json) console.log(text);
       else console.log(formatRawAdd(JSON.parse(text) as RawAddOutput, opts.name ?? basename(file)));
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -320,8 +323,7 @@ program
       if (program.opts().json) console.log(text);
       else console.log(formatRawRefresh(JSON.parse(text) as RawRefreshOutput));
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -372,8 +374,7 @@ program
       if (wiki.config.lint.checkSources) await wiki.prepareSourceTexts(wiki.buildPageCache().values());
       return wiki.lint();
     }).catch((err: unknown) => {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     });
     if (program.opts().json) {
       console.log(JSON.stringify(report, null, 2));
@@ -415,23 +416,31 @@ program
 program
   .command("call <tool> [json]")
   .description(
-    "Call any tool directly (bypasses MCP). Args as JSON string.\n" +
+    "Call any tool directly (bypasses MCP). The arguments are one JSON object: on the command\n" +
+    "line, in a file (--args-file), or on stdin (-). Use a file or stdin for page content:\n" +
+    "no shell quoting is involved.\n" +
+    "The result is printed on stdout. Exit 0: done. Exit 1: the tool refused or failed.\n" +
+    "Exit 2: the call was wrong (arguments, unknown tool, no knowledge base); nothing was done.\n" +
     "Examples:\n" +
     "  call wiki_search '{\"query\":\"BKDK\"}'\n" +
-    "  call wiki_write '{\"page\":\"my-page\",\"content\":\"# Hello\"}'\n" +
-    "  call wiki_read '{\"page\":\"overview\"}'\n" +
+    "  call wiki_read '{\"page\":\"overview.md\"}'\n" +
+    "  call wiki_write --args-file page.json\n" +
+    "  call wiki_write - < page.json\n" +
     "  call raw_add '{\"filename\":\"notes.md\",\"source_path\":\"/path/to/file\"}'\n" +
     "  call code_parse '{\"path\":\"SAMPLE-D.cbl\"}'   (needs the cobol plugin: plugins: [cobol])\n" +
     "  call wiki_list\n" +
     "  call wiki_graph '{\"query_type\":\"backlinks\",\"page\":\"overview\"}'\n" +
     "  call raw_list"
   )
+  .option("--args-file <path>", "Read the JSON arguments from a file (- for stdin)")
   .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (tool: string, json: string | undefined, opts: { wikiPath?: string; workspace?: string }) => {
-    const args: Record<string, unknown> = json ? JSON.parse(json) : {};
-
+  .action(async (tool: string, json: string | undefined, opts: { argsFile?: string; wikiPath?: string; workspace?: string }) => {
     try {
+      const args = await readToolArgs({ inline: json, argsFile: opts.argsFile });
+      // The tools a plugin adds and the older names of tools are not in this list; they
+      // are left to the tool itself.
+      checkRequired(tool, toolDefinitions().find((t) => t.name === tool)?.inputSchema.required as string[] | undefined, args);
       const result = await callTool(opts, tool, args);
       if (typeof result === "string") {
         console.log(result);
@@ -446,8 +455,7 @@ program
         }
       }
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -503,8 +511,7 @@ program
       }
       if (!report.ok) process.exit(1);
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -558,8 +565,7 @@ program
       }
       if (!report.ok) process.exit(1);
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -580,8 +586,7 @@ program
       }
       console.log(formatStatus(JSON.parse(result as string) as WorkspaceStatus));
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -610,8 +615,7 @@ program
       }
       console.log(formatWorklist(list));
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -636,8 +640,7 @@ program
       if (program.opts().json) console.log(JSON.stringify(r, null, 2));
       else console.log(`${r.page}: verified by ${r.verified.by} at ${r.verified.at}. Trust tier: ${r.trust_tier}.`);
     } catch (err) {
-      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -748,9 +751,7 @@ program
       console.log("  claude --plugin-dir " + pluginDir);
 
     } else {
-      console.error(`Unknown target: ${target}`);
-      console.error("Available targets: aceclaw, claude-code");
-      process.exit(1);
+      fail(new UsageError(`Unknown target: ${target}. Available targets: aceclaw, claude-code.`));
     }
   });
 
@@ -794,7 +795,8 @@ program
     child.on("exit", (code) => process.exit(code ?? 0));
   });
 
-program.parse();
+// Whatever a command did not catch itself still ends as one line and an exit code.
+program.parseAsync().catch(fail);
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

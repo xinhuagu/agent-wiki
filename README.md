@@ -222,6 +222,7 @@ agent-wiki raw-refresh                  # fetch URL, Confluence and Jira sources
 agent-wiki worklist                     # what is due, and why
 agent-wiki status                       # the workspace on one screen
 agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSON arguments
+agent-wiki call wiki_write --args-file page.json            # long arguments from a file, or from stdin with -
 ```
 
 A command works on the knowledge base it is run in. Outside one it uses `-w <path>`, `AGENT_WIKI_PATH` or the default saved with `agent-wiki use`, and refuses when there is none ([details](docs/configuration.md#which-knowledge-base-a-command-uses)). Calls that write take turns, so several can run at once.

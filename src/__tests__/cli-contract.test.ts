@@ -5,6 +5,9 @@
  *         there is none. It never makes one out of the current directory.
  *   P1-b  processes that write at the same time take turns: no page is lost from the log,
  *         the folder index or the write log.
+ *   P1-c  the result on stdout and nothing else there; an error as one line on stderr;
+ *         exit 0 done, 1 the tool failed, 2 the command was wrong. Arguments also from a
+ *         file or stdin, so that a page needs no shell quoting.
  *
  * These run the built CLI (dist/cli.js); `npm test` builds it first.
  */
@@ -39,12 +42,14 @@ function cleanEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return env;
 }
 
-function run(cwd: string, args: string[], env: Record<string, string> = {}): Promise<Run> {
+function run(cwd: string, args: string[], env: Record<string, string> = {}, stdin?: string): Promise<Run> {
   return new Promise((done) => {
-    execFile(process.execPath, [CLI, ...args], { cwd, env: cleanEnv(env), maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
+    const child = execFile(process.execPath, [CLI, ...args], { cwd, env: cleanEnv(env), maxBuffer: 16 * 1024 * 1024 }, (err, stdout, stderr) => {
       const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
       done({ code, stdout, stderr });
     });
+    // Always closed: a command that reads stdin must not wait on the test runner's.
+    child.stdin!.end(stdin ?? "");
   });
 }
 
@@ -254,4 +259,126 @@ describe("P1-b: one writer at a time", () => {
     expect(existsSync(join(base, "wiki", "after.md"))).toBe(true);
     expect(existsSync(lockPath(base))).toBe(false);
   }, 60_000);
+});
+
+describe("P1-c: arguments, output and exit codes", () => {
+  const oneErrorLine = (r: Run) => {
+    expect(r.stdout).toBe("");
+    expect(r.stderr.trim().split("\n")).toHaveLength(1);
+    expect(r.stderr).toMatch(/^Error: /);
+  };
+
+  it("exit 0: the result is on stdout, as JSON, and stderr is empty", async () => {
+    const base = await kb("ok");
+    const r = await run(base, write("a.md", "Text."));
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, page: "a.md" });
+    expect(r.stderr).toBe("");
+
+    const search = await run(base, ["call", "wiki_search", '{"query":"text"}']);
+    expect(search.code).toBe(0);
+    expect(JSON.parse(search.stdout).results[0].path).toBe("a.md");
+    expect(search.stderr).toBe("");
+  });
+
+  it("exit 1: the tool refused; one line on stderr, nothing on stdout", async () => {
+    const base = await kb("failed");
+    const r = await run(base, ["call", "wiki_read", '{"page":"missing.md"}']);
+    expect(r.code).toBe(1);
+    oneErrorLine(r);
+    expect(r.stderr).toContain("No page missing.md");
+  });
+
+  it("exit 2: bad JSON, with one line that says what to give and no stack trace", async () => {
+    const base = await kb("usage");
+    const r = await run(base, ["call", "wiki_write", '{"page": "a.md", "content": "it\'s']);
+    expect(r.code).toBe(2);
+    oneErrorLine(r);
+    expect(r.stderr).toContain("not valid JSON");
+    expect(r.stderr).toContain("--args-file <path>");
+    expect(r.stderr).not.toMatch(/\bat \S+ \(/);
+    expect(existsSync(join(base, "wiki", "a.md"))).toBe(false);
+  });
+
+  it("exit 2: every other way a call can be wrong, and nothing is written", async () => {
+    const base = await kb("usage");
+    const wrong: Array<[string[], RegExp, string?]> = [
+      [["call", "wiki_serch", '{"query":"x"}'], /Unknown tool: wiki_serch/],
+      [["call", "wiki_write", '{"page":"a.md"}'], /wiki_write needs "content"/],
+      [["call", "wiki_write", "[]"], /an array, not an object/],
+      [["call", "wiki_write", "{}", "--args-file", "x.json"], /given twice/],
+      [["call", "wiki_write", "--args-file", "none.json"], /no such file/],
+      [["call", "wiki_write", "-"], /stdin: it is empty/, ""],
+      [["call", "wiki_write", "-"], /not valid JSON/, "{nope"],
+    ];
+    for (const [args, message, stdin] of wrong) {
+      const r = await run(base, args, {}, stdin);
+      expect(r.code, args.join(" ")).toBe(2);
+      oneErrorLine(r);
+      expect(r.stderr, args.join(" ")).toMatch(message);
+    }
+    // What commander itself refuses.
+    for (const args of [["search"], ["serch", "x"], ["list", "--no-such-option"], ["install", "emacs"]]) {
+      const r = await run(base, args);
+      expect(r.code, args.join(" ")).toBe(2);
+      expect(r.stdout).toBe("");
+    }
+    expect(readdirSync(join(base, "wiki")).sort()).toEqual(["index.md", "log.md", "timeline.md"]);
+  });
+
+  it("--help and --version exit 0", async () => {
+    const base = dir("help");
+    for (const args of [["--help"], ["--version"], ["call", "--help"]]) {
+      const r = await run(base, args);
+      expect(r.code, args.join(" ")).toBe(0);
+      expect(r.stdout).not.toBe("");
+    }
+  });
+
+  it("a page with quotes, backslashes, CJK text and 200 KB of content goes in through stdin and --args-file and comes back the same", async () => {
+    const base = await kb("roundtrip");
+    const tricky = [
+      `He said "it's \`fine\`", then 'left'. $HOME is not expanded; neither is %PATH% or !history.`,
+      "A Windows path: C:\\Users\\ana\\notes\\new.md, a regex: ^\\d+\\.\\d+$, and a lone backslash \\ at the end \\",
+      "中文、日本語、한국어。全角：（括弧）「引用」。Emoji: 🗂️ ✅. Zero-width: a\u200bb.",
+      "A tab\there, a trailing space \nand <tags> & ampersands; -- dashes; a line that starts with -w",
+    ].join("\n\n");
+    const filler = Array.from({ length: 2600 }, (_, i) => `Line ${i}: the quick brown fox, 快速的棕色狐狸, jumps over "the" lazy dog \\ ${i}.`).join("\n");
+    const content = `# Round trip\n\n${tricky}\n\n${filler}\n`;
+    expect(Buffer.byteLength(content)).toBeGreaterThan(200 * 1024);
+
+    const viaStdin = await run(base, ["call", "wiki_write", "-"], {}, JSON.stringify({ page: "stdin.md", content }));
+    expect(viaStdin.stderr).toBe("");
+    expect(viaStdin.code).toBe(0);
+
+    const argsFile = join(base, "page.json");
+    writeFileSync(argsFile, JSON.stringify({ page: "file.md", content }));
+    const viaFile = await run(base, ["call", "wiki_write", "--args-file", argsFile]);
+    expect(viaFile.stderr).toBe("");
+    expect(viaFile.code).toBe(0);
+
+    // On disk the body is the text that went in, after the frontmatter.
+    for (const page of ["stdin.md", "file.md"]) {
+      expect(readFileSync(join(base, "wiki", page), "utf-8").endsWith(content), page).toBe(true);
+    }
+
+    // And back out through the CLI. wiki_read gives a long page in parts, so this reads a
+    // page that holds the awkward text alone; its arguments go in through stdin too.
+    const small = await run(base, ["call", "wiki_write", "-"], {}, JSON.stringify({ page: "tricky.md", content: `# Tricky\n\n${tricky}\n` }));
+    expect(small.code).toBe(0);
+    const read = await run(base, ["call", "wiki_read", "-"], {}, JSON.stringify({ page: "tricky.md" }));
+    expect(read.code).toBe(0);
+    expect(read.stdout).toContain(tricky);
+  });
+
+  it("init says what it made on stdout", async () => {
+    const target = join(tmp, `init-${n++}`);
+    const r = await run(tmp, ["init", target]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("Knowledge base initialized");
+    expect(r.stderr).toBe("");
+    const again = await run(tmp, ["init", target]);
+    expect(again.code).toBe(1);
+    oneErrorLine(again);
+  });
 });

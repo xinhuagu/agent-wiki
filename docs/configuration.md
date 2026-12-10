@@ -295,14 +295,41 @@ agent-wiki lint --json
 
 ### `call` command
 
-The `call` command provides direct access to all public MCP tools without running the server. Arguments are passed as a JSON string:
+The `call` command provides direct access to all public MCP tools without running the server. The arguments are one
+JSON object, given in one of three ways:
 
 ```bash
-agent-wiki call <tool_name> '<json_args>' [-w <wiki-path>] [--workspace <path>]
+agent-wiki call <tool_name> '<json_args>' [-w <wiki-path>] [--workspace <path>]   # on the command line
+agent-wiki call <tool_name> --args-file args.json                                 # in a file
+agent-wiki call <tool_name> - < args.json                                         # on stdin
+```
+
+Use a file or stdin for anything longer than a line, page content above all: the shell then has nothing to quote.
+bash needs quotes and backslashes escaped, and cmd and PowerShell change them in ways of their own. A file may be
+UTF-8, with or without a byte order mark, or UTF-16 with one (what PowerShell's `>` writes).
+
+```bash
+cat > page.json <<'JSON'
+{ "page": "upload-size-limit.md", "content": "# Upload size limit\n\nUploads over 50 MB are refused.", "sources": ["upload-limit-memo-2019.md"] }
+JSON
+agent-wiki call wiki_write --args-file page.json
 ```
 
 This is the primary interface used by Claude Code and AceClaw skills. Without `-w`, the knowledge base is found as
 described in [Which knowledge base a command uses](#which-knowledge-base-a-command-uses).
+
+### Output and exit codes
+
+Every command keeps to this:
+
+- The result is printed on **stdout**, and nothing else is. For `call`, and for any command with `--json`, it is JSON.
+- Anything said about the run goes to **stderr**. An error is one line, `Error: ...`.
+
+| Exit code | Meaning | Examples |
+|---|---|---|
+| 0 | Done | |
+| 1 | The tool or the knowledge base refused or failed | a page that is not there, a raw file that exists already, a bundle that is not conformant, a write lock not free in time |
+| 2 | The command was wrong, and nothing was done | arguments that are not JSON or not an object, a required argument missing, an unknown tool or option, no knowledge base found |
 
 ### `install` command
 

@@ -9,7 +9,7 @@
  * These run the built CLI (dist/cli.js); `npm test` builds it first.
  */
 
-import { describe, it, expect, afterAll, beforeAll } from "vitest";
+import { describe, it, expect, afterAll, beforeAll, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
@@ -19,6 +19,10 @@ import { acquireWriteLock, lockPath } from "../write-lock.js";
 const CLI = resolve("dist", "cli.js");
 const tmp = realpathSync(mkdtempSync(join(tmpdir(), "cli-contract-")));
 afterAll(() => rmSync(tmp, { recursive: true, force: true }));
+
+// Every test here starts processes, some of them fifteen one after another. Each takes a
+// few hundred milliseconds, more on a busy machine, so the default of 5 s is too little.
+vi.setConfig({ testTimeout: 120_000 });
 
 beforeAll(() => {
   if (!existsSync(CLI)) throw new Error(`${CLI} is missing. Build first: npm run build`);

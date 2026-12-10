@@ -762,6 +762,17 @@ export class Wiki {
   }
 
   /**
+   * Forget what this instance holds in memory about the files: the search index, the title
+   * list for automatic links, and the vectors. For a process that outlives one call, when
+   * another process has written to the workspace (src/write-lock.ts, WriteWatch).
+   */
+  refreshFromDisk(): void {
+    this.searchEngine.invalidate();
+    this.titleIndexCache = null;
+    if (this.config.search.hybrid) this.loadVectorIndex();
+  }
+
+  /**
    * The pages search indexes: every page but the generated ones (index, log, timeline,
    * evidence report, folder indexes). Those repeat what the pages say, or say what was done
    * to them; as hits they crowd out the page that holds the answer, and the length of the
@@ -881,7 +892,7 @@ _Chronological view of all knowledge in this wiki._
 
     // .gitignore in workspace (if separate, also add one there). A project's own .gitignore
     // is kept and gets the lines it lacks.
-    const caches = [".lint-cache.json", ".contradiction-index.json", ".source-drift-index.json", ".source-check-index.json", ".source-text-cache/"];
+    const caches = [".lint-cache.json", ".contradiction-index.json", ".source-drift-index.json", ".source-check-index.json", ".source-text-cache/", ".agent-wiki/write.lock*", ".agent-wiki/write.seq"];
     addIgnoreLines(join(configRoot, ".gitignore"), ["node_modules/", "dist/", ".env", ...caches]);
     if (workspace && wsRoot !== configRoot) {
       addIgnoreLines(join(wsRoot, ".gitignore"), ["# Agent Wiki workspace data", ...caches]);

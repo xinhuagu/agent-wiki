@@ -215,6 +215,7 @@ args = ["-y", "@agent-wiki/cli", "serve", "--wiki-path", "/absolute/path/to/know
 <summary><b>The shell</b>, for an agent that runs commands, or for you</summary>
 
 ```bash
+agent-wiki use ~/knowledge              # the knowledge base for commands run outside one
 agent-wiki search "upload size limit"   # search, and how far to trust the answer
 agent-wiki raw-add notes/runbook.md     # add a source file, or its next version
 agent-wiki raw-refresh                  # fetch URL, Confluence and Jira sources again
@@ -222,6 +223,8 @@ agent-wiki worklist                     # what is due, and why
 agent-wiki status                       # the workspace on one screen
 agent-wiki call wiki_read '{"page": "upload-size-limit"}'   # any tool, with JSON arguments
 ```
+
+A command works on the knowledge base it is run in. Outside one it uses `-w <path>`, `AGENT_WIKI_PATH` or the default saved with `agent-wiki use`, and refuses when there is none ([details](docs/configuration.md#which-knowledge-base-a-command-uses)). Calls that write take turns, so several can run at once.
 
 </details>
 

@@ -28,7 +28,9 @@ All 18 tools are invoked via `agent-wiki call`:
 agent-wiki call <tool_name> '<json_args>'
 ```
 
-Add `-w <path>` if the knowledge base is not in the current directory.
+Without `-w <path>`, the knowledge base is `AGENT_WIKI_PATH`, else the nearest `.agent-wiki.yaml` from the
+current directory upward, else the default saved with `agent-wiki use <path>`. With none of these the command
+fails and writes nothing; `agent-wiki use` shows which one a command would use.
 
 ## Wiki Operations
 

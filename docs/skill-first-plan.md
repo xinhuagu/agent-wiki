@@ -1,7 +1,8 @@
 # Skill-first plan: from MCP server to Agent Skill + CLI
 
 Status: accepted, 2026-12-07. The four decisions it needed (**D1–D4**) are
-settled; see [Decisions](#decisions).
+settled; see [Decisions](#decisions). P1-a and P1-b are done (2026-12-10); see
+[P1](#p1--the-cli-is-the-product-surface).
 
 ## Decision
 
@@ -157,6 +158,29 @@ previous one is merged with green CI.
 | P1-c | **Arguments and errors (G5).** `--args-file <path>` and `-` (stdin). Bad JSON gives a one-line error with exit 2 and a usage hint. A tool error exits 1. The output contract: result on stdout, diagnostics on stderr | One contract test per exit code. A page with quotes, backslashes, CJK text and 200 KB of content round-trips through stdin |
 | P1-d | **Images (G4).** `raw_read` of an image prints its metadata and the absolute file path | `raw_read` on a PNG prints a path that exists |
 | P1-e | **Tool discovery (G3).** `agent-wiki tools [--json]` and `agent-wiki help <tool>` print from `toolDefinitions()`. `references/tools.md` is generated from the same source | A test regenerates the reference and fails on any difference. Every tool or action named in `SKILL.md` exists |
+
+Done so far:
+
+- **P1-a** (`src/kb-resolve.ts`). As planned, with three things settled while writing it:
+  - A source that is set but names no knowledge base (`-w` or `AGENT_WIKI_PATH` at a
+    directory without `.agent-wiki.yaml`, a saved default that is gone) is an error. It
+    does not fall through to the next source.
+  - The refusal exits with code 2, the code P1-c gives to a wrong command line.
+  - `serve` keeps its fallback to the current directory when nothing is found, so that
+    `wiki_admin` `action:init` still works through MCP (P0: no behavior change in `serve`).
+    `web` keeps taking a wiki directory with `-w`.
+- **P1-b** (`src/write-lock.ts`). `.agent-wiki/write.lock`, taken by the CLI and by the
+  server around every write tool and every batch that writes, and by `lint`.
+  - The 30-process test passes 10 times over. On the machine it was written on it also
+    passed with the lock switched off, so it is not the test that proves the lock. That
+    one is 20 processes adding a newer copy of the same raw file at once: without the
+    lock, 5 or 6 of the 20 were refused because two had picked the same version name.
+  - Added beyond the plan: a count of writes (`.agent-wiki/write.seq`). A server that
+    keeps its search index in memory reads it, and builds the index again after another
+    process has written.
+  - Left open: calls that only read still write derived caches (`.contradiction-index.json`
+    and the like) without the lock. They are rebuilt from the pages, so a lost update
+    costs a rebuild, not data.
 
 ### P2 — The skill
 

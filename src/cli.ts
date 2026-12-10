@@ -18,7 +18,11 @@ import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import { spawn } from "node:child_process";
 import { Wiki } from "./wiki.js";
-import { runServer, handleTool } from "./server.js";
+import { runServer, handleTool, isWriteCall } from "./server.js";
+import {
+  clearDefault, describeSource, NoKnowledgeBaseError, readDefault, resolveKnowledgeBase, saveDefault, userConfigPath,
+} from "./kb-resolve.js";
+import { withWriteLock } from "./write-lock.js";
 import { VERSION } from "./version.js";
 import { copySkillReferences, PACKAGE_NAME, setMcpServerEntry } from "./skill-install.js";
 import {
@@ -30,6 +34,71 @@ import type { WorkspaceStatus } from "./status.js";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 const program = new Command();
+
+const KB_OPTION =
+  "Knowledge base: the directory that holds .agent-wiki.yaml. Default: AGENT_WIKI_PATH, else the nearest " +
+  "one from the current directory upward, else the one saved by `agent-wiki use`";
+
+/** Exit code when no knowledge base is found, or the command line is wrong. A tool that fails exits 1. */
+const EXIT_USAGE = 2;
+
+interface KbOpts { wikiPath?: string; workspace?: string }
+
+/**
+ * The config root of the knowledge base a command works on (src/kb-resolve.ts). When there
+ * is none, the command stops here, before anything is written: it never makes a
+ * knowledge base out of the current directory.
+ */
+function kbRoot(opts: KbOpts): string {
+  try {
+    return resolveKnowledgeBase({ flag: opts.wikiPath }).root;
+  } catch (err) {
+    if (!(err instanceof NoKnowledgeBaseError)) throw err;
+    console.error(`Error: ${err.message}`);
+    process.exit(EXIT_USAGE);
+  }
+}
+
+/**
+ * The config root the MCP server runs on. A path given with -w is used as it is, and with
+ * none the server falls back to the current directory, as it always has: a client may
+ * start the server first and call wiki_admin action:init after. In between, the server
+ * finds a knowledge base the way the commands do.
+ */
+function serveRoot(flag: string | undefined): string {
+  if (flag !== undefined) return flag;
+  try {
+    return resolveKnowledgeBase().root;
+  } catch (err) {
+    if (!(err instanceof NoKnowledgeBaseError)) throw err;
+    if (err.reason === "none") return ".";
+    console.error(`Error: ${err.message}`);
+    process.exit(EXIT_USAGE);
+  }
+}
+
+/** The knowledge base, for a command that only reads. */
+function openWiki(opts: KbOpts): Wiki {
+  return new Wiki(kbRoot(opts), opts.workspace);
+}
+
+/**
+ * Run `fn` on the knowledge base with its write lock held. The Wiki is made inside the
+ * lock, so what it loads when made (the vector index) is what the last writer left.
+ */
+async function writing<T>(opts: KbOpts, what: string, fn: (wiki: Wiki) => Promise<T> | T): Promise<T> {
+  const root = kbRoot(opts);
+  const workspace = Wiki.loadConfig(root, opts.workspace).workspace;
+  return withWriteLock(workspace, () => fn(new Wiki(root, opts.workspace)), { what });
+}
+
+/** Call a tool as the CLI does: on the resolved knowledge base, under the write lock if it writes. */
+async function callTool(opts: KbOpts, name: string, args: Record<string, unknown>): Promise<Awaited<ReturnType<typeof handleTool>>> {
+  if (!isWriteCall(name, args)) return handleTool(openWiki(opts), name, args);
+  const action = typeof args.action === "string" ? ` action:${args.action}` : "";
+  return writing(opts, `${name}${action}`, (wiki) => handleTool(wiki, name, args));
+}
+
 
 program
   .name("agent-wiki")
@@ -44,10 +113,10 @@ program
 program
   .command("serve", { isDefault: true })
   .description("Start MCP server (stdio transport)")
-  .option("-w, --wiki-path <path>", "Path to config root (where .agent-wiki.yaml lives)", ".")
+  .option("-w, --wiki-path <path>", "Path to config root (where .agent-wiki.yaml lives)")
   .option("--workspace <path>", "Workspace directory for all data (wiki/, raw/, schemas/). Overrides config and env.")
-  .action(async (opts: { wikiPath: string; workspace?: string }) => {
-    await runServer(opts.wikiPath, opts.workspace);
+  .action(async (opts: { wikiPath?: string; workspace?: string }) => {
+    await runServer(serveRoot(opts.wikiPath), opts.workspace);
   });
 
 // Init
@@ -91,18 +160,65 @@ program
     }
   });
 
+// Which knowledge base
+program
+  .command("use [path]")
+  .description(
+    "Save a knowledge base as the default: the one a command works on when it is given no -w,\n" +
+    "AGENT_WIKI_PATH is not set and the current directory is not inside a knowledge base.\n" +
+    "With no path: show which knowledge base a command run here would use, and why.\n" +
+    "Examples:\n" +
+    "  use ~/knowledge\n" +
+    "  use\n" +
+    "  use --clear"
+  )
+  .option("--clear", "Forget the saved default")
+  .action((path: string | undefined, opts: { clear?: boolean }) => {
+    const json = program.opts().json === true;
+    try {
+      if (opts.clear) {
+        if (path !== undefined) {
+          console.error("Error: give a path or --clear, not both.");
+          process.exit(EXIT_USAGE);
+        }
+        const previous = clearDefault();
+        if (json) console.log(JSON.stringify({ ok: true, cleared: previous }));
+        else console.log(previous ? `Forgot the default knowledge base (${previous}).` : "No default knowledge base was saved.");
+        return;
+      }
+      if (path !== undefined) {
+        const root = saveDefault(path);
+        if (json) console.log(JSON.stringify({ ok: true, default: root, config: userConfigPath() }));
+        else {
+          console.log(`Default knowledge base: ${root}`);
+          console.log(`  saved in ${userConfigPath()}`);
+          console.log("  -w, AGENT_WIKI_PATH and a knowledge base around the current directory come before it.");
+        }
+        return;
+      }
+      const kb = resolveKnowledgeBase();
+      if (json) console.log(JSON.stringify({ ok: true, root: kb.root, source: kb.source, default: readDefault() }));
+      else {
+        console.log(`${kb.root}`);
+        console.log(`  ${describeSource(kb.source)}`);
+      }
+    } catch (err) {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(err instanceof NoKnowledgeBaseError ? EXIT_USAGE : 1);
+    }
+  });
+
 // Search
 program
   .command("search <query>")
   .description("Search wiki pages by keyword")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
   .option("-n, --limit <n>", "Max results", "10")
-  .action(async (query: string, opts: { wikiPath: string; workspace?: string; limit: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (query: string, opts: { wikiPath?: string; workspace?: string; limit: string }) => {
     // The same search an agent gets: with how far the answer can be trusted, and what to
     // write when nothing is found.
-    const result = await handleTool(wiki, "wiki_search", { query, limit: parseInt(opts.limit, 10) || 10 });
+    const result = await callTool(opts, "wiki_search", { query, limit: parseInt(opts.limit, 10) || 10 });
     if (program.opts().json) {
       console.log(result);
       return;
@@ -114,12 +230,12 @@ program
 program
   .command("list")
   .description("List all wiki pages")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
   .option("-t, --type <type>", "Filter by entity type")
   .option("--tag <tag>", "Filter by tag")
-  .action((opts: { wikiPath: string; workspace?: string; type?: string; tag?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action((opts: { wikiPath?: string; workspace?: string; type?: string; tag?: string }) => {
+    const wiki = openWiki(opts);
     const pages = wiki.list(opts.type, opts.tag);
     if (program.opts().json) {
       console.log(JSON.stringify({ pages, count: pages.length }, null, 2));
@@ -139,10 +255,10 @@ program
 program
   .command("raw-list")
   .description("List all raw source documents")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action((opts: { wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action((opts: { wikiPath?: string; workspace?: string }) => {
+    const wiki = openWiki(opts);
     const docs = wiki.rawList();
     if (program.opts().json) {
       console.log(JSON.stringify({ documents: docs, count: docs.length }, null, 2));
@@ -166,14 +282,13 @@ program
     "Add a source file to raw/. When raw/ already has a file of that name, this one is added as its\n" +
     "next version (name_v2.md, ...) and the pages written from the earlier one are listed: they are due for a rewrite.",
   )
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
   .option("--name <name>", "Name in raw/ (default: the file's own name)")
   .option("-d, --description <text>", "What the file is")
-  .action(async (file: string, opts: { wikiPath: string; workspace?: string; name?: string; description?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (file: string, opts: { wikiPath?: string; workspace?: string; name?: string; description?: string }) => {
     try {
-      const result = await handleTool(wiki, "raw_add", {
+      const result = await callTool(opts, "raw_add", {
         filename: opts.name ?? basename(file),
         source_path: resolve(file),
         description: opts.description,
@@ -197,12 +312,11 @@ program
     "them, or the paths given. What changed upstream is added as the next version (name_v2.html, ...), " +
     "and the pages written from the earlier one are listed: they are due for a rewrite.",
   )
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (paths: string[], opts: { wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (paths: string[], opts: { wikiPath?: string; workspace?: string }) => {
     try {
-      const text = await handleTool(wiki, "raw_refresh", { paths }) as string;
+      const text = await callTool(opts, "raw_refresh", { paths }) as string;
       if (program.opts().json) console.log(text);
       else console.log(formatRawRefresh(JSON.parse(text) as RawRefreshOutput));
     } catch (err) {
@@ -215,10 +329,10 @@ program
 program
   .command("raw-verify")
   .description("Verify integrity of raw source documents (SHA-256)")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action((opts: { wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action((opts: { wikiPath?: string; workspace?: string }) => {
+    const wiki = openWiki(opts);
     const results = wiki.rawVerify();
     if (program.opts().json) {
       const ok = results.filter(r => r.status === "ok").length;
@@ -249,13 +363,18 @@ program
 program
   .command("lint")
   .description("Run health checks (contradictions, pages against their sources, orphans, broken links, integrity)")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (opts: { wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
-    // The source check reads documents from the text kept for them; keep what is missing.
-    if (wiki.config.lint.checkSources) await wiki.prepareSourceTexts(wiki.buildPageCache().values());
-    const report = wiki.lint();
+  .action(async (opts: { wikiPath?: string; workspace?: string }) => {
+    // Lint writes its cache and the log, so it holds the write lock like any other writer.
+    const report = await writing(opts, "lint", async (wiki) => {
+      // The source check reads documents from the text kept for them; keep what is missing.
+      if (wiki.config.lint.checkSources) await wiki.prepareSourceTexts(wiki.buildPageCache().values());
+      return wiki.lint();
+    }).catch((err: unknown) => {
+      console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+      process.exit(1);
+    });
     if (program.opts().json) {
       console.log(JSON.stringify(report, null, 2));
       return;
@@ -307,14 +426,13 @@ program
     "  call wiki_graph '{\"query_type\":\"backlinks\",\"page\":\"overview\"}'\n" +
     "  call raw_list"
   )
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (tool: string, json: string | undefined, opts: { wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (tool: string, json: string | undefined, opts: { wikiPath?: string; workspace?: string }) => {
     const args: Record<string, unknown> = json ? JSON.parse(json) : {};
 
     try {
-      const result = await handleTool(wiki, tool, args);
+      const result = await callTool(opts, tool, args);
       if (typeof result === "string") {
         console.log(result);
       } else {
@@ -347,12 +465,11 @@ program
   .option("--format <format>", "Bundle format", "okf")
   .option("--overwrite", "Replace files that already exist in wiki/")
   .option("--dry-run", "Check and list what would be imported, write nothing")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (path: string, opts: { format: string; overwrite?: boolean; dryRun?: boolean; wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (path: string, opts: { format: string; overwrite?: boolean; dryRun?: boolean; wikiPath?: string; workspace?: string }) => {
     try {
-      const result = await handleTool(wiki, "wiki_admin", {
+      const result = await callTool(opts, "wiki_admin", {
         action: "import",
         path,
         format: opts.format,
@@ -405,12 +522,11 @@ program
   .requiredOption("--out <dir>", "Directory to write the bundle to")
   .option("--format <format>", "Bundle format", "okf")
   .option("--overwrite", "Replace an earlier export in the output directory")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (opts: { out: string; format: string; overwrite?: boolean; wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (opts: { out: string; format: string; overwrite?: boolean; wikiPath?: string; workspace?: string }) => {
     try {
-      const result = await handleTool(wiki, "wiki_admin", {
+      const result = await callTool(opts, "wiki_admin", {
         action: "export",
         out: opts.out,
         format: opts.format,
@@ -453,12 +569,11 @@ program
     "The state of the workspace on one screen: pages and how many cite sources, raw files\n" +
     "and how many are cited, what is due by kind, when lint last ran, the version."
   )
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (opts: { wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (opts: { wikiPath?: string; workspace?: string }) => {
     try {
-      const result = await handleTool(wiki, "wiki_admin", { action: "status" });
+      const result = await callTool(opts, "wiki_admin", { action: "status" });
       if (program.opts().json) {
         console.log(result);
         return;
@@ -483,12 +598,11 @@ program
   )
   .option("--kind <kind>", "Only rewrite, reconcile, review, parse or ingest")
   .option("--limit <n>", "Max items", "50")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (opts: { kind?: string; limit: string; wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (opts: { kind?: string; limit: string; wikiPath?: string; workspace?: string }) => {
     try {
-      const result = await handleTool(wiki, "wiki_admin", { action: "worklist", kind: opts.kind, limit: parseInt(opts.limit, 10) || 50 });
+      const result = await callTool(opts, "wiki_admin", { action: "worklist", kind: opts.kind, limit: parseInt(opts.limit, 10) || 50 });
       const list = JSON.parse(result as string) as WorklistOutput;
       if (program.opts().json) {
         console.log(JSON.stringify(list, null, 2));
@@ -513,12 +627,11 @@ program
     "  verify concept-yolo --by process:nightly-check"
   )
   .requiredOption("--by <actor>", "Who reviewed it: human:<id>, process:<id> or <producer>/<version>")
-  .option("-w, --wiki-path <path>", "Path to config root", ".")
+  .option("-w, --wiki-path <path>", KB_OPTION)
   .option("--workspace <path>", "Workspace directory override")
-  .action(async (page: string, opts: { by: string; wikiPath: string; workspace?: string }) => {
-    const wiki = new Wiki(opts.wikiPath, opts.workspace);
+  .action(async (page: string, opts: { by: string; wikiPath?: string; workspace?: string }) => {
     try {
-      const result = await handleTool(wiki, "wiki_admin", { action: "verify", page, by: opts.by });
+      const result = await callTool(opts, "wiki_admin", { action: "verify", page, by: opts.by });
       const r = JSON.parse(result as string) as { page: string; verified: { by: string; at: string }; trust_tier: string };
       if (program.opts().json) console.log(JSON.stringify(r, null, 2));
       else console.log(`${r.page}: verified by ${r.verified.by} at ${r.verified.at}. Trust tier: ${r.trust_tier}.`);
@@ -644,19 +757,38 @@ program
 program
   .command("web")
   .description("Open the realtime 3D knowledge graph viewer")
-  .option("-w, --wiki-path <path>", "Path to the wiki directory", ".")
+  .option("-w, --wiki-path <path>", "Path to the wiki directory (default: the wiki/ of the knowledge base found as for the other commands, else the current directory)")
   .option("--workspace <path>", "Where the workspace's indexes are, for page trust (default: the wiki directory's parent)")
   .option("-p, --port <n>", "HTTP port", "4711")
   .option("--host <host>", "Bind host", "127.0.0.1")
   .option("--open", "Open the browser on startup")
-  .action((opts: { wikiPath: string; workspace?: string; port: string; host: string; open?: boolean }) => {
+  .action((opts: { wikiPath?: string; workspace?: string; port: string; host: string; open?: boolean }) => {
     const cliPath = fileURLToPath(new URL("../graph-viewer/dist/cli.js", import.meta.url));
     if (!existsSync(cliPath)) {
       console.error("Graph viewer not built. Run: npm run build:graph");
       process.exit(1);
     }
-    const args = ["--wiki-path", opts.wikiPath, "--port", opts.port, "--host", opts.host];
-    if (opts.workspace) args.push("--workspace", opts.workspace);
+    // The viewer shows any directory of Markdown, so -w names the wiki directory itself.
+    // With none, it shows the knowledge base the other commands would use; outside one,
+    // the current directory, as before.
+    let wikiDir = opts.wikiPath;
+    let workspace = opts.workspace;
+    if (wikiDir === undefined) {
+      try {
+        const config = Wiki.loadConfig(resolveKnowledgeBase().root, opts.workspace);
+        wikiDir = config.wikiDir;
+        workspace ??= config.workspace;
+      } catch (err) {
+        if (!(err instanceof NoKnowledgeBaseError)) throw err;
+        if (err.reason !== "none") {
+          console.error(`Error: ${err.message}`);
+          process.exit(EXIT_USAGE);
+        }
+        wikiDir = ".";
+      }
+    }
+    const args = ["--wiki-path", wikiDir, "--port", opts.port, "--host", opts.host];
+    if (workspace) args.push("--workspace", workspace);
     if (opts.open) args.push("--open");
     const child = spawn(process.execPath, [cliPath, ...args], { stdio: "inherit" });
     child.on("exit", (code) => process.exit(code ?? 0));

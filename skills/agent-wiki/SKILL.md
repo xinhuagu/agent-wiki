@@ -34,19 +34,25 @@ agent-wiki call <tool_name> '<json_args>'
 
 - Arguments are a **JSON string** with snake_case keys.
 - Tools with no required args can omit the JSON: `agent-wiki call wiki_list`
-- Add `-w <path>` if the knowledge base is not in the current directory.
 - Add `--workspace <path>` if data lives in a separate workspace directory.
 
-### Workspace detection
+### Which knowledge base
 
-Before calling any tool, check if `.agent-wiki.yaml` exists in the current directory. If not, find it:
+A command finds its knowledge base (the directory that holds `.agent-wiki.yaml`) in this
+order: `-w <path>`, then `AGENT_WIKI_PATH`, then the nearest `.agent-wiki.yaml` from the
+current directory upward, then the default saved with `agent-wiki use <path>`.
 
 ```bash
-# Check current directory first
-ls .agent-wiki.yaml 2>/dev/null || echo "not found"
+agent-wiki use    # which knowledge base a command run here would use, and why
 ```
 
-If not in CWD, use `-w /path/to/config/root` on every call.
+When there is none, the command fails with exit code 2 and writes nothing. Do not run
+`agent-wiki init` to get past that unless the user asked for a new knowledge base: ask
+where theirs is, then pass `-w <path>` or save it with `agent-wiki use <path>`.
+
+Calls that write take turns across processes, so calls may be run in parallel. A write
+that fails with "The knowledge base is being written by ..." can be tried again when that
+process is done.
 
 ## If the server lists only six tools
 

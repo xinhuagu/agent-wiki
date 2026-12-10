@@ -124,11 +124,27 @@ export CONFLUENCE_API_TOKEN="email@company.com:your-api-token"
 export JIRA_API_TOKEN="email@company.com:your-api-token"
 ```
 
+### Knowledge base
+
+```bash
+export AGENT_WIKI_PATH="/path/to/knowledge"   # the directory that holds .agent-wiki.yaml
+```
+
+See [Which knowledge base a command uses](#which-knowledge-base-a-command-uses).
+
 ### Workspace
 
 ```bash
 export AGENT_WIKI_WORKSPACE="/path/to/data"
 ```
+
+### Write lock
+
+```bash
+export AGENT_WIKI_LOCK_TIMEOUT_MS=120000   # how long a write waits for another to finish (default shown)
+```
+
+See [Writing from several processes](#writing-from-several-processes).
 
 ### Fetch
 
@@ -175,6 +191,68 @@ This creates:
 - **Fetch limits** — `raw_ingest` with `mode: "fetch"` downloads a URL the agent may have read in a document, so it is held to limits. Only `http` and `https`. Every address the host resolves to is checked, and so is every redirect target (at most 5). Loopback and private addresses (`localhost`, `10/8`, `172.16/12`, `192.168/16`, `fc00::/7`, …) are refused unless `fetch.allow_private_networks` is true; link-local addresses, where cloud metadata services listen (`169.254.169.254`), are always refused. Downloads stop at `fetch.max_bytes` and `fetch.timeout_ms`, and a stopped download leaves no file. When a host name does not resolve locally but an `HTTPS_PROXY` / `HTTP_PROXY` is set, the proxy is left to resolve it and to control where it may go.
 - **No secrets in code** — auth tokens are read from environment variables only
 
+## Which knowledge base a command uses
+
+A knowledge base is a directory that holds `.agent-wiki.yaml`. Every command except `init`
+and `use` works on one, and finds it in this order. The first that is set wins:
+
+1. `-w, --wiki-path <path>`
+2. the `AGENT_WIKI_PATH` environment variable
+3. the nearest `.agent-wiki.yaml`, from the current directory upward
+4. the default saved with `agent-wiki use <path>`
+
+When none of these names a knowledge base, the command stops with exit code 2 and writes
+nothing. It does not make a knowledge base out of the current directory; `agent-wiki init`
+does that. A source that is set but wrong is an error too: with `AGENT_WIKI_PATH` pointing
+at a directory that has no `.agent-wiki.yaml`, a command fails; it does not go on to look
+around the current directory.
+
+```bash
+agent-wiki use ~/knowledge   # save the default
+agent-wiki use               # which knowledge base a command run here would use, and why
+agent-wiki use --clear       # forget the default
+```
+
+The default is kept in `$XDG_CONFIG_HOME/agent-wiki/config.json` (`~/.config/agent-wiki/config.json`
+when that is not set; `%APPDATA%\agent-wiki\config.json` on Windows).
+
+Two commands differ:
+
+- `serve` uses the path given with `-w` as it is. With none it looks in the same order, and
+  falls back to the current directory when nothing is found, so that a client can start the
+  server first and call `wiki_admin` `action:init` after.
+- `web` takes the wiki directory itself with `-w`, because it shows any directory of
+  Markdown. With none it shows the `wiki/` of the knowledge base found as above, else the
+  current directory.
+
+## Writing from several processes
+
+Each CLI call is a process of its own, so two agents, or one agent that runs calls in
+parallel, can write at the same time. agent-wiki lets one of them write at a time:
+
+- A call that writes takes the lock file `.agent-wiki/write.lock` in the workspace, and
+  removes it when done. The others wait their turn. Calls that only read do not wait.
+- A call that has waited `AGENT_WIKI_LOCK_TIMEOUT_MS` (default 120 s) fails with exit
+  code 1 and says which process holds the lock and what it is running. A long import
+  (`raw_ingest` from Confluence, `raw-refresh`) holds the lock while it fetches.
+- A lock whose process is gone is taken over at once. A lock taken on another machine (a
+  shared drive) is taken over when it has not been touched for 10 minutes; a live holder
+  touches its lock every few seconds.
+- The MCP server takes the same lock, so a server and CLI calls can share a workspace. The
+  server keeps its search index in memory, and builds it again when another process has
+  written (it reads the count in `.agent-wiki/write.seq`).
+
+`init` adds both files to `.gitignore`. In a knowledge base made before this version, add
+the lines yourself:
+
+```
+.agent-wiki/write.lock*
+.agent-wiki/write.seq
+```
+
+Not covered: an editor or `git pull` that changes files while a call writes. Those do not
+take the lock.
+
 ## CLI Reference
 
 ```bash
@@ -185,6 +263,8 @@ agent-wiki serve --workspace ./data           # separate data directory
 # Knowledge base management
 agent-wiki init ./my-kb                       # initialize new knowledge base (refuses one that exists)
 agent-wiki init ./demo --demo                 # a small invented example, with a newer source in inbox/ to add
+agent-wiki use ~/knowledge                    # the default knowledge base, for commands run outside one
+agent-wiki use                                # which knowledge base a command run here would use, and why
 agent-wiki search "yolo"                      # search wiki, with how far to trust the answer
 agent-wiki worklist                           # what is due, most urgent first
 agent-wiki status                             # pages, raw files, what is due, last lint, on one screen
@@ -221,7 +301,8 @@ The `call` command provides direct access to all public MCP tools without runnin
 agent-wiki call <tool_name> '<json_args>' [-w <wiki-path>] [--workspace <path>]
 ```
 
-This is the primary interface used by Claude Code and AceClaw skills.
+This is the primary interface used by Claude Code and AceClaw skills. Without `-w`, the knowledge base is found as
+described in [Which knowledge base a command uses](#which-knowledge-base-a-command-uses).
 
 ### `install` command
 

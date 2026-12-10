@@ -39,6 +39,7 @@ import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } fro
 import matter from "gray-matter";
 import { VERSION } from "./version.js";
 import { RequestQueue } from "./queue.js";
+import { withWriteLock, WriteWatch } from "./write-lock.js";
 import { PluginSet, parsedArtifactStem, summarizeModel, type CodeAnalysisPlugin, type CodeQuery } from "./code-analysis.js";
 import { loadWorkspacePlugins, noPluginFor, noPluginsEnabled, pluginNote, workspacePlugins } from "./plugins.js";
 import { canonicalNodeId, deserializeGraph, displayLabel, graphEdgesFrom, graphImpactOf, mergeGraphs } from "./code-graph.js";
@@ -71,44 +72,24 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
   // ── Call Tool (with concurrency control) ────────────────────
 
   const queue = new RequestQueue();
-
-  // Tools that mutate state — serialized through the write queue
-  const WRITE_TOOLS = new Set([
-    // Consolidated public tools
-    "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
-    "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
-    "knowledge_ingest", // batch/digest_write both mutate state
-    // Public tools retained from the original surface (write classification unchanged)
-    "wiki_write", "wiki_delete",
-    // Legacy aliases (not in public surface but remain functional for backward compatibility)
-    "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira", "raw_refresh",
-    "wiki_init", "wiki_rebuild",
-    "wiki_lint", // writes .lint-cache.json + log.md
-    "code_parse", // writes parsed artifacts under raw/parsed/
-    "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
-    "knowledge_digest_write", // writes to wiki/
-  ]);
+  // The server keeps its search index in memory; a CLI call or a second server may write
+  // to the same workspace in between.
+  const watch = new WriteWatch(wiki.config.workspace);
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args = {} } = request.params;
     const params = args as Record<string, unknown>;
 
-    // batch: route dynamically — write queue only if any op mutates state
-    let isWrite: boolean;
-    if (name === "batch") {
-      const ops = params.operations;
-      // Malformed args → route through read queue; handleTool will return validation error
-      isWrite = Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
-    } else {
-      isWrite = WRITE_TOOLS.has(name);
-    }
+    const isWrite = isWriteCall(name, params);
 
     const refused = notListed(wiki.config.tools, name, params);
     if (refused) return { content: [{ type: "text" as const, text: `Error: ${refused}` }], isError: true };
 
     const run = async () => {
       try {
-        const result = await handleTool(wiki, name, params);
+        // The queue orders this process's calls; the lock in runTool keeps out other
+        // processes writing to the same workspace (a CLI call, a second server).
+        const result = await runTool(wiki, name, params, undefined, watch);
         if (typeof result === "string") {
           return { content: [{ type: "text" as const, text: result }] };
         }
@@ -126,6 +107,64 @@ export function createServer(wikiPath?: string, workspace?: string): Server {
   });
 
   return server;
+}
+
+// ── Which calls write ─────────────────────────────────────────
+
+/** Tools that mutate state. The server runs them one at a time, and every caller takes the
+ *  workspace's write lock around them (runTool). */
+const WRITE_TOOLS = new Set([
+  // Consolidated public tools
+  "raw_ingest",    // add/fetch/import_confluence/import_jira all mutate raw/
+  "wiki_admin",    // init/rebuild/lint all mutate state (config is read-only but routed through write queue for safety)
+  "knowledge_ingest", // batch/digest_write both mutate state
+  // Public tools retained from the original surface (write classification unchanged)
+  "wiki_write", "wiki_delete",
+  // Legacy aliases (not in public surface but remain functional for backward compatibility)
+  "raw_add", "raw_fetch", "raw_import_confluence", "raw_import_jira", "raw_refresh",
+  "wiki_init", "wiki_rebuild",
+  "wiki_lint", // writes .lint-cache.json + log.md
+  "wiki_reconcile", "wiki_verify", "wiki_import",
+  "code_parse", // writes parsed artifacts under raw/parsed/
+  "knowledge_ingest_batch", // writes to raw/ and raw/digest-packs/
+  "knowledge_digest_write", // writes to wiki/
+]);
+
+/** Whether a call mutates the workspace. A batch does when any of its operations does;
+ *  a malformed batch does not (handleTool answers it with a validation error). */
+export function isWriteCall(name: string, args: Record<string, unknown>): boolean {
+  if (name === "batch") {
+    const ops = args.operations;
+    return Array.isArray(ops) && ops.some((op: any) => WRITE_TOOLS.has(op?.tool));
+  }
+  return WRITE_TOOLS.has(name);
+}
+
+/**
+ * handleTool, with the workspace's write lock held around a call that writes. This is the
+ * entry point for anything that serves a caller: the CLI, where every call is a process of
+ * its own, and the MCP server, which may share a workspace with either.
+ * handleTool itself takes no lock: it calls itself (batch, wiki_admin), and the lock is
+ * not re-entrant.
+ */
+export async function runTool(
+  wiki: Wiki,
+  name: string,
+  args: Record<string, unknown>,
+  opts?: HandleToolOpts,
+  /** For a caller that keeps `wiki` between calls: forget what it holds in memory when
+   *  another process has written to the workspace since the last call. */
+  watch?: WriteWatch,
+): Promise<string | ContentBlock[]> {
+  if (!isWriteCall(name, args)) {
+    if (watch?.othersWrote()) wiki.refreshFromDisk();
+    return handleTool(wiki, name, args, opts);
+  }
+  const action = typeof args.action === "string" ? ` action:${args.action}` : "";
+  return withWriteLock(wiki.config.workspace, (turn) => {
+    if (watch?.othersWroteBefore(turn)) wiki.refreshFromDisk();
+    return handleTool(wiki, name, args, opts);
+  }, { what: `${name}${action}` });
 }
 
 // ── Tool list ─────────────────────────────────────────────────

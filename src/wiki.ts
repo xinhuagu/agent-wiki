@@ -21,7 +21,7 @@
  */
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, unlinkSync, rmdirSync, statSync, copyFileSync, appendFileSync, rmSync, openSync, readSync, closeSync } from "node:fs";
-import { join, relative, resolve, basename, extname, dirname, posix } from "node:path";
+import { join, relative, resolve, basename, extname, dirname, posix, isAbsolute, sep } from "node:path";
 import { createHash } from "node:crypto";
 import matter from "gray-matter";
 import { moveToNativeKeys, withNativeKeys, extractLinks, isExactLink, isOkfReservedFile, readSources, readTags, isOkfActor, okfTrust, parseOkfTimestamp, readVerified, sameContent, type OkfTrust } from "./okf-compat.js";
@@ -638,6 +638,17 @@ export function pageKey(path: string): string {
  * Prevents directory traversal attacks (e.g. "../../etc/passwd").
  * Returns the resolved absolute path if safe, throws otherwise.
  */
+/**
+ * True when `target` is inside `dir` (or is `dir` itself when `allowSelf`).
+ * Uses path.relative so it holds on Windows, where paths use "\\" and a
+ * prefix test against `dir + "/"` never matches.
+ */
+export function isInsideDir(dir: string, target: string, allowSelf = false): boolean {
+  const rel = relative(resolve(dir), resolve(target));
+  if (rel === "") return allowSelf;
+  return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
+
 export function safePath(base: string, userPath: string): string {
   if (!userPath || typeof userPath !== "string") {
     throw new Error('A path is required, relative to wiki/ or raw/, e.g. "notes/cutoff.md".');
@@ -651,8 +662,7 @@ export function safePath(base: string, userPath: string): string {
     throw new Error("The path contains a null byte. Give a plain path relative to wiki/ or raw/.");
   }
   const resolved = resolve(base, userPath);
-  const normalizedBase = resolve(base);
-  if (!resolved.startsWith(normalizedBase + "/")) {
+  if (!isInsideDir(base, resolved)) {
     throw new Error(`"${userPath}" leads outside the folder it has to stay in (wiki/ or raw/). Give a path inside it, without "..".`);
   }
   return resolved;
@@ -1078,7 +1088,7 @@ _Chronological view of all knowledge in this wiki._
    */
   private _validateSourcePath(resolvedSource: string, originalPath: string): void {
     const allowed = this.config.allowedSourceDirs.some(
-      dir => resolvedSource.startsWith(resolve(dir) + "/") || resolvedSource === resolve(dir)
+      dir => isInsideDir(dir, resolvedSource, true)
     );
     if (!allowed) {
       throw new Error(

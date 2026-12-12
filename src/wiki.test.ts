@@ -7,9 +7,10 @@
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { Wiki, safePath, dateClaimSubject, resolveReferent, MAX_DETECTED_CONTRADICTIONS } from "./wiki.js";
+import { Wiki, safePath, isInsideDir, dateClaimSubject, resolveReferent, MAX_DETECTED_CONTRADICTIONS } from "./wiki.js";
 import type { WikiPage, LintReport, RawDocument } from "./wiki.js";
 
 /** Helper: rawAdd for single file — asserts non-array return. */
@@ -2664,15 +2665,33 @@ describe("edge cases", () => {
 //  PATH SAFETY — Directory Traversal Prevention
 // ═══════════════════════════════════════════════════════════════════
 
+describe("isInsideDir", () => {
+  const base = resolve("/base/dir");
+  it("takes a file inside, at any depth, with the platform's separator", () => {
+    expect(isInsideDir(base, join(base, "file.txt"))).toBe(true);
+    expect(isInsideDir(base, join(base, "sub", "file.txt"))).toBe(true);
+  });
+  it("takes a name that only starts with two dots", () => {
+    expect(isInsideDir(base, join(base, "..notes.md"))).toBe(true);
+  });
+  it("refuses the parent, a sibling that shares the prefix, and the folder itself unless asked", () => {
+    expect(isInsideDir(base, resolve("/base"))).toBe(false);
+    expect(isInsideDir(base, resolve("/base/dir2/file.txt"))).toBe(false);
+    expect(isInsideDir(base, join(base, "..", "other.txt"))).toBe(false);
+    expect(isInsideDir(base, base)).toBe(false);
+    expect(isInsideDir(base, base, true)).toBe(true);
+  });
+});
+
 describe("safePath", () => {
   it("allows simple filenames", () => {
     const result = safePath("/base/dir", "file.txt");
-    expect(result).toBe("/base/dir/file.txt");
+    expect(result).toBe(resolve("/base/dir", "file.txt"));
   });
 
   it("allows subdirectories", () => {
     const result = safePath("/base/dir", "sub/file.txt");
-    expect(result).toBe("/base/dir/sub/file.txt");
+    expect(result).toBe(resolve("/base/dir", "sub", "file.txt"));
   });
 
   it("rejects parent traversal (../)", () => {
@@ -2756,8 +2775,8 @@ describe("sourcePath allowed directory restriction", () => {
 
   it("rejects sourcePath outside workspace", () => {
     const wiki = freshWiki();
-    // /tmp is outside the test workspace
-    const outsideFile = join("/tmp", `agent-wiki-test-${Date.now()}.txt`);
+    // the system temp folder is outside the test workspace
+    const outsideFile = join(tmpdir(), `agent-wiki-test-${Date.now()}.txt`);
     writeFileSync(outsideFile, "secret");
     try {
       expect(() => wiki.rawAdd("stolen.txt", { sourcePath: outsideFile }))

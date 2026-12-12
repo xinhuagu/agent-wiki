@@ -131,11 +131,17 @@ describe("checkOkfBundle", () => {
     ]);
   });
 
-  it("leaves dot-paths and symbolic links out of the bundle", () => {
+  it("leaves dot-paths and symbolic links out of the bundle", (ctx) => {
     writeTree(BUNDLE, { ...GOOD, ".git/config": "[core]\n", ".hidden.md": "---\ntype: X\n---\n", "tables/.draft.md": "x" });
     writeFileSync(join(BASE, "secret.md"), "---\ntype: Secret\n---\noutside the bundle\n");
-    symlinkSync(join(BASE, "secret.md"), join(BUNDLE, "tables", "linked.md"));
-    symlinkSync(BASE, join(BUNDLE, "up"));
+    try {
+      symlinkSync(join(BASE, "secret.md"), join(BUNDLE, "tables", "linked.md"));
+    } catch (e) {
+      // Windows refuses file links without admin rights or Developer Mode.
+      if ((e as NodeJS.ErrnoException).code === "EPERM") return ctx.skip();
+      throw e;
+    }
+    symlinkSync(BASE, join(BUNDLE, "up"), "junction");
     const c = checkOkfBundle(BUNDLE);
     expect(c.conformant).toBe(true);
     expect(c.concepts).toEqual(["metrics/gross-margin.md", "tables/orders.md"]);

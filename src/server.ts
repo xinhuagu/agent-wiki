@@ -33,7 +33,7 @@ import { buildOkfPackageReport, runOkfPackageReport } from "./okf.js";
 import { join, resolve, basename, extname, posix } from "node:path";
 import { rawVersionOf } from "./raw-version.js";
 import { createHash } from "node:crypto";
-import { Wiki, type ToolSet, type SourceCheckEntry, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, type Contradiction, type WikiPage } from "./wiki.js";
+import { Wiki, type ToolSet, type SourceCheckEntry, describeSourceDrift, isDisputePage, isReconciliationPage, isSystemPage, pageKey, splitSections, buildToc, findSectionByHeading, matchSimpleGlob, safePath, isInsideDir, type Contradiction, type WikiPage } from "./wiki.js";
 import { computeWikiGraph, runWikiGraphQuery, WIKI_GRAPH_QUERY_TYPES } from "./wiki-graph.js";
 import { extractDocument, chunkSegments, guessMime, type ExtractionSegment } from "./extraction.js";
 import matter from "gray-matter";
@@ -3703,7 +3703,7 @@ export async function handleTool(
 
       // Step 0: Validate source_path against allowed source directories
       const allowed = wiki.config.allowedSourceDirs.some(
-        dir => sourcePath.startsWith(resolve(dir) + "/") || sourcePath === resolve(dir)
+        dir => isInsideDir(dir, sourcePath, true)
       );
       if (!allowed) {
         throw new Error(

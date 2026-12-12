@@ -1,0 +1,36 @@
+name: Deprecate npm package
+
+# One-off maintenance: mark an old npm package (or version range) as deprecated,
+# using the same NPM_TOKEN secret as the Release workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Package (optionally with version range), e.g. @agent-wiki/mcp'
+        required: true
+        default: '@agent-wiki/mcp'
+      message:
+        description: 'Deprecation message shown on install'
+        required: true
+        default: 'Renamed to @agent-wiki/cli. Install @agent-wiki/cli instead.'
+
+permissions:
+  contents: read
+
+jobs:
+  deprecate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Deprecate
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          PKG: ${{ inputs.package }}
+          MSG: ${{ inputs.message }}
+        run: |
+          npm whoami
+          npm deprecate "$PKG" "$MSG"
+          npm view "$PKG" deprecated

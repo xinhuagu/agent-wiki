@@ -372,7 +372,7 @@ describe("export: edge cases and refusals", () => {
     const outside = dir("outside");
     mkdirSync(outside, { recursive: true });
     writeFileSync(join(outside, "secret.pdf"), "not part of the workspace");
-    symlinkSync(outside, join(wiki.config.rawDir, "sub"));
+    symlinkSync(outside, join(wiki.config.rawDir, "sub"), "junction");
     wiki.write("a.md", "---\ntitle: A\ntype: note\nsources: [raw/sub/secret.pdf]\n---\nText.");
     const out = dir("bundle");
     const r = await admin(wiki, { action: "export", out });
@@ -484,7 +484,7 @@ describe("export: edge cases and refusals", () => {
     expect((await admin(wiki, { action: "export", out: dirname(wiki.config.wikiDir) })).refused).toBeDefined();
     // a symbolic link on the way to the workspace does not hide it
     const alias = dir("alias");
-    symlinkSync(wiki.config.workspace, alias);
+    symlinkSync(wiki.config.workspace, alias, "junction");
     const viaLink = await admin(wiki, { action: "export", out: join(alias, "wiki"), overwrite: true });
     expect(viaLink.refused).toContain("inside the workspace");
     expect(existsSync(join(wiki.config.wikiDir, "a.md"))).toBe(true);

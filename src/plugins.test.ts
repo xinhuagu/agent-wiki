@@ -7,7 +7,8 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import yaml from "js-yaml";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -212,7 +213,7 @@ describe("which plugins a workspace uses", () => {
 });
 
 describe("the core's imports", () => {
-  const src = resolve(dirname(new URL(import.meta.url).pathname));
+  const src = resolve(dirname(fileURLToPath(import.meta.url)));
 
   /** The source files reached from `entry` through imports that run (not `import type`). */
   function reached(entry: string): Set<string> {
@@ -236,7 +237,7 @@ describe("the core's imports", () => {
 
   it("never reaches a plugin from the server, the CLI or the library entry", () => {
     for (const entry of ["server.ts", "cli.ts", "index.ts", "wiki.ts"]) {
-      const files = [...reached(join(src, entry))].map((f) => f.slice(src.length + 1));
+      const files = [...reached(join(src, entry))].map((f) => f.slice(src.length + 1).split(sep).join("/"));
       expect(files.filter((f) => f.startsWith("cobol/") || f.startsWith("jcl/")), entry).toEqual([]);
       // The walk follows imports: the entries that load plugins reach the catalog that loads them.
       if (entry !== "wiki.ts") expect(files, entry).toContain("plugins.ts");
@@ -245,9 +246,9 @@ describe("the core's imports", () => {
   });
 
   it("reaches the COBOL modules from the COBOL plugin, and nothing of COBOL from the JCL plugin", () => {
-    const cobol = [...reached(join(src, "cobol", "plugin.ts"))].map((f) => f.slice(src.length + 1));
+    const cobol = [...reached(join(src, "cobol", "plugin.ts"))].map((f) => f.slice(src.length + 1).split(sep).join("/"));
     expect(cobol).toEqual(expect.arrayContaining(["cobol/parser.ts", "cobol/lineage-query.ts", "code-graph.ts"]));
-    const jcl = [...reached(join(src, "jcl", "plugin.ts"))].map((f) => f.slice(src.length + 1));
+    const jcl = [...reached(join(src, "jcl", "plugin.ts"))].map((f) => f.slice(src.length + 1).split(sep).join("/"));
     expect(jcl).toContain("jcl/model.ts");
     expect(jcl.filter((f) => f.startsWith("cobol/"))).toEqual([]);
   });

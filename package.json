@@ -33,6 +33,7 @@
     "build:graph": "npm ci --prefix graph-viewer && npm run build --prefix graph-viewer"
   },
   "keywords": [
+    "agent-wiki",
     "mcp",
     "mcp-server",
     "model-context-protocol",
@@ -46,7 +47,12 @@
     "claude-code",
     "cursor",
     "provenance",
-    "source-tracking"
+    "source-tracking",
+    "okf",
+    "open-knowledge-format",
+    "llm",
+    "rag",
+    "cli"
   ],
   "author": "Xinhua Gu",
   "license": "MIT",

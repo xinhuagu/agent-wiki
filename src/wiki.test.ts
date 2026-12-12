@@ -765,7 +765,8 @@ function placePdf(wiki: Wiki, filename: string, numPages: number) {
     `path: ${filename}\ndownloadedAt: "2024-01-01"\nsha256: ${sha}\nsize: ${buf.length}\nmimeType: application/pdf\n`);
 }
 
-describe("rawRead — PDF extraction", () => {
+// The first test loads pdf.js, which takes more than 5 s on a CI Windows runner.
+describe("rawRead — PDF extraction", { timeout: 30_000 }, () => {
   beforeEach(cleanUp);
   afterEach(cleanUp);
 
